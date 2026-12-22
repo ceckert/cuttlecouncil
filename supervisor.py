@@ -132,6 +132,18 @@ def inspect_pr(repo, job, config):
 def handle_pr(repo, job, config):
     head = job["head"]
     base, plan = inspect_pr(repo, job, config)
+    ci = plan["ci"]
+    # One chance per head for CI evidence to arrive. Keep the worker available
+    # for other PRs and use the ordinary eligibility checks on the next tick.
+    if (
+        config.get("ci_wait")
+        and not job.get("ci_deferred")
+        and ci["pending"]
+        and not ci["failed"]
+        and ci["patch_percent"] is None
+    ):
+        job.update(ci_deferred=True, plan=plan, merge_base=base)
+        return "queued"
     topics = r.plan(base, head)
     job.update(
         plan=plan, focus=topics, merge_base=base, reviewers=[], models=[], skipped=[]
@@ -220,6 +232,9 @@ def result(config, repo, number):
             url=job.get("url"),
             error=job.get("error"),
             skipped=job.get("skipped", []),
+            waiting_for_ci=job["status"] == "queued"
+            and job.get("ci_deferred", False)
+            and "review_result" not in job,
         )
     return data
 
@@ -236,6 +251,9 @@ def execute(path, config):
         else:
             with contextlib.chdir(config["repos"][repo]):
                 status = handle_pr(repo, job, config)
+        if status == "queued":
+            record(path, job, status)
+            return
         job["review_result"] = status
         if config.get("post_findings") and (
             status == "findings" or (status == "clear" and config.get("receipts"))
@@ -428,6 +446,7 @@ def main():
             "waybar",
             "posting",
             "receipts",
+            "ci-wait",
             "plan",
             "result",
             "tick",
@@ -477,12 +496,15 @@ def main():
         )
     elif action == "service":
         services.install(ROOT)
-    elif action in ("posting", "receipts"):
+    elif action in ("posting", "receipts", "ci-wait"):
         if args.values not in (["on"], ["off"]):
             p.error(f"use {action} on or {action} off")
-        config["post_findings" if action == "posting" else "receipts"] = (
-            args.values == ["on"]
-        )
+        key = {
+            "posting": "post_findings",
+            "receipts": "receipts",
+            "ci-wait": "ci_wait",
+        }[action]
+        config[key] = args.values == ["on"]
         save(CONFIG, config)
     elif action in ("plan", "result"):
         if (
@@ -558,6 +580,8 @@ def main():
                 f"{config['reserve']:.0%}",
                 "GitHub findings",
                 config.get("post_findings", False),
+                "wait for CI",
+                config.get("ci_wait", False),
                 "clean receipts",
                 bool(config.get("receipts") and config.get("post_findings")),
             )
