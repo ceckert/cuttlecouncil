@@ -186,6 +186,44 @@ def handle_pr(repo, job, config):
     return "findings" if findings else "clear"
 
 
+def result(config, repo, number):
+    slug = config["slugs"][repo]
+    pr = publish.api(f"repos/{slug}/pulls/{number}")
+    sha = pr["head"]["sha"]
+    if (
+        not re.fullmatch(r"[a-f0-9]{40}", sha)
+        or pr["number"] != number
+        or pr["base"]["repo"]["full_name"] != slug
+    ):
+        raise r.Failure("unexpected GitHub revision")
+    path = jobfile(repo, dict(number=number, headRefOid=sha))
+    data = dict(
+        repository=slug,
+        number=number,
+        head=sha,
+        pr_state=pr["state"],
+        draft=pr["draft"],
+        status="unseen",
+    )
+    if path.exists():
+        job = load(path)
+        data.update(
+            job_id=path.stem,
+            status=job["status"],
+            updated=job["updated"],
+            reviewers=job.get("reviewers", list(job.get("results", {}))),
+            findings=(
+                len(job["findings"])
+                if "findings" in job
+                else 0 if job["status"] == "clear" else None
+            ),
+            url=job.get("url"),
+            error=job.get("error"),
+            skipped=job.get("skipped", []),
+        )
+    return data
+
+
 def execute(path, config):
     job = load(path)
     repo = job["repo"]
@@ -194,17 +232,22 @@ def execute(path, config):
         record(path, job, "running")
     try:
         if publishing:
-            status = "findings"
+            status = job.get("review_result", "findings")
         else:
             with contextlib.chdir(config["repos"][repo]):
                 status = handle_pr(repo, job, config)
-        if status == "findings" and config.get("post_findings"):
+        job["review_result"] = status
+        if config.get("post_findings") and (
+            status == "findings" or (status == "clear" and config.get("receipts"))
+        ):
             publishing = True
             record(path, job, "pending-post")
             if (ROOT / "paused").exists():
                 return
             url = publish.post(job, config["slugs"][repo])
-            status = "posted" if url else "superseded"
+            status = (
+                ("posted" if status == "findings" else "clear") if url else "superseded"
+            )
             if url:
                 job["url"] = url
         job.pop("error", None)
@@ -384,7 +427,9 @@ def main():
             "snapshot",
             "waybar",
             "posting",
+            "receipts",
             "plan",
+            "result",
             "tick",
             "seed",
             "pause",
@@ -432,19 +477,24 @@ def main():
         )
     elif action == "service":
         services.install(ROOT)
-    elif action == "posting":
+    elif action in ("posting", "receipts"):
         if args.values not in (["on"], ["off"]):
-            p.error("use posting on or posting off")
-        config["post_findings"] = args.values == ["on"]
+            p.error(f"use {action} on or {action} off")
+        config["post_findings" if action == "posting" else "receipts"] = (
+            args.values == ["on"]
+        )
         save(CONFIG, config)
-    elif action == "plan":
+    elif action in ("plan", "result"):
         if (
             len(args.values) != 2
             or args.values[0] not in config["repos"]
             or not args.values[1].isdigit()
         ):
-            p.error("plan REPO_NAME PR_NUMBER")
+            p.error(f"{action} REPO_NAME PR_NUMBER")
         repo, number = args.values
+        if action == "result":
+            print(json.dumps(result(config, repo, int(number)), indent=2))
+            return
         pr = next(
             (pr for pr in prs(config["slugs"][repo]) if pr["number"] == int(number)),
             None,
@@ -508,6 +558,8 @@ def main():
                 f"{config['reserve']:.0%}",
                 "GitHub findings",
                 config.get("post_findings", False),
+                "clean receipts",
+                bool(config.get("receipts") and config.get("post_findings")),
             )
             if (ROOT / "health.json").exists():
                 health = load(ROOT / "health.json")
@@ -543,8 +595,8 @@ def main():
         else:
             for k, v in job.items():
                 if k == "results":
-                    for name, result in v.items():
-                        print(name, r.clean(result))
+                    for name, output in v.items():
+                        print(name, r.clean(output))
                 else:
                     print(k, v)
 

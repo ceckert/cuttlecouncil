@@ -40,6 +40,23 @@ class Supervisor(unittest.TestCase):
         )
         self.path = s.jobfile("widget", self.pr)
 
+    def test_result_requires_current_head(self):
+        job = dict(repo="widget", number=123, head="a" * 40, results={"codex": "CLEAR"})
+        s.record(self.path, job, "clear")
+        pr = dict(
+            number=123,
+            head=dict(sha=job["head"]),
+            base=dict(repo=dict(full_name="example/widget")),
+            state="open",
+            draft=False,
+        )
+        with patch.object(s.publish, "api", return_value=pr):
+            data = s.result(self.config, "widget", 123)
+            self.assertEqual(data["status"], "clear")
+            self.assertEqual(data["reviewers"], ["codex"])
+            pr["head"]["sha"] = "c" * 40
+            self.assertEqual(s.result(self.config, "widget", 123)["status"], "unseen")
+
     def test_filter(self):
         self.assertTrue(s.eligible("example/widget", self.pr))
         for change in (
@@ -91,6 +108,15 @@ class Supervisor(unittest.TestCase):
             s.tick(self.config)
             self.assertEqual(s.load(self.path)["status"], "posted")
             self.handle.assert_called_once()
+
+    def test_optional_clean_receipt(self):
+        self.config.update(post_findings=True, receipts=True)
+        with patch.object(s.publish, "post", return_value="url") as post:
+            s.tick(self.config)
+            s.tick(self.config)
+            post.assert_called_once()
+            self.assertEqual(s.load(self.path)["status"], "clear")
+            self.assertEqual(s.load(self.path)["url"], "url")
 
     def test_no_post_when_clear(self):
         self.config["post_findings"] = True
@@ -170,6 +196,16 @@ class Publish(unittest.TestCase):
         self.addCleanup(ctx.close)
         ctx.enter_context(patch.object(s.r, "scan"))
         self.api = ctx.enter_context(patch.object(s.publish, "api"))
+
+    def test_receipt_pinned_without_approval(self):
+        self.job.update(findings=[], review_result="clear")
+        self.api.side_effect = [self.user, [[]], self.live, self.response]
+        s.publish.post(self.job, "example/widget")
+        _, body = self.api.call_args.args
+        self.assertNotIn("comments", body)
+        self.assertIn("No actionable findings", body["body"])
+        self.assertEqual(body["event"], "COMMENT")
+        self.assertEqual(body["commit_id"], self.sha)
 
     def test_pinned_inline_comment(self):
         self.api.side_effect = [self.user, [[]], self.live, self.response]

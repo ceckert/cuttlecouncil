@@ -4,7 +4,7 @@
 2. Each new repository, PR number and head SHA gets a local job. A changed head supersedes queued work. A base-only update does not trigger a fresh review. Git fetches missing commit objects and computes the merge base without checking out a branch.
 3. The planner reads line counts, paths, zero-context changes and check runs for that head. The review patch includes five context lines. No CI logs, PR bodies or review comments enter the prompt.
 4. The router reads official CLI quota signals and picks an eligible provider for each role. Each invocation receives a numbered patch and role-specific instructions. The service is sequential. Other reviewers never see a prior model’s answer.
-5. The publisher accepts structured findings on added lines. With posting enabled it rechecks the PR and submits a GitHub `COMMENT` review. No findings means no GitHub activity.
+5. The publisher accepts structured findings on added lines. With posting enabled it rechecks the PR and submits a GitHub `COMMENT` review. Clean reviews only publish when receipts are explicitly enabled.
 
 ## Planner
 

@@ -112,6 +112,14 @@ journalctl --user -u cuttlecouncil.service -n 20
 
 After checking local output, enable publishing with `cuttlecouncil posting on`. It applies to future work, including queued jobs. Old local findings stay local unless retried. To change settings safely, pause, let any running command finish, make the change and resume. `pause` cannot recall a submitted prompt or comment.
 
+### Check progress from another coding agent
+
+Run `cuttlecouncil result my-app 42` on the workstation hosting the supervisor. It returns JSON for the current SHA, even after a merge. A clean result has `status` set to `clear`. A new revision without a job returns `unseen`. This command does not enqueue a review.
+
+If you want a visible GitHub receipt on clean reviews, enable both `cuttlecouncil posting on` and `cuttlecouncil receipts on`. The receipt is a non-approving review pinned to the SHA. This affects future reviews. `posting off` disables both kinds of publication.
+
+For optional local agent discovery, copy the [skill folder](../skills/cuttlecouncil) to `~/.claude/skills/cuttlecouncil` or `~/.codex/skills/cuttlecouncil`. Review the instructions first and preserve any existing skill with that name.
+
 ## Desktop companions
 
 **Mac menu bar** · macOS 14+ with Xcode command line tools. From the source checkout run the following.

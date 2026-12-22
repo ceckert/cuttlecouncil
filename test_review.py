@@ -183,6 +183,20 @@ esac
         installed("tick")
         self.assertFalse((self.root / "calls").exists())
 
+    def test_result_cli(self):
+        self.run_pr()
+        pr = dict(
+            number=1,
+            head=dict(sha=self.head),
+            base=dict(repo=dict(full_name="example/widget")),
+            state="open",
+            draft=False,
+        )
+        (self.root / "pr.json").write_text(json.dumps(pr))
+        self.assertEqual(
+            json.loads(self.cli("result", "widget", "1"))["status"], "clear"
+        )
+
     def test_unknown_quota_and_bad_login_wait(self):
         self.fake("codex", "echo 'Logged in with API key'")
         self.fake("agy", "exit 1")

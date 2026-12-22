@@ -15,7 +15,7 @@ One reviewer for a typo. Three for a payment migration. You still get the last w
 
 CuttleCouncil watches **your open, non-draft, same-repository GitHub PRs** from a workstation. It reads the committed patch and GitHub check results, decides how much scrutiny the change deserves, and delegates to the official Codex, Claude Code or Antigravity CLI. Use any one, two, or all three.
 
-GitHub Actions keeps running your tests. The local supervisor never checks out a PR or runs its test suite. By default findings stay on your computer. Turn on posting to leave **one advisory review per revision** with inline comments on added lines. No automatic approvals, merges, or “looks good” comments.
+GitHub Actions keeps running your tests. The local supervisor never checks out a PR or runs its test suite. By default findings stay on your computer. Turn on posting to leave **one advisory review per revision** with inline comments on added lines. Clean revisions are silent by default. No automatic approvals or merges.
 
 > **Local orchestration, remote models.** Your selected providers receive patch content. Reviews use account quota. Disable paid overages and automatic credit purchases with each provider before unattended use. No software here can guarantee a zero bill. [Check the boundaries first.](SECURITY.md)
 
@@ -62,6 +62,12 @@ cuttlecouncil dashboard
 ~~~
 
 After your next push, inspect the result with `cuttlecouncil latest`. When you are comfortable with the output, `cuttlecouncil posting on` enables inline GitHub comments for future work. Use `cuttlecouncil pause` to stop taking work and `cuttlecouncil resume` to continue.
+
+## Did the latest commit get reviewed?
+
+Run `cuttlecouncil result my-app 42`. It looks up the current GitHub head and returns the matching local status as JSON. A prior revision’s clean result cannot satisfy a new push. The optional [agent skill](skills/cuttlecouncil/SKILL.md) helps assistants check this before requesting another review.
+
+With posting enabled, `cuttlecouncil receipts on` adds a short advisory review to clean revisions. It includes the commit and providers so collaborators can see the review finished. Use `cuttlecouncil receipts off` to return to findings only.
 
 ## At a glance
 

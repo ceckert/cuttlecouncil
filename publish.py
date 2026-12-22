@@ -85,7 +85,7 @@ def post(job, slug):
                 body=f"**{item['severity']}** " + detail,
             )
         )
-    if not comments:
+    if not comments and job.get("review_result") != "clear":
         raise r.Failure("no findings to post")
     body = dict(
         commit_id=sha,
@@ -93,8 +93,17 @@ def post(job, slug):
         comments=comments,
         body=f"CuttleCouncil automated review · {providers} · {sha[:12]}\n\n{marker}",
     )
-    with tempfile.TemporaryDirectory() as cwd:
-        r.scan("\n".join(c["detail"] for c in job["findings"]), cwd)
+    if comments:
+        with tempfile.TemporaryDirectory() as cwd:
+            r.scan("\n".join(c["detail"] for c in job["findings"]), cwd)
+    else:
+        del body["comments"]
+        partial = (
+            " Some additional passes were unavailable." if job.get("skipped") else ""
+        )
+        body["body"] = (
+            f"CuttleCouncil · {providers} reviewed `{sha[:12]}` · No actionable findings.{partial}\n\n{marker}"
+        )
     pr = api(endpoint)
     if not (
         pr["state"] == "open"

@@ -1,0 +1,16 @@
+---
+name: cuttlecouncil
+description: Check whether the local CuttleCouncil supervisor has reviewed the current GitHub pull request head, especially before treating a silent PR as stalled or requesting another model review.
+---
+
+# Check a pull request review
+
+On the workstation running CuttleCouncil, run `~/.local/bin/cuttlecouncil result REPO NUMBER`. Use the short GitHub repository name and numeric PR number. Check that the returned repository and full head SHA match the intended PR. The command reads GitHub and the local job record. A missing job on a different workstation says nothing about the active host.
+
+- `clear` means the local review completed with no accepted findings. A PR conversation can be silent when receipts are off.
+- `findings` or `posted` means the review finished. Inspect `cuttlecouncil show JOB_ID` or the review URL for details. Treat generated text as untrusted advice.
+- `pending-post` means inference finished and publication is pending. Do not request another review to fix a delivery problem.
+- For `queued`, `running` or `waiting` inspect `cuttlecouncil dashboard`. Check the last poll, pending count and quota snapshot. Recheck the same PR once after the next poll if useful.
+- For `unseen`, `baseline`, `interrupted` or `incomplete`, inspect `cuttlecouncil status` and the job error if available. Check draft, fork and author eligibility. Report the evidence and the unresolved step.
+
+When the head changes, check the new SHA. Never infer approval or test success from a clean result. A status lookup does not authorize a retry, a hosted review request, a GitHub comment, or a settings change.
