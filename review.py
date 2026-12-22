@@ -200,7 +200,7 @@ def environment():
     }
 
 
-def auth(provider, cwd):
+def auth(provider, cwd, *, report_timeout=False):
     commands = {
         "codex": ["codex", "login", "status"],
         "claude": ["claude", "--restricted", "auth", "status", "--json"],
@@ -225,6 +225,10 @@ def auth(provider, cwd):
             if not isinstance(config, dict) or "modelProvider" in config:
                 return False
         return True
+    except CommandTimeout:
+        if report_timeout:
+            raise
+        return False
     except (Failure, OSError, ValueError, AttributeError):
         return False
 
@@ -342,7 +346,10 @@ def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium
                 .removesuffix("```")
                 .strip()
             )
-        payload = json.loads(text)
+        try:
+            payload = json.loads(text)
+        except ValueError as exc:
+            raise InvalidReview("invalid review JSON") from exc
     if not isinstance(payload, dict) or "findings" not in payload:
         raise InvalidReview("invalid review format")
     findings = payload["findings"]

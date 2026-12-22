@@ -22,6 +22,10 @@ def api(path, body=None, paginate=False):
     return json.loads(raw)
 
 
+class InvalidLocation(r.Failure):
+    """The answer refers to a line outside this review's patch."""
+
+
 def validate(findings, anchors):
     seen = set()
     trusted = []
@@ -31,8 +35,12 @@ def validate(findings, anchors):
         detail = item["detail"]
         if (
             type(line) is not int
+            or not isinstance(path, str)
             or (path, line) not in anchors
-            or severity not in ("P0", "P1", "P2", "P3")
+        ):
+            raise InvalidLocation("finding failed location or text checks")
+        if (
+            severity not in ("P0", "P1", "P2", "P3")
             or not isinstance(detail, str)
             or not 20 <= len(detail.strip()) <= 1400
             or re.search(
