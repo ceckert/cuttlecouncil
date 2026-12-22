@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,6 +26,7 @@ import dashboard
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
+POLL_INTERVAL = 120
 FIELDS = "number,isDraft,isCrossRepository,headRefOid,baseRefOid,headRepository"
 DEFAULTS = ["codex", "claude:opus", "agy:gemini-helium-medium"]
 SLUG = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+")
@@ -71,6 +73,8 @@ def prs(repo):
             "--limit",
             "200",
         ],
+        # The review worker changes the process working directory.
+        cwd=ROOT,
         env=r.environment(),
         timeout=60,
     )
@@ -282,6 +286,54 @@ def execute(path, config):
         )
 
 
+def discover(config, seed=False):
+    """Only create missing jobs. Existing jobs belong to the single review worker."""
+    valid = set()
+    health = {}
+    for repo in config["repos"]:
+        try:
+            found = prs(config["slugs"][repo])
+            health[repo] = len(found)
+            for pr in found:
+                path = jobfile(repo, pr)
+                valid.add(path)
+                if not path.exists():
+                    job = dict(
+                        kind="review",
+                        repo=repo,
+                        number=pr["number"],
+                        head=pr["headRefOid"],
+                        base=pr["baseRefOid"],
+                    )
+                    record(path, job, "baseline" if seed else "queued")
+        except Exception as exc:
+            health[repo] = str(exc)
+    save(ROOT / "health.json", dict(time=int(time.time()), eligible=health))
+    print(health, flush=True)
+    return valid, health
+
+
+@contextlib.contextmanager
+def poll_while_busy(config):
+    # The user timer cannot start a second instance while this invocation runs.
+    # Keep discovery alive under the same lock without starting a second reviewer.
+    stop = threading.Event()
+
+    def poll():
+        while not stop.wait(POLL_INTERVAL):
+            if (ROOT / "paused").exists():
+                break
+            discover(config)
+
+    thread = threading.Thread(target=poll, name="pr-discovery")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
 def tick(config, seed=False):
     if (ROOT / "paused").exists():
         return
@@ -290,28 +342,7 @@ def tick(config, seed=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        valid = set()
-        health = {}
-        for repo in config["repos"]:
-            try:
-                found = prs(config["slugs"][repo])
-                health[repo] = len(found)
-                for pr in found:
-                    path = jobfile(repo, pr)
-                    valid.add(path)
-                    if not path.exists():
-                        job = dict(
-                            kind="review",
-                            repo=repo,
-                            number=pr["number"],
-                            head=pr["headRefOid"],
-                            base=pr["baseRefOid"],
-                        )
-                        record(path, job, "baseline" if seed else "queued")
-            except Exception as exc:
-                health[repo] = str(exc)
-        save(ROOT / "health.json", dict(time=int(time.time()), eligible=health))
-        print(health, flush=True)
+        valid, health = discover(config, seed)
         if seed:
             return
         todo = []
@@ -329,13 +360,16 @@ def tick(config, seed=False):
                 continue
             if job.get("retry_after", 0) <= time.time():
                 todo.append((job["updated"], path))
-        started = time.monotonic()
-        for _, path in sorted(todo)[:6]:
-            if (ROOT / "paused").exists() or time.monotonic() - started > 100:
-                break
-            execute(path, config)
-            if load(path)["status"] == "waiting":
-                break
+        if not todo:
+            return
+        with poll_while_busy(config):
+            started = time.monotonic()
+            for _, path in sorted(todo)[:6]:
+                if (ROOT / "paused").exists() or time.monotonic() - started > 100:
+                    break
+                execute(path, config)
+                if load(path)["status"] == "waiting":
+                    break
 
 
 def setup(paths):
