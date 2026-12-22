@@ -233,6 +233,8 @@ def claude_event(entry, info, reserve):
 def failure_reason(exc, validating):
     # Provider output and exception strings can contain patch text or credentials.
     # This label reaches quota, saved routing state and the menu bar.
+    if isinstance(exc, publish.UnverifiedEvidence):
+        return "unverified finding evidence"
     if validating:
         return "finding failed validation"
     if isinstance(exc, r.CommandTimeout):
@@ -260,7 +262,7 @@ def record_failure(entry, exc, validating, digest, duration):
     entry.update(failures=failures, last_failure=reason, last_duration=duration)
     if entry.get("until", 0) > now:
         return  # A provider event takes precedence over any local penalty.
-    if isinstance(exc, publish.InvalidLocation):
+    if isinstance(exc, (publish.InvalidLocation, publish.UnverifiedEvidence)):
         entry.setdefault("blocked_reviews", {})[digest] = now + DEFAULT_HOLD
         return
     if isinstance(exc, (r.CommandTimeout, r.Unavailable)):
@@ -317,7 +319,11 @@ def reserve(config, root, pool, cwd, save, digest, preferred, anchors, notify):
         while not (root / "paused").exists():
             if cache.exists():
                 cached = read_state(cache)
-                if cached["provider"] in pool:
+                # A verified cache entry is bound to the full prompt and scope.
+                if cached["provider"] in pool and (
+                    not isinstance(anchors, dict)
+                    or cached.get("evidence_checked") is True
+                ):
                     if anchors is not None:
                         publish.validate(cached["findings"], anchors)
                     return None, cached
@@ -431,6 +437,8 @@ def attempt(
         result = r.invoke(provider, model, prompt, cwd, on_event, metadata, effort)
         if anchors is not None:
             validating = True
+            if isinstance(anchors, dict):
+                publish.verify_evidence(result, anchors)
             result = publish.validate(result, anchors)
     except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         failure = exc
@@ -451,6 +459,8 @@ def attempt(
             entry.update(last_success=time.time(), last_duration=duration, failures=0)
             entry.pop("strikes", None)
             response = dict(provider=selected, findings=result, metadata=metadata)
+            if isinstance(anchors, dict):
+                response["evidence_checked"] = True
             save(root / (digest + ".review.json"), response)
             label = "reviewed"
         save(file, state)
@@ -465,7 +475,9 @@ def attempt(
         )
         with (root / (day + ".outcomes")).open("a") as log:
             print(json.dumps(row), file=log)
-        return response
+    if isinstance(failure, publish.UnverifiedEvidence):
+        raise failure
+    return response
 
 
 class Deferred(r.Failure):
