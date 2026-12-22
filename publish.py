@@ -36,7 +36,8 @@ def validate(findings, anchors):
             or not isinstance(detail, str)
             or not 20 <= len(detail.strip()) <= 1400
             or re.search(
-                r"(?i)https?://|www\.|@|<\s*(?:img|script|!--)|\]\s*\(", detail
+                r"(?i)https?://|www\.|(?:^|[^A-Za-z0-9_])@[A-Za-z0-9]|<\s*(?:img|script|!--)|\]\s*\(",
+                detail,
             )
         ):
             raise r.Failure("finding failed location or text checks")

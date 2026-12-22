@@ -84,10 +84,15 @@ def agy_usage(cwd):
         raise r.Failure("usage unavailable")
     # Only route to the Gemini bucket. Third-party models have separate terms and quotas.
     buckets = {
-        b["id"]: b for g in response["command"]["data"]["groups"] for b in g["buckets"]
+        b["id"]: b
+        for g in response["command"]["data"]["groups"]
+        for b in (g.get("buckets") or [])
+        if isinstance(b, dict) and "id" in b
     }
     result = []
     for key in ("gemini-weekly", "gemini-5h"):
+        if key not in buckets:
+            continue
         b = buckets[key]
         reset = b.get("reset_time")
         result.append(
@@ -97,6 +102,8 @@ def agy_usage(cwd):
                 datetime.datetime.fromisoformat(reset).timestamp() if reset else None,
             )
         )
+    if not result:
+        raise r.Failure("usage unavailable")
     return result
 
 
