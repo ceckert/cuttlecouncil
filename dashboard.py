@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+import math
 import time
 
 from publish import pass_summary
@@ -45,17 +46,78 @@ def signal_rows(name, signal, now):
             )
         )
     if not rows:
-        until = signal.get("until", 0)
-        hint = f"retry in {duration(until-now)}" if until > now else ""
         rows.append(
             dict(
                 label=label,
                 window="",
                 remaining=None,
-                hint=hint,
+                hint="",
                 reason=signal.get("reason", "refresh quotas"),
             )
         )
+    return rows
+
+
+def provider_rows(name, entry, signal, stamp, now):
+    """Keep recent review health separate from the current quota decision."""
+    if entry.get("checked_at", 0) > stamp:
+        signal = entry["last"]
+        stamp = entry["checked_at"]
+    until = max(entry.get("until", 0), signal.get("until", 0))
+    if until > now:
+        reason = (
+            entry.get("reason") if entry.get("until") == until else signal.get("reason")
+        )
+        if not signal.get("windows") or signal.get("until") != until:
+            signal = dict(until=until, reason=reason or "cooldown")
+        local = datetime.fromtimestamp(until).astimezone().strftime("%a %H:%M:%S %Z")
+        seconds = until - now
+        wait = f"{math.ceil(seconds)}s" if seconds < 60 else duration(round(seconds))
+        eligibility = f"Recheck after {local} (in {wait})"
+    elif until and stamp <= until:
+        signal = dict(reason="cooldown ended")
+        eligibility = "Refresh needed"
+    elif any(reset and reset <= now for _, _, reset in signal.get("windows", [])):
+        signal = dict(reason="quota window ended")
+        eligibility = "Refresh needed"
+    elif signal.get("weight", 0) > 0:
+        eligibility = "Eligible at last check"
+    elif signal.get("reason") == "login unavailable":
+        eligibility = "Check sign-in with cuttlecouncil doctor"
+    else:
+        eligibility = "Awaiting a fresh check"
+
+    rows = signal_rows(name, signal, now)
+    last = entry.get("last_success")
+    count = entry.get("failures", 0)
+    health = dict(eligibility=eligibility, blocked=signal.get("weight", 0) <= 0)
+    if "last_duration" in entry:
+        success = (
+            f"Last success {duration(now-last)} ago" if last else "No recorded success"
+        )
+        health["summary"] = f"{success} · Last call {entry['last_duration']}s"
+        if failure := entry.get("last_failure"):
+            streak = (
+                f"{count} consecutive failure{'s' if count != 1 else ''}"
+                if count
+                else "Recovered"
+            )
+            if signal.get("reason") == f"{failure} ({entry['last_duration']}s)":
+                # The active hold already labels this failure and its duration.
+                health.update(summary=success, failure=streak)
+            else:
+                health["failure"] = f"{streak} · {failure}"
+    quota = entry.get("last_quota")
+    if (
+        quota
+        and "remaining" not in signal
+        and signal.get("reason") != "login unavailable"
+    ):
+        health["stale"] = (
+            f"Stale quota · {quota['remaining']:.0%} left {duration(now-quota['time'])} ago"
+        )
+    # One summary per selection, even for models with several quota windows.
+    rows[-1]["health"] = health
     return rows
 
 
@@ -134,9 +196,7 @@ def snapshot(root, config):
     for name in config["providers"]:
         entry = state.get(name, {})
         signal = signals.get("providers", {}).get(name, {})
-        if entry.get("until", 0) > now:
-            signal = dict(until=entry["until"], reason=entry["reason"])
-        rows.extend(signal_rows(name, signal, now))
+        rows.extend(provider_rows(name, entry, signal, stamp, now))
     return dict(
         status=status,
         paused=paused,
@@ -174,6 +234,10 @@ def render(data):
                 )
             )
         )
+        health = row.get("health", {})
+        for key in ("eligibility", "summary", "failure", "stale"):
+            if health.get(key):
+                lines.append("  " + health[key])
     lines.append("")
     lines.extend(f"{j['label']}  {j['status']}  {j['detail']}" for j in data["recent"])
     return "\n".join(lines).strip()

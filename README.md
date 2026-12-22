@@ -73,7 +73,7 @@ If an extra reviewer was unavailable, GitHub reviews and desktop summaries show 
 
 ## At a glance
 
-The optional **macOS menu bar app** and **Omarchy Waybar module** share the same local snapshot as the terminal. See quota windows, reset times, cooldowns, active jobs and recent PRs. The Mac app links to PRs and offers pause, resume and quota refresh. [Install a companion](docs/setup.md#desktop-companions).
+The optional **macOS menu bar app** and **Omarchy Waybar module** share the same local snapshot as the terminal. See quota windows, reset times, cooldowns, active jobs and recent PRs. Each provider shows its last successful review, latest call duration, failure streak and earliest recheck when known. The Mac app links to PRs and offers pause, resume and quota refresh. [Install a companion](docs/setup.md#desktop-companions).
 
 ~~~text
 CuttleCouncil · idle · 0 pending
@@ -82,8 +82,14 @@ Last poll 1m ago
 
 Quota snapshot 3m ago
 codex                       week  ██████░░░░  60% left  ready  resets in 3d 5h
-claude · opus                     event-based, remaining quota unknown
+  Eligible at last check
+  Last success 3m ago · Last call 48s
+claude · opus                     review timed out (240s)
+  Recheck after Fri 15:42:00 UTC (in 2m)
+  Last success 1h 12m ago
+  1 consecutive failure
 agy · gemini-helium-medium  5h    ████████░░  80% left  ready  resets in 45m
+  Eligible at last check
 
 kelp #42  findings  high · codex, claude · access control
 reef #18  clear     low · agy

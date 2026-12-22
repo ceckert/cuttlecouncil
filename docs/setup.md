@@ -163,6 +163,10 @@ Reload Waybar with your desktop’s restart command. Hover the squid for the ful
 
 **Terminal** · `cuttlecouncil dashboard` renders the same cached data. `snapshot` emits JSON. The UI reads local state, with no HTTP server. Refresh quotas with `cuttlecouncil quota`. A snapshot also updates when the router measures a new primary review.
 
+Provider health appears once per model, below its quota windows. The last success and call duration refer to live review passes. Cache hits and quota refreshes leave them unchanged. Older installations show the available quota and cooldown information until the updated supervisor records a call.
+
+A recheck time is the earliest time a provider can qualify again. The worker still checks sign-in, reserve and availability before dispatch. Expired holds ask for a refresh, and a stale balance shows the age of the last measured minimum across quota windows. Stale balances are for display only. Refreshing quotas never starts a review.
+
 ## Provider cooldowns
 
 Run `cuttlecouncil quota` to see when an adapter can retry. A failed review shows its elapsed time and a short reason in the terminal and desktop views. For a timeout, check the patch size and CLI responsiveness. For a malformed response or a rejected finding, check your CLI version and model selection. For an I/O error, check that the service can run the CLI. A CLI rejection can also mean sign-in or plan access needs attention.
