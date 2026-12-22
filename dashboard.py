@@ -199,6 +199,7 @@ def snapshot(root, config):
         rows.extend(provider_rows(name, entry, signal, stamp, now))
     return dict(
         status=status,
+        reserve=config.get("reserve", 0.10),
         paused=paused,
         active=active,
         subtitle=f"{attempts} calls today (UTC) · {'posting on' if config.get('post_findings') else 'local only'}",

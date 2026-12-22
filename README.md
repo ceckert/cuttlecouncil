@@ -30,7 +30,7 @@ Quill is the cuttlefish in charge of calling the council. Here is what a busy af
 | Change tenant permissions | Two independent passes on behavior and regressions or resilience |
 | Rewrite a billing transaction across 15 files and remove assertions | Three independent passes on correctness, regression cases and failure recovery |
 
-The planner is deterministic. It reports **why** it picked a depth, what CI reported, and which roles it requested. It treats missing coverage as unknown. The router prefers different providers for different roles and respects a configurable reserve on measured limits. [See the thresholds and limits.](docs/design.md)
+Independent PRs can run concurrently, with at most one active review per provider and one combined receipt per revision. The planner is deterministic. It reports **why** it picked a depth, what CI reported, and which roles it requested. It treats missing coverage as unknown. The router prefers different providers for different roles and respects a configurable reserve on measured limits. [See the thresholds and limits.](docs/design.md)
 
 ## Try it
 

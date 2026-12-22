@@ -96,6 +96,7 @@ class Triage(unittest.TestCase):
             config = dict(
                 providers=["codex", "claude:opus"],
                 slugs={"foo": "example/foo"},
+                repos={"foo": td},
                 reserve=0.10,
             )
             self.assertEqual(s.handle_pr("foo", job, config), "findings")
