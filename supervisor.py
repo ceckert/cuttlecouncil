@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import concurrent.futures as futures
 import fcntl
 import json
 import os
@@ -73,7 +74,6 @@ def prs(repo):
             "--limit",
             "200",
         ],
-        # The review worker changes the process working directory.
         cwd=ROOT,
         env=r.environment(),
         timeout=60,
@@ -90,8 +90,8 @@ def record(path, job, status):
     save(path, job)
 
 
-def origin():
-    url = r.git("remote", "get-url", "origin").decode().strip()
+def origin(directory):
+    url = r.git("remote", "get-url", "origin", cwd=directory).decode().strip()
     match = re.fullmatch(
         r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)",
         url,
@@ -102,12 +102,12 @@ def origin():
     return slug
 
 
-def ensure_commits(repo, base, head):
-    if origin() != repo:
+def ensure_commits(repo, base, head, directory):
+    if origin(directory) != repo:
         raise r.Failure("unexpected origin")
     try:
-        r.rev(head)
-        r.rev(base)
+        r.rev(head, cwd=directory)
+        r.rev(base, cwd=directory)
     except r.Failure:
         # Fetch objects only. Do not check out a branch or change local tracking refs.
         r.run(
@@ -122,15 +122,17 @@ def ensure_commits(repo, base, head):
                 base,
                 head,
             ],
+            cwd=directory,
             env=dict(r.environment(), GIT_TERMINAL_PROMPT="0"),
         )
-    return r.git("merge-base", base, head).decode().strip()
+    return r.git("merge-base", base, head, cwd=directory).decode().strip()
 
 
 def inspect_pr(repo, job, config):
     slug = config["slugs"][repo]
-    base = ensure_commits(slug, job["base"], job["head"])
-    return base, planner.plan(base, job["head"], slug)
+    directory = config["repos"][repo]
+    base = ensure_commits(slug, job["base"], job["head"], directory)
+    return base, planner.plan(base, job["head"], slug, repo=directory)
 
 
 def handle_pr(repo, job, config):
@@ -148,7 +150,8 @@ def handle_pr(repo, job, config):
     ):
         job.update(ci_deferred=True, plan=plan, merge_base=base)
         return "queued"
-    topics = r.plan(base, head)
+    directory = config["repos"][repo]
+    topics = r.plan(base, head, repo=directory)
     job.update(
         plan=plan, focus=topics, merge_base=base, reviewers=[], models=[], skipped=[]
     )
@@ -157,7 +160,7 @@ def handle_pr(repo, job, config):
     )
     findings = {}
     with tempfile.TemporaryDirectory() as cwd:
-        parts = r.prepare(base, head, cwd, focus)
+        parts = r.prepare(base, head, cwd, focus, repo=directory)
         job["chunks"] = len(parts)
         for index, (prompt, anchors) in enumerate(parts, 1):
             used = set()
@@ -254,8 +257,7 @@ def execute(path, config):
         if publishing:
             status = job.get("review_result", "findings")
         else:
-            with contextlib.chdir(config["repos"][repo]):
-                status = handle_pr(repo, job, config)
+            status = handle_pr(repo, job, config)
         if status == "queued":
             record(path, job, status)
             return
@@ -309,7 +311,7 @@ def notify(config, message):
 
 
 def discover(config, seed=False):
-    """Only create missing jobs. Existing jobs belong to the single review worker."""
+    """Only create missing jobs. Each existing job belongs to one worker."""
     valid = set()
     health = {}
     for repo in config["repos"]:
@@ -338,7 +340,7 @@ def discover(config, seed=False):
 @contextlib.contextmanager
 def poll_while_busy(config):
     # The user timer cannot start a second instance while this invocation runs.
-    # Keep discovery alive under the same lock without starting a second reviewer.
+    # Keep discovery alive under the same lock as the review batch.
     stop = threading.Event()
 
     def poll():
@@ -385,13 +387,33 @@ def tick(config, seed=False):
         if not todo:
             return
         with poll_while_busy(config):
-            started = time.monotonic()
-            for _, path in sorted(todo)[:6]:
+            run_batch([path for _, path in sorted(todo)[:6]], config)
+
+
+def run_batch(paths, config):
+    """One worker owns each revision through publication. Never prequeue work."""
+    width = max(1, len({p.partition(":")[0] for p in config.get("providers", [])}))
+    started = time.monotonic()
+    pending = iter(paths)
+    active = {}
+    with futures.ThreadPoolExecutor(
+        max_workers=width, thread_name_prefix="review"
+    ) as workers:
+        while True:
+            while len(active) < width:
                 if (ROOT / "paused").exists() or time.monotonic() - started > 100:
+                    return
+                path = next(pending, None)
+                if path is None:
                     break
-                execute(path, config)
-                if load(path)["status"] == "waiting":
-                    break
+                active[workers.submit(execute, path, config)] = path
+            if not active:
+                return
+            done, _ = futures.wait(active, return_when=futures.FIRST_COMPLETED)
+            for future in done:
+                future.result()
+                if load(active.pop(future))["status"] == "waiting":
+                    return
 
 
 def setup(paths):
@@ -411,8 +433,7 @@ def setup(paths):
     )
     for path in paths:
         path = Path(path).expanduser().resolve()
-        with contextlib.chdir(path):
-            slug = origin()
+        slug = origin(path)
         name = slug.split("/")[1]
         if name in config["repos"] and config.get("slugs", {}).get(name) != slug:
             raise r.Failure("repository name already registered under another owner")
@@ -561,10 +582,9 @@ def main():
         )
         if not pr:
             p.error("no eligible open PR found")
-        with contextlib.chdir(config["repos"][repo]):
-            _, plan = inspect_pr(
-                repo, dict(head=pr["headRefOid"], base=pr["baseRefOid"]), config
-            )
+        _, plan = inspect_pr(
+            repo, dict(head=pr["headRefOid"], base=pr["baseRefOid"]), config
+        )
         print(json.dumps(plan, indent=2))
     elif action == "quota":
         state = load(ROOT / "routing.json") if (ROOT / "routing.json").exists() else {}

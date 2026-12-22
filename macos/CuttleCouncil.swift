@@ -16,6 +16,7 @@ struct Snapshot: Decodable, Sendable {
         let url: URL
     }
     let status, subtitle, poll, quota_age: String
+    let reserve: Double?
     let active: Int
     let paused: Bool
     let rows: [Row]
@@ -133,7 +134,7 @@ struct Panel: View {
                                     }
                                 }
                                 if let value = row.remaining {
-                                    ProgressView(value: value).tint(value <= 0.1 ? .orange : .teal)
+                                    ProgressView(value: value).tint(value <= (data.reserve ?? 0.1) ? .orange : .teal)
                                 }
                                 let note = [row.reason == "ready" ? "" : row.reason, row.hint]
                                     .filter { !$0.isEmpty }.joined(separator: " · ")

@@ -159,12 +159,14 @@ def assess(stats, diff, checks):
     )
 
 
-def plan(base, head, slug):
+def plan(base, head, slug, *, repo=None):
     opts = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
-    stats = r.git(*opts, "--numstat", "-z", base, head).decode()
+    stats = r.git(*opts, "--numstat", "-z", base, head, cwd=repo).decode()
     if any(line.startswith("-\t") for line in stats.split("\0")):
         raise r.Failure("binary patch")
-    diff = r.git(*opts, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head)
+    diff = r.git(
+        *opts, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, cwd=repo
+    )
     if len(diff) > 4 * r.LIMIT:
         raise r.Failure("oversized patch")
     return assess(stats, diff.decode(), ci(slug, head))

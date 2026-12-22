@@ -180,13 +180,13 @@ def clean(text):
     return "".join(c for c in text if c.isprintable() or c in "\n\t")
 
 
-def git(*args):
-    return run(["git", *args])[0]
+def git(*args, cwd=None):
+    return run(["git", *args], cwd=cwd)[0]
 
 
-def rev(name):
+def rev(name, *, cwd=None):
     return (
-        git("rev-parse", "--verify", "--end-of-options", name + "^{commit}")
+        git("rev-parse", "--verify", "--end-of-options", name + "^{commit}", cwd=cwd)
         .decode()
         .strip()
     )
@@ -521,9 +521,9 @@ def claude(args, prompt, cwd, on_event, metadata, timeout):
     raise Failure("Claude rejected or failed the review")
 
 
-def plan(base, head):
+def plan(base, head, *, repo=None):
     paths = (
-        git("diff", "--no-renames", "--name-only", "-z", base, head)
+        git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
         .decode()
         .split("\0")
     )
@@ -545,9 +545,9 @@ def plan(base, head):
     return topics
 
 
-def prepare(base, head, cwd, focus=""):
+def prepare(base, head, cwd, focus="", *, repo=None):
     paths = (
-        git("diff", "--no-renames", "--name-only", "-z", base, head)
+        git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
         .decode()
         .split("\0")
     )
@@ -571,6 +571,7 @@ def prepare(base, head, cwd, focus=""):
         "--unified=5",
         base,
         head,
+        cwd=repo,
     )
     if not diff or len(diff) > 4 * LIMIT or b"Binary files " in diff:
         raise Failure("empty, oversized or binary patch")
