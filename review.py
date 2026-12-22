@@ -29,6 +29,14 @@ class Failure(Exception):
     pass
 
 
+class CommandTimeout(Failure):
+    """The CLI exceeded its time budget."""
+
+
+class InvalidReview(Failure):
+    """The model returned an unsupported review shape."""
+
+
 def run(args, *, cwd=None, env=None, data=b"", timeout=120, check=True):
     # Keep interactive credentials and local Git variables out of reviewer processes.
     with subprocess.Popen(
@@ -50,7 +58,7 @@ def run(args, *, cwd=None, env=None, data=b"", timeout=120, check=True):
             proc.communicate()
             if isinstance(exc, KeyboardInterrupt):
                 raise
-            raise Failure(f"{args[0]} timed out after {timeout}s") from exc
+            raise CommandTimeout(f"{args[0]} timed out after {timeout}s") from exc
         if check and proc.returncode:
             raise Failure(f"{args[0]} exited {proc.returncode}")
         return out, err
@@ -231,7 +239,7 @@ def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium
         )
     findings = json.loads(text)["findings"]
     if not isinstance(findings, list) or len(findings) > 5:
-        raise Failure("invalid review format")
+        raise InvalidReview("invalid review format")
     return findings
 
 
