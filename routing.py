@@ -13,7 +13,8 @@ import review as r
 import publish
 
 DEFAULT_HOLD = 30 * 60
-BACKOFF = (120, 240, 480, 960, DEFAULT_HOLD)
+SERVICE_BACKOFF = (300, 600, 1200, DEFAULT_HOLD)
+RESPONSE_BACKOFF = (120, 240, 480, 960, DEFAULT_HOLD)
 
 
 def codex_usage(cwd):
@@ -90,10 +91,15 @@ def agy_usage(cwd):
         raise r.Failure("usage unavailable")
     # Only route to the Gemini bucket. Third-party models have separate terms and quotas.
     buckets = {
-        b["id"]: b for g in response["command"]["data"]["groups"] for b in g["buckets"]
+        b["id"]: b
+        for g in response["command"]["data"]["groups"]
+        for b in (g.get("buckets") or [])
+        if isinstance(b, dict) and "id" in b
     }
     result = []
     for key in ("gemini-weekly", "gemini-5h"):
+        if key not in buckets:
+            continue
         b = buckets[key]
         if b.get("disabled", False) is not False or type(
             b.get("remaining_fraction")
@@ -107,6 +113,8 @@ def agy_usage(cwd):
                 datetime.datetime.fromisoformat(reset).timestamp() if reset else None,
             )
         )
+    if not result:
+        raise r.Failure("usage unavailable")
     return result
 
 
@@ -185,13 +193,30 @@ def choose(state, signals):
 
 def claude_event(entry, info, reserve):
     now = time.time()
-    reset = info.get("resetsAt")
-    reset = (
-        reset if isinstance(reset, (int, float)) and reset > now else now + DEFAULT_HOLD
-    )
-    used = info.get("utilization")
-    if isinstance(used, (int, float)) and 0 <= used <= 1:
-        entry["limit"] = dict(remaining=1 - used, reset=reset)
+
+    def future(value, fallback):
+        ok = isinstance(value, (int, float)) and value > now
+        return value if ok else fallback
+
+    reset = future(info.get("resetsAt"), now + DEFAULT_HOLD)
+    # Utilization arrives on the event itself or per window, depending on the
+    # CLI version. The fullest window decides how much of the plan remains.
+    windows = [info]
+    unified = info.get("unifiedWindows")
+    if isinstance(unified, dict):
+        windows += [w for w in unified.values() if isinstance(w, dict)]
+    measured = [
+        (w["utilization"], future(w.get("resetsAt"), reset))
+        for w in windows
+        if isinstance(w.get("utilization"), (int, float))
+        and not isinstance(w["utilization"], bool)
+        and 0 <= w["utilization"] <= 1
+    ]
+    if measured:
+        used, window_reset = max(measured)
+        entry["limit"] = dict(remaining=1 - used, reset=window_reset)
+        if 1 - used <= reserve:
+            reset = max(reset, window_reset)
     if (
         info.get("status") in ("allowed_warning", "rejected")
         or info.get("errorCode") == "credits_required"
@@ -210,7 +235,14 @@ def failure_reason(exc, validating):
     if validating:
         return "finding failed validation"
     if isinstance(exc, r.CommandTimeout):
-        return "review timed out"
+        stage = {True: " mid-response", False: " before a response"}
+        return ("review stalled" if exc.stalled else "review timed out") + stage.get(
+            exc.responding, ""
+        )
+    if isinstance(exc, r.Limited):
+        return "usage limit reported"
+    if isinstance(exc, r.Unavailable):
+        return "provider service error"
     if isinstance(
         exc, (r.InvalidReview, ValueError, TypeError, KeyError, AttributeError)
     ):
@@ -222,7 +254,7 @@ def failure_reason(exc, validating):
 
 def record_failure(entry, exc, validating, digest, duration):
     now = time.time()
-    failures = entry.get("failures", 0) + 1
+    failures = entry.get("failures", entry.get("strikes", 0)) + 1
     reason = failure_reason(exc, validating)
     entry.update(failures=failures, last_failure=reason, last_duration=duration)
     if entry.get("until", 0) > now:
@@ -230,9 +262,15 @@ def record_failure(entry, exc, validating, digest, duration):
     if isinstance(exc, publish.InvalidLocation):
         entry.setdefault("blocked_reviews", {})[digest] = now + DEFAULT_HOLD
         return
-    delay = DEFAULT_HOLD
-    if isinstance(exc, (r.CommandTimeout, r.InvalidReview)) or validating:
-        delay = BACKOFF[min(failures, len(BACKOFF)) - 1]
+    if isinstance(exc, (r.CommandTimeout, r.Unavailable)):
+        # Keep the existing timeout streak across supervisor upgrades.
+        strikes = entry.get("strikes", 0)
+        delay = SERVICE_BACKOFF[min(strikes, len(SERVICE_BACKOFF) - 1)]
+        entry["strikes"] = strikes + 1
+    elif isinstance(exc, r.InvalidReview) or validating:
+        delay = RESPONSE_BACKOFF[min(failures, len(RESPONSE_BACKOFF)) - 1]
+    else:
+        delay = DEFAULT_HOLD
     entry.update(until=now + delay, reason=f"{reason} ({duration}s)")
 
 
@@ -312,6 +350,21 @@ def dispatch(
             claude_event(entry, info, config["reserve"])
             save(file, state)
 
+        def outcome(label, seconds):
+            # Fixed labels and sizes only. Enough to diagnose a failure later
+            # without keeping the prompt or any CLI output.
+            row = dict(
+                time=round(time.time()),
+                provider=selected,
+                digest=digest,
+                effort=effort,
+                bytes=len(prompt.encode()),
+                seconds=seconds,
+                outcome=label,
+            )
+            with (root / (day + ".outcomes")).open("a") as log:
+                print(json.dumps(row), file=log)
+
         started = time.monotonic()
         validating = False
         try:
@@ -333,6 +386,7 @@ def dispatch(
                 entry, exc, validating, digest, round(time.monotonic() - started)
             )
             save(file, state)
+            outcome(entry["last_failure"], entry["last_duration"])
             signals[selected] = dict(weight=0)
             continue
         entry.update(
@@ -340,9 +394,11 @@ def dispatch(
             last_duration=round(time.monotonic() - started),
             failures=0,
         )
+        entry.pop("strikes", None)
         save(file, state)
         response = dict(provider=selected, findings=result, metadata=metadata)
         save(cache, response)
+        outcome("reviewed", entry["last_duration"])
         return response
     raise Deferred("no eligible subscription available")
 

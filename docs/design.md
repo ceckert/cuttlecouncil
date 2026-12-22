@@ -34,7 +34,9 @@ Test detection is heuristic. A file name or assertion does not prove behavior is
 
 The router uses smooth weighted round robin. For each provider with measured windows, weight is the smallest remaining fraction minus `reserve` (default 0.10), floored at zero. A preferred provider gets a 1.75× multiplier. Unknown Codex or Gemini balances make that provider unavailable. Claude without a numeric signal uses a scheduling weight of 0.35. That is not a measured 35% balance.
 
-Codex uses app-server rate limits. Antigravity uses Gemini weekly and five-hour buckets. Claude uses rate-limit events from successful or failed CLI calls. The router can try a different eligible CLI after a failure. It never retries the same selection in one dispatch. No daily job cap is applied.
+Codex uses app-server rate limits. Antigravity checks the reported Gemini weekly and five-hour buckets. At least one must be present and all reported Gemini windows must be usable. Claude reads usage events as they stream, even on failed calls. The fullest measured window sets the remaining fraction. The router can try a different eligible CLI after a failure. It never retries the same selection in one dispatch. No daily job cap is applied.
+
+Claude has a 240, 360 or 600 second budget at low, medium or high depth, with a 180 second idle timeout. Codex has a 240 second limit. Antigravity has a 240 second print timeout plus 30 seconds for the process to finish.
 
 | Signal | When the selection can run again |
 | --- | --- |
@@ -43,8 +45,9 @@ Codex uses app-server rate limits. Antigravity uses Gemini weekly and five-hour 
 | Login unavailable | When the next login check succeeds. With notifications enabled, macOS alerts once per transition during dispatch. |
 | Status check timeout, unavailable quota or reserve reached | The next qualifying check. A failed probe never authorizes a review. |
 | Invalid line reference | Only this provider and review digest are blocked for 30 minutes. Other reviews can proceed. |
-| Review timeout, invalid final JSON or rejected finding text | After 2, 4, 8, 16 and then 30 minutes, based on consecutive failed calls |
-| Unrecognized CLI failure, broken stream or I/O error | After 30 minutes |
+| Review timeout or provider service error | After 5, 10, 20 and then 30 minutes, counting timeouts and service errors since the last success |
+| Invalid review response or rejected finding text | After 2, 4, 8, 16 and then 30 minutes, based on consecutive failed calls |
+| Usage limit without a reset, unrecognized CLI failure or I/O error | After 30 minutes |
 
 A successful validated call resets that selection’s failure count. Cache hits, quota probes and successes on other providers leave it unchanged. A provider hold takes precedence over local backoff. A deadline is the earliest possible eligibility time. Waiting jobs still use their ordinary retry schedule. The local routing file stores only the latest timing, status and quota summary for each selection and temporary review digest exclusions. No new prompt, output or exception text is recorded.
 
