@@ -577,42 +577,218 @@ def prepare(base, head, cwd, focus=""):
     if b"Subproject commit " in diff:
         focus += "Only gitlink revisions are available. Do not infer the contents of submodules.\n"
     parts = number_patch(diff.decode())
+    if len(parts) > 1:
+        # Also scan the uninterrupted patch before dispatching any fragment.
+        scan(diff.decode(), cwd)
     for patch, anchors in parts:
         prompt = PROMPT + focus + "\n" + patch
         scan(prompt, cwd)
     return [(PROMPT + focus + "\n" + patch, anchors) for patch, anchors in parts]
 
 
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def array_items(text, anchor):
+    """Lossless slices of one JSON array, including a possible source wrapper."""
+    prefix = f"+{anchor[1]}:" if anchor else text[0]
+    source = text[len(prefix) :]
+    failure = Failure("single diff line exceeds review budget")
+    start = source.find("[")
+    if start < 0:
+        raise failure
+    decoder = json.JSONDecoder()
+    pieces = []
+    pos = start + 1
+    left = 0
+    while True:
+        while pos < len(source) and source[pos] in " \t":
+            pos += 1
+        try:
+            _, pos = decoder.raw_decode(source, pos)
+        except (ValueError, RecursionError):
+            raise failure from None
+        while pos < len(source) and source[pos] in " \t":
+            pos += 1
+        if source.startswith("]", pos):
+            pieces.append(source[left:])
+            return prefix, pieces
+        if not source.startswith(",", pos):
+            raise failure
+        pos += 1
+        pieces.append(source[left:pos])
+        left = pos
+
+
+def array_fragments(rows, old, new, budget):
+    """Pair adjacent old/new catalogs by item range, preserving the Git line."""
+    arrays = [array_items(text, anchor) for text, anchor in rows]
+    total = max(len(items) for _, items in arrays)
+    start = 0
+    while start < total:
+        active = [i for i, (_, items) in enumerate(arrays) if start < len(items)]
+        removed = sum(rows[i][0][0] in " -" for i in active)
+        added = sum(rows[i][0][0] in " +" for i in active)
+        heading = (
+            f"@@ -{old-1+removed},{removed} +{new-1+added},{added} @@ "
+            f"Partial line, array items from {start+1}. Ignore cut edges and shifts.\n"
+        )
+        available = (
+            budget - len(heading.encode()) - sum(len(arrays[i][0]) + 1 for i in active)
+        )
+        end = start
+        while end < total:
+            cost = sum(
+                len(items[end].encode()) for _, items in arrays if end < len(items)
+            )
+            if cost > available:
+                break
+            available -= cost
+            end += 1
+        if end == start:
+            raise Failure("single array item exceeds review budget")
+        text = heading
+        anchors = set()
+        for i in active:
+            prefix, items = arrays[i]
+            piece = "".join(items[start:end])
+            text += prefix + piece.removesuffix("\n") + "\n"
+            if rows[i][1]:
+                anchors.add(rows[i][1])
+        yield text, anchors
+        start = end
+
+
+def split_hunk(rows, old, new, budget):
+    """Recompute both Git ranges for each fragment of a large hunk."""
+
+    def span(start, count):
+        # Git names the preceding line when a side of a range is empty.
+        return f"{start if count else start - 1},{count}"
+
+    def fragment():
+        heading = f"@@ -{span(old, removed)} +{span(new, added)} @@\n"
+        return heading + "".join(body), anchors
+
+    body, anchors = [], set()
+    removed = added = size = 0
+    # Reserve space for a recomputed heading, even across a digit boundary.
+    overhead = len(f"@@ -{old+len(rows)},{len(rows)} +{new+len(rows)},{len(rows)} @@\n")
+    index = 0
+    while index < len(rows):
+        text, anchor = rows[index]
+        cost = len(text.encode())
+        oversized = cost + overhead > budget
+        if body and size + cost + overhead > budget:
+            yield fragment()
+            old += removed
+            new += added
+            body, anchors = [], set()
+            removed = added = size = 0
+        if oversized:
+            stop = index + 1
+            if (
+                text.startswith("-")
+                and stop < len(rows)
+                and rows[stop][1]
+                and len(rows[stop][0].encode()) + overhead > budget
+            ):
+                stop += 1
+            group = rows[index:stop]
+            yield from array_fragments(group, old, new, budget)
+            old += sum(row[0] in " -" for row, _ in group)
+            new += sum(row[0] in " +" for row, _ in group)
+            index = stop
+            continue
+        index += 1
+        body.append(text)
+        size += cost
+        removed += text[0] in " -"
+        added += text[0] in " +"
+        if anchor:
+            anchors.add(anchor)
+    if body:
+        yield fragment()
+
+
+def file_parts(file):
+    # Split only at LF. Other Unicode separators can be part of a source line.
+    sections = re.split(r"(?=^@@ -)", file, flags=re.M)
+    header = sections[0]
+    budget = LIMIT - len(header.encode())
+    if budget < 0:
+        raise Failure("file header exceeds review budget")
+    path = next(
+        (
+            line[6:].rstrip("\t")
+            for line in header.split("\n")
+            if line.startswith("+++ b/")
+        ),
+        None,
+    )
+    body, anchors = [], set()
+    size = 0
+    for section in sections[1:]:
+        heading, _, content = section.partition("\n")
+        match = HUNK.match(heading)
+        if not match:
+            raise Failure("invalid diff hunk")
+        old, old_count, new, new_count = match.groups()
+        old = int(old) + (old_count == "0")
+        new = line = int(new) + (new_count == "0")
+        rows = []
+        for row in content.removesuffix("\n").split("\n"):
+            if row.startswith("\\ ") and rows:
+                # Keep the no-newline marker with the line it describes.
+                previous, anchor = rows[-1]
+                rows[-1] = (previous + row + "\n", anchor)
+                continue
+            if not row or row[0] not in " +-":
+                raise Failure("invalid diff line")
+            anchor = None
+            if row.startswith("+"):
+                if not path:
+                    raise Failure("unsupported diff filename")
+                anchor = (path, line)
+                row = f"+{line}:" + row[1:]
+            line += row[0] in " +"
+            rows.append((row + "\n", anchor))
+        if line - new != int(new_count or 1) or sum(
+            text[0] in " -" for text, _ in rows
+        ) != int(old_count or 1):
+            raise Failure("inconsistent diff hunk")
+        text = heading + "\n" + "".join(row for row, _ in rows)
+        if len(text.encode()) <= budget:
+            fragments = [(text, {a for _, a in rows if a})]
+        else:
+            fragments = split_hunk(rows, old, new, budget)
+        for text, locations in fragments:
+            cost = len(text.encode())
+            if size + cost > budget:
+                yield header + "".join(body), anchors
+                body, anchors, size = [], set(), 0
+            body.append(text)
+            anchors.update(locations)
+            size += cost
+    yield header + "".join(body), anchors
+
+
 def number_patch(diff):
-    # Split at file boundaries only. A comment must point to an actual added line.
     parts = []
     patch = ""
     anchors = set()
     for file in re.split(r"(?=^diff --git )", diff, flags=re.M):
         if not file:
             continue
-        if len(file.encode()) > LIMIT:
-            raise Failure("single file exceeds review budget")
-        if patch and len((patch + file).encode()) > LIMIT:
-            parts.append((patch, anchors))
-            patch = ""
-            anchors = set()
-        path = None
-        line = None
-        for row in file.split("\n"):
-            match = re.match(r"^@@ -[0-9,]+ \+(\d+)(?:,\d+)? @@", row)
-            if match:
-                line = int(match[1])
-            elif line is None and row.startswith("+++ b/"):
-                path = row[6:].rstrip("\t")
-            elif line is not None and row.startswith(("+", " ")):
-                if row.startswith("+"):
-                    if not path:
-                        raise Failure("unsupported diff filename")
-                    anchors.add((path, line))
-                    row = f"+{line}:" + row[1:]
-                line += 1
-            patch += row + "\n"
+        for text, locations in file_parts(file):
+            # Preserve the original blank line between files for cache hits.
+            if len(text.encode()) < LIMIT:
+                text += "\n"
+            if patch and len((patch + text).encode()) > LIMIT:
+                parts.append((patch, anchors))
+                patch, anchors = "", set()
+            patch += text
+            anchors.update(locations)
     if patch:
         parts.append((patch, anchors))
     if not parts:
