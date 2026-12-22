@@ -121,6 +121,48 @@ def provider_rows(name, entry, signal, stamp, now):
     return rows
 
 
+def phase(job):
+    if job["status"] == "queued" and job.get("poll_deferred"):
+        return "poll"
+    if job["status"] == "queued" and job.get("ci_deferred") and not job.get("chunks"):
+        return "ci"
+    return {
+        "queued": "queue",
+        "running": "review",
+        "pending-post": "publish",
+        "waiting": "provider",
+    }.get(job["status"])
+
+
+def progress(job, now):
+    current = phase(job)
+    if current:
+        reason = {
+            "ci": "CI grace",
+            "poll": "Waiting for GitHub poll",
+            "queue": "Awaiting worker",
+            "review": "Review in progress",
+            "publish": "Publishing receipt",
+            "provider": "Waiting for quota or login",
+        }[current]
+        delay = job.get("retry_after", 0) - now
+        if delay > 0:
+            return f"{reason} · retry in {duration(delay)}"
+        return f"{reason} · {duration(now - job.get('updated', now))}"
+    seconds = job.get("seconds", {})
+    return " · ".join(
+        f"{label} {duration(seconds[key])}"
+        for key, label in (
+            ("queue", "Queue"),
+            ("ci", "CI"),
+            ("model", "CLI"),
+            ("provider", "Hold"),
+            ("publish", "Post"),
+        )
+        if seconds.get(key)
+    )
+
+
 def snapshot(root, config):
     now = time.time()
     health = read(root / "health.json")
@@ -154,6 +196,7 @@ def snapshot(root, config):
                                     in ("posted", "clear", "findings", "pending-post")
                                     else ""
                                 ),
+                                progress(job, now),
                                 plan.get("depth"),
                                 ", ".join(
                                     dict.fromkeys(
