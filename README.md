@@ -69,6 +69,8 @@ Run `cuttlecouncil result my-app 42`. It looks up the current GitHub head and re
 
 With posting enabled, `cuttlecouncil receipts on` adds a short advisory review to clean revisions. It includes the commit and providers so collaborators can see the review finished. Use `cuttlecouncil receipts off` to return to findings only.
 
+If an extra reviewer was unavailable, GitHub reviews and desktop summaries show **Partial review** with the completed pass count and skipped roles. Counts include one pass per role per patch chunk. For example, a two-chunk review with three planned roles and one skipped pass reports 5/6. Inspect `cuttlecouncil result my-app 42` for the skipped chunks before deciding whether more review is needed.
+
 ## At a glance
 
 The optional **macOS menu bar app** and **Omarchy Waybar module** share the same local snapshot as the terminal. See quota windows, reset times, cooldowns, active jobs and recent PRs. The Mac app links to PRs and offers pause, resume and quota refresh. [Install a companion](docs/setup.md#desktop-companions).

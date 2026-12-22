@@ -53,6 +53,21 @@ def validate(findings, anchors):
     return trusted
 
 
+def pass_summary(job):
+    """Count completed role/chunk pairs, including answers served from cache."""
+    skipped = job.get("skipped", [])
+    if not skipped:
+        return ""
+    done = len(job["reviewers"])
+    total = done + len(skipped)
+    # Only fixed vocabulary may cross the publication boundary.
+    names = {"regression": "regression", "resilience": "resilience"}
+    roles = sorted({names.get(item.get("role"), "extra") for item in skipped})
+    return (
+        f"Partial review · {done}/{total} passes completed · skipped {', '.join(roles)}"
+    )
+
+
 def post(job, slug):
     number = job["number"]
     endpoint = f"repos/{slug}/pulls/{number}"
@@ -87,23 +102,17 @@ def post(job, slug):
         )
     if not comments and job.get("review_result") != "clear":
         raise r.Failure("no findings to post")
-    body = dict(
-        commit_id=sha,
-        event="COMMENT",
-        comments=comments,
-        body=f"CuttleCouncil automated review · {providers} · {sha[:12]}\n\n{marker}",
-    )
+    summary = f"CuttleCouncil automated review · {providers} · {sha[:12]}"
+    body = dict(commit_id=sha, event="COMMENT")
     if comments:
+        body["comments"] = comments
         with tempfile.TemporaryDirectory() as cwd:
             r.scan("\n".join(c["detail"] for c in job["findings"]), cwd)
     else:
-        del body["comments"]
-        partial = (
-            " Some additional passes were unavailable." if job.get("skipped") else ""
-        )
-        body["body"] = (
-            f"CuttleCouncil · {providers} reviewed `{sha[:12]}` · No actionable findings.{partial}\n\n{marker}"
-        )
+        summary = f"CuttleCouncil · {providers} reviewed `{sha[:12]}` · No actionable findings."
+    if partial := pass_summary(job):
+        summary += f"\n\n{partial}."
+    body["body"] = f"{summary}\n\n{marker}"
     pr = api(endpoint)
     if not (
         pr["state"] == "open"
