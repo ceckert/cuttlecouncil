@@ -169,9 +169,9 @@ A recheck time is the earliest time a provider can qualify again. The worker sti
 
 ## Provider cooldowns
 
-Run `cuttlecouncil quota` to see when an adapter can retry. A failed review shows its elapsed time and a short reason in the terminal and desktop views. For a timeout, check the patch size and CLI responsiveness. For a malformed response or a rejected finding, check your CLI version and model selection. For an I/O error, check that the service can run the CLI. A CLI rejection can also mean sign-in or plan access needs attention.
+Run `cuttlecouncil quota` to see when an adapter can retry. A failed review shows its elapsed time and a short reason in the terminal and desktop views. For a timeout, check the patch size and CLI responsiveness. Claude timeouts say whether the model was mid-response (a slow answer) or had not responded (a hung or retrying call), and whether output stopped entirely (stalled). “Usage limit reported” means the provider itself rejected the call. “Provider service error” means a transient failure unrelated to your plan. For a malformed response or a rejected finding, check your CLI version and model selection. For an I/O error, check that the service can run the CLI. A CLI rejection can also mean sign-in or plan access needs attention.
 
-These labels omit exception text and provider output. A provider usage warning takes precedence over a generic failure and keeps its original cooldown. The router still tries another eligible subscription when possible.
+Each attempt also adds one line to `YYYY-MM-DD.outcomes` in the state folder with the provider, prompt size, effort, elapsed seconds and the same label. These labels omit exception text and provider output. A provider usage warning takes precedence over a generic failure and keeps its original cooldown. The router still tries another eligible subscription when possible.
 
 ## Troubleshooting and maintenance
 

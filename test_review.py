@@ -66,7 +66,7 @@ case "$*" in
      echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":50}}}}'
      exit 0;;
   'usage --json')
-     echo '{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.5},{"id":"gemini-5h","remaining_fraction":0.9}]}]}}}'
+     echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.5},{"id":"gemini-5h","remaining_fraction":0.9}]}]}}}'
      exit 0;;
   'login status') echo 'Logged in using ChatGPT' >&2; exit 0;;
   'login --status') exit 0;;
