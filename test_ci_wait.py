@@ -4,6 +4,7 @@ import contextlib
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -91,6 +92,76 @@ class WaitForCI(unittest.TestCase):
             self.fetch.return_value = [pr]
             s.tick(self.config)
             self.assertEqual(s.load(s.jobfile("app", pr))["status"], "clear")
+
+    def test_grace_refills_while_a_review_runs_and_preserves_the_cap(self):
+        # One long review, seven CI deferrals, then six ready reviews.
+        self.config["providers"] = ["codex", "claude:opus"]
+        self.fetch.return_value = [self.pr | dict(number=i) for i in range(10, 24)]
+        paths = [s.jobfile("app", pr) for pr in self.fetch.return_value]
+        refill = threading.Event()
+
+        def inspect(repo, job, config):
+            number = job["number"]
+            if number == 10 and not refill.wait(5):
+                raise TimeoutError("free worker did not refill")
+            if number == 22:
+                refill.set()
+            return "base", plan(pending=int(11 <= number <= 17))
+
+        self.inspect.side_effect = inspect
+        s.tick(self.config)
+        self.assertTrue(refill.is_set())
+        self.assertEqual(self.inspect.call_count, 13)
+        self.assertEqual(self.dispatch.call_count, 6)
+        self.assertEqual(
+            [s.load(path)["status"] for path in paths],
+            ["clear"] + ["queued"] * 7 + ["clear"] * 5 + ["queued"],
+        )
+        self.assertTrue(all(s.load(p)["ci_deferred"] for p in paths[1:8]))
+        # A previously deferred job doing actual work costs a slot as usual.
+        s.tick(self.config)
+        self.assertEqual(self.dispatch.call_count, 12)
+
+    def test_new_poll_can_fill_returned_slot_without_retrying_deferred_heads(self):
+        self.config["providers"] = ["codex", "claude:opus"]
+        self.fetch.return_value = [self.pr | dict(number=i) for i in range(10, 16)]
+        latest = s.LatestPoll(s.discover(self.config))
+        arrived = threading.Event()
+        wait = s.futures.wait
+
+        def inspect(repo, job, config):
+            if job["number"] == 10 and not arrived.wait(5):
+                raise TimeoutError("new head did not start")
+            if job["number"] == 16:
+                arrived.set()
+            return "base", plan(pending=int(10 < job["number"] < 16))
+
+        def poll(active, timeout, return_when):
+            # The worker is idle after the last of five deferrals.
+            if len(active) == 1 and not arrived.is_set():
+                self.assertIsNotNone(timeout)
+                self.fetch.return_value.append(self.pr | dict(number=16))
+                latest.snapshot = s.discover(self.config)
+                return set(), active
+            return wait(active, timeout, return_when)
+
+        self.inspect.side_effect = inspect
+        with patch.object(s.futures, "wait", side_effect=poll):
+            s.run_batch(s.ready(latest.snapshot, set()), self.config, latest)
+        self.assertTrue(arrived.is_set())
+        self.assertEqual(self.inspect.call_count, 7)
+        self.assertEqual(self.dispatch.call_count, 2)
+
+    def test_subscription_hold_still_stops_refill_after_grace(self):
+        self.fetch.return_value = [self.pr | dict(number=i) for i in (7, 8, 9)]
+        self.inspect.side_effect = [("base", plan()), ("base", plan(pending=0))]
+        self.dispatch.side_effect = s.routing.Deferred("cooldown")
+        s.tick(self.config)
+        self.assertEqual(self.inspect.call_count, 2)
+        self.assertEqual(
+            [s.load(s.jobfile("app", pr))["status"] for pr in self.fetch.return_value],
+            ["queued", "waiting", "queued"],
+        )
 
     def test_another_pr_can_run_in_same_tick(self):
         other = self.pr | dict(number=8)

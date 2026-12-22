@@ -158,7 +158,7 @@ def handle_pr(repo, job, config, guard=None):
         and ci["patch_percent"] is None
     ):
         job.update(ci_deferred=True, plan=plan, merge_base=base)
-        return "queued"
+        return "ci_deferred"
     directory = config["repos"][repo]
     topics = r.plan(base, head, repo=directory)
     job.update(
@@ -295,9 +295,9 @@ def execute(path, config, guard=None):
             if guard:
                 guard()
             status = handle_pr(repo, job, config, guard)
-        if status == "queued":
-            record(path, job, status)
-            return
+        if status == "ci_deferred":
+            record(path, job, "queued")
+            return status
         job["review_result"] = status
         if config.get("post_findings") and (
             status == "findings" or (status == "clear" and config.get("receipts"))
@@ -306,7 +306,7 @@ def execute(path, config, guard=None):
             record(path, job, "pending-post")
             with PUBLISH_LOCK:
                 if (ROOT / "paused").exists():
-                    return
+                    return "pending-post"
                 url = publish.post(job, config["slugs"][repo])
             status = (
                 ("posted" if status == "findings" else "clear") if url else "superseded"
@@ -336,6 +336,7 @@ def execute(path, config, guard=None):
     print(path.stem, status, flush=True)
     if status in ("findings", "incomplete", "posted"):
         notify(config, f"{repo} {job['number']} {status} — cuttlecouncil latest")
+    return status
 
 
 def notify(config, message):
@@ -457,8 +458,11 @@ def run_batch(paths, config, latest):
     width = max(1, len({p.partition(":")[0] for p in config.get("providers", [])}))
     snapshot = latest.snapshot
     pending = iter(paths)
-    active = {}
+    active = set()
     seen = set()
+    # Reserve before submission so concurrent workers cannot overrun the cap.
+    # Only a fresh CI deferral returns a slot. Keep that head in seen.
+    remaining = 6
     accepting = True
     with futures.ThreadPoolExecutor(
         max_workers=width, thread_name_prefix="review"
@@ -467,7 +471,7 @@ def run_batch(paths, config, latest):
             if latest.snapshot is not snapshot:
                 snapshot = latest.snapshot
                 pending = iter(ready(snapshot, seen))
-            while accepting and len(active) < width and len(seen) < 6:
+            while accepting and len(active) < width and remaining > 0:
                 if (ROOT / "paused").exists():
                     accepting = False
                     break
@@ -476,18 +480,21 @@ def run_batch(paths, config, latest):
                     break
                 seen.add(path)
                 guard = partial(latest.check, path, load(path)["repo"])
-                future = workers.submit(execute, path, config, guard)
-                active[future] = path
+                remaining -= 1
+                active.add(workers.submit(execute, path, config, guard))
             if not active:
                 return
             # A new discovery snapshot can supply work while other jobs run.
-            timeout = 1 if accepting and len(active) < width and len(seen) < 6 else None
+            timeout = 1 if accepting and len(active) < width and remaining > 0 else None
             done, _ = futures.wait(
                 active, timeout=timeout, return_when=futures.FIRST_COMPLETED
             )
             for future in done:
-                future.result()
-                if load(active.pop(future))["status"] == "waiting":
+                active.remove(future)
+                outcome = future.result()
+                if outcome == "ci_deferred":
+                    remaining += 1
+                elif outcome == "waiting":
                     accepting = False
 
 
