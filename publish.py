@@ -26,6 +26,36 @@ class InvalidLocation(r.Failure):
     """The answer refers to a line outside this review's patch."""
 
 
+class UnverifiedEvidence(r.Failure):
+    """Do not replace an unverifiable finding with a later clean answer."""
+
+
+def verify_evidence(findings, lines):
+    """Check all quotes before deduplication. Never persist a quote."""
+    for item in findings:
+        if not isinstance(item, dict):
+            raise UnverifiedEvidence("missing finding evidence")
+        path, line = item.get("path"), item.get("line")
+        excerpt = item.get("evidence")
+        if (
+            not isinstance(path, str)
+            or type(line) is not int
+            or not isinstance(excerpt, str)
+        ):
+            raise UnverifiedEvidence("missing finding evidence")
+        text = lines.get((path, line), "").strip()
+        quote = excerpt.strip()
+        if (
+            not quote
+            or len(quote) > 120
+            or len(quote) < min(8, len(text))
+            or quote not in text
+        ):
+            raise UnverifiedEvidence(
+                "finding evidence does not match the reviewed line"
+            )
+
+
 def validate(findings, anchors):
     seen = set()
     trusted = []

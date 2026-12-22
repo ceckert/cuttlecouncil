@@ -55,6 +55,12 @@ A successful validated call resets that selection’s failure count. Cache hits,
 
 Provider choices are distinct **within each chunk**. With one eligible provider the primary pass still runs and missing extra roles are recorded. If no primary is available, the job waits. Each role can incur one call per chunk plus failover attempts. A single PR can consume several calls. A cached validated answer for the same repository, prompt and effort can be reused when its provider remains selected. Retries are local to this machine.
 
+## Evidence checks
+
+Each provider must return a short verbatim excerpt from the cited added line in the fragment it saw. The supervisor checks every excerpt before deduplication and drops the evidence field before writing a successful result or posting. A quote from a different chunk of the same generated line does not count. This verifies the location and presence of the text. It cannot establish whether the reported behavior is a bug.
+
+Missing or mismatched evidence ends the revision as incomplete. A later provider cannot silently replace it with a clean answer. The failure is scoped to this review digest. A changed prompt separates old cached responses, and only checked entries are reusable for these prompts. No verification model or extra provider account is required.
+
 ## Limits and recovery
 
 - Patches over 384,000 raw bytes, binary patches and certain sensitive names are withheld. Numbered patches use up to 96,000 UTF-8 bytes per chunk, excluding instructions. The splitter keeps files together when possible, then whole hunks, then complete lines. It repeats file headers, recalculates hunk ranges and permits comments only on the added lines in that chunk. For oversized lines containing JSON arrays, the splitter keeps complete array items together, labels partial lines and pairs adjacent oversized replacements by item position. Each fragment retains its original Git line. Publication deduplicates findings by path and line. An indivisible line or item that cannot fit stops the entire review.
