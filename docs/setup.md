@@ -120,6 +120,14 @@ If you want a visible GitHub receipt on clean reviews, enable both `cuttlecounci
 
 For optional local agent discovery, copy the [skill folder](../skills/cuttlecouncil) to `~/.claude/skills/cuttlecouncil` or `~/.codex/skills/cuttlecouncil`. Review the instructions first and preserve any existing skill with that name.
 
+### Give CI one more poll
+
+By default the supervisor reviews immediately. Run `cuttlecouncil ci-wait on` to give pending checks one extra poll to report a failure or patch coverage before choosing review depth. Turn it off with `cuttlecouncil ci-wait off`.
+
+When checks are pending and neither signal is available, the job stays queued without submitting a prompt. `result` reports `waiting_for_ci: true`. Other PRs can still run. On its next eligible tick the worker refreshes the plan and proceeds even if checks are still pending. With a timer this normally adds one interval. Manual users can run `tick` again. A new head supersedes the waiting job.
+
+No wait applies when check data is unavailable, a check already failed, or patch coverage is reported. Later CI changes never trigger a second review of a completed head.
+
 ## Desktop companions
 
 **Mac menu bar** · macOS 14+ with Xcode command line tools. From the source checkout run the following.
