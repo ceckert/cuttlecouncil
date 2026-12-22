@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""Single-user PR supervisor. Invoked by a timer, never listens on a socket."""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review as r
+import routing
+import publish
+import planner
+import services
+import dashboard
+
+ROOT = Path.home() / ".local/share/pr-supervisor"
+CONFIG = ROOT / "settings.json"
+FIELDS = "number,isDraft,isCrossRepository,headRefOid,baseRefOid,headRepository"
+DEFAULTS = ["codex", "claude:opus", "agy:gemini-helium-medium"]
+SLUG = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+")
+
+
+def save(path, obj):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+        json.dump(obj, f, indent=2)
+        f.write("\n")
+    os.replace(f.name, path)
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def eligible(repo, pr):
+    return (
+        pr.get("isDraft") is False
+        and pr.get("isCrossRepository") is False
+        and (pr.get("headRepository") or {}).get("nameWithOwner") == repo
+        and all(
+            re.fullmatch(r"[0-9a-f]{40}", pr.get(k, ""))
+            for k in ("baseRefOid", "headRefOid")
+        )
+        and type(pr.get("number")) is int
+    )
+
+
+def prs(repo):
+    out, _ = r.run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--author",
+            "@me",
+            "--json",
+            FIELDS,
+            "--limit",
+            "200",
+        ],
+        env=r.environment(),
+        timeout=60,
+    )
+    return [pr for pr in json.loads(out) if eligible(repo, pr)]
+
+
+def jobfile(repo, pr):
+    return ROOT / "jobs" / f"{repo}-{pr['number']}-{pr['headRefOid']}.json"
+
+
+def record(path, job, status):
+    job.update(status=status, updated=int(time.time()))
+    save(path, job)
+
+
+def origin():
+    url = r.git("remote", "get-url", "origin").decode().strip()
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)",
+        url,
+    )
+    slug = match[1].removesuffix(".git") if match else ""
+    if not SLUG.fullmatch(slug) or slug.split("/")[1] in (".", ".."):
+        raise r.Failure("expected a GitHub SSH or HTTPS origin without credentials")
+    return slug
+
+
+def ensure_commits(repo, base, head):
+    if origin() != repo:
+        raise r.Failure("unexpected origin")
+    try:
+        r.rev(head)
+        r.rev(base)
+    except r.Failure:
+        # Fetch objects only. Do not check out a branch or change local tracking refs.
+        r.run(
+            [
+                "git",
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--no-recurse-submodules",
+                "--no-auto-maintenance",
+                "origin",
+                base,
+                head,
+            ],
+            env=dict(r.environment(), GIT_TERMINAL_PROMPT="0"),
+        )
+    return r.git("merge-base", base, head).decode().strip()
+
+
+def inspect_pr(repo, job, config):
+    slug = config["slugs"][repo]
+    base = ensure_commits(slug, job["base"], job["head"])
+    return base, planner.plan(base, job["head"], slug)
+
+
+def handle_pr(repo, job, config):
+    head = job["head"]
+    base, plan = inspect_pr(repo, job, config)
+    topics = r.plan(base, head)
+    job.update(
+        plan=plan, focus=topics, merge_base=base, reviewers=[], models=[], skipped=[]
+    )
+    focus = (
+        ("Pay particular attention to " + ", ".join(topics) + ".\n") if topics else ""
+    )
+    findings = {}
+    with tempfile.TemporaryDirectory() as cwd:
+        parts = r.prepare(base, head, cwd, focus)
+        job["chunks"] = len(parts)
+        for index, (prompt, anchors) in enumerate(parts, 1):
+            used = set()
+            for seat in plan["seats"]:
+                try:
+                    review = routing.dispatch(
+                        config,
+                        ROOT,
+                        planner.instruction(plan, seat) + prompt,
+                        cwd,
+                        save,
+                        effort=plan["depth"],
+                        preferred=seat["preferred"],
+                        excluded=used,
+                        anchors=anchors,
+                        scope=config["slugs"][repo],
+                    )
+                except routing.Deferred:
+                    if not used:
+                        raise
+                    job["skipped"].append(
+                        dict(
+                            chunk=index,
+                            role=seat["role"],
+                            reason="no other eligible provider",
+                        )
+                    )
+                    continue
+                used.add(review["provider"].split(":")[0])
+                job["reviewers"].append(review["provider"])
+                job["models"].append(
+                    dict(review.get("metadata", {}), chunk=index, role=seat["role"])
+                )
+                for finding in review["findings"]:
+                    loc = (finding["path"], finding["line"])
+                    if (
+                        loc not in findings
+                        or findings[loc]["severity"] > finding["severity"]
+                    ):
+                        findings[loc] = finding
+    job["findings"] = list(findings.values())
+    return "findings" if findings else "clear"
+
+
+def execute(path, config):
+    job = load(path)
+    repo = job["repo"]
+    publishing = job["status"] == "pending-post"
+    if not publishing:
+        record(path, job, "running")
+    try:
+        if publishing:
+            status = "findings"
+        else:
+            with contextlib.chdir(config["repos"][repo]):
+                status = handle_pr(repo, job, config)
+        if status == "findings" and config.get("post_findings"):
+            publishing = True
+            record(path, job, "pending-post")
+            if (ROOT / "paused").exists():
+                return
+            url = publish.post(job, config["slugs"][repo])
+            status = "posted" if url else "superseded"
+            if url:
+                job["url"] = url
+        job.pop("error", None)
+        job.pop("retry_after", None)
+    except routing.Deferred as exc:
+        job.update(error=str(exc), retry_after=int(time.time()) + 600)
+        status = "waiting"
+    except Exception as exc:
+        job["error"] = r.clean(str(exc))[:1000]
+        status = "incomplete"
+        if publishing:
+            tries = job.get("post_attempts", 0) + 1
+            job["post_attempts"] = tries
+            if tries < 4:
+                status = "pending-post"
+                job["retry_after"] = int(time.time()) + 120 * 2**tries
+    record(path, job, status)
+    print(path.stem, status, flush=True)
+    if (
+        status in ("findings", "incomplete", "posted")
+        and config.get("notify")
+        and sys.platform == "darwin"
+    ):
+        subprocess.run(
+            [
+                "/usr/bin/osascript",
+                "-e",
+                'on run argv\ndisplay notification (item 1 of argv) with title "CuttleCouncil"\nend run',
+                f"{repo} {job['number']} {status} — cuttlecouncil latest",
+            ],
+            check=False,
+        )
+
+
+def tick(config, seed=False):
+    if (ROOT / "paused").exists():
+        return
+    with (ROOT / "supervisor.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        valid = set()
+        health = {}
+        for repo in config["repos"]:
+            try:
+                found = prs(config["slugs"][repo])
+                health[repo] = len(found)
+                for pr in found:
+                    path = jobfile(repo, pr)
+                    valid.add(path)
+                    if not path.exists():
+                        job = dict(
+                            kind="review",
+                            repo=repo,
+                            number=pr["number"],
+                            head=pr["headRefOid"],
+                            base=pr["baseRefOid"],
+                        )
+                        record(path, job, "baseline" if seed else "queued")
+            except Exception as exc:
+                health[repo] = str(exc)
+        save(ROOT / "health.json", dict(time=int(time.time()), eligible=health))
+        print(health, flush=True)
+        if seed:
+            return
+        todo = []
+        for path in (ROOT / "jobs").glob("*.json"):
+            job = load(path)
+            if job["kind"] != "review":
+                continue
+            if job["status"] == "running":
+                record(path, job, "interrupted")
+            if job["status"] not in ("queued", "waiting", "pending-post"):
+                continue
+            if path not in valid:
+                if type(health.get(job["repo"])) is int:
+                    record(path, job, "superseded")
+                continue
+            if job.get("retry_after", 0) <= time.time():
+                todo.append((job["updated"], path))
+        started = time.monotonic()
+        for _, path in sorted(todo)[:6]:
+            if (ROOT / "paused").exists() or time.monotonic() - started > 100:
+                break
+            execute(path, config)
+            if load(path)["status"] == "waiting":
+                break
+
+
+def setup(paths):
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (ROOT / "jobs").mkdir(mode=0o700, exist_ok=True)
+    config = (
+        load(CONFIG)
+        if CONFIG.exists()
+        else dict(
+            repos={},
+            slugs={},
+            providers=["codex"],
+            reserve=0.10,
+            post_findings=False,
+            notify=False,
+        )
+    )
+    for path in paths:
+        path = Path(path).expanduser().resolve()
+        with contextlib.chdir(path):
+            slug = origin()
+        name = slug.split("/")[1]
+        if name in config["repos"] and config.get("slugs", {}).get(name) != slug:
+            raise r.Failure("repository name already registered under another owner")
+        config["repos"][name] = str(path)
+        config["slugs"][name] = slug
+    if not config["repos"]:
+        raise r.Failure("pass local GitHub clone paths to setup")
+    launcher = services.LAUNCHER
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    if launcher.exists() and "# CuttleCouncil" not in launcher.read_text():
+        raise r.Failure("launcher exists")
+    for file in (
+        "review.py",
+        "supervisor.py",
+        "publish.py",
+        "routing.py",
+        "planner.py",
+        "services.py",
+        "dashboard.py",
+    ):
+        src = Path(__file__).resolve().with_name(file)
+        if src != ROOT / file:
+            staging = ROOT / (file + ".new")
+            shutil.copyfile(src, staging)
+            staging.replace(ROOT / file)
+    save(CONFIG, config)
+    dirs = [
+        str(Path(p).parent)
+        for name in (
+            "git",
+            "node",
+            "gh",
+            "codex",
+            "claude",
+            "agy",
+            "gitleaks",
+        )
+        if (p := shutil.which(name))
+    ]
+    # Preserve the login shell's precedence when more than one CLI is installed.
+    search = os.pathsep.join(
+        dict.fromkeys(
+            [
+                d
+                for d in os.environ["PATH"].split(os.pathsep)
+                if d in dirs and os.path.isabs(d)
+            ]
+            + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        )
+    )
+    args = [sys.executable, "-I", str(ROOT / "supervisor.py")]
+    launcher.write_text(
+        f'#!/bin/sh\n# CuttleCouncil\nexport PATH={shlex.quote(search)}\nexec {shlex.join(args)} "$@"\n'
+    )
+    launcher.chmod(0o700)
+    print(launcher, CONFIG)
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "action",
+        choices=[
+            "setup",
+            "service",
+            "dashboard",
+            "snapshot",
+            "waybar",
+            "posting",
+            "plan",
+            "tick",
+            "seed",
+            "pause",
+            "resume",
+            "status",
+            "latest",
+            "retry",
+            "show",
+            "providers",
+            "doctor",
+            "quota",
+        ],
+    )
+    p.add_argument("values", nargs="*")
+    args = p.parse_args()
+    action = args.action
+    if action == "setup":
+        ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (ROOT / "supervisor.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            setup(args.values)
+        return
+    if not CONFIG.exists():
+        p.error("first run python3 -I supervisor.py setup PATH_TO_CLONE")
+    config = load(CONFIG)
+    if not all(
+        SLUG.fullmatch(config.get("slugs", {}).get(name, ""))
+        and config["slugs"][name].split("/")[1] == name
+        for name in config["repos"]
+    ):
+        p.error("invalid GitHub repository configuration")
+    if (
+        not config["providers"]
+        or not all(r.valid_provider(x) for x in config["providers"])
+        or not 0 < config.get("reserve", 0) < 1
+    ):
+
+        p.error("invalid reviewer configuration")
+    if action in ("dashboard", "snapshot", "waybar"):
+        data = dashboard.snapshot(ROOT, config)
+        print(
+            dashboard.render(data)
+            if action == "dashboard"
+            else json.dumps(dashboard.waybar(data) if action == "waybar" else data)
+        )
+    elif action == "service":
+        services.install(ROOT)
+    elif action == "posting":
+        if args.values not in (["on"], ["off"]):
+            p.error("use posting on or posting off")
+        config["post_findings"] = args.values == ["on"]
+        save(CONFIG, config)
+    elif action == "plan":
+        if (
+            len(args.values) != 2
+            or args.values[0] not in config["repos"]
+            or not args.values[1].isdigit()
+        ):
+            p.error("plan REPO_NAME PR_NUMBER")
+        repo, number = args.values
+        pr = next(
+            (pr for pr in prs(config["slugs"][repo]) if pr["number"] == int(number)),
+            None,
+        )
+        if not pr:
+            p.error("no eligible open PR found")
+        with contextlib.chdir(config["repos"][repo]):
+            _, plan = inspect_pr(
+                repo, dict(head=pr["headRefOid"], base=pr["baseRefOid"]), config
+            )
+        print(json.dumps(plan, indent=2))
+    elif action == "quota":
+        state = load(ROOT / "routing.json") if (ROOT / "routing.json").exists() else {}
+        with tempfile.TemporaryDirectory() as cwd:
+            signals = routing.measure(config, state, cwd)
+            save(ROOT / "quota.json", dict(time=time.time(), providers=signals))
+            for name, sig in signals.items():
+                pct = f"{sig['remaining']:.1%}" if "remaining" in sig else ""
+                print(
+                    name,
+                    pct,
+                    sig["reason"],
+                    time.ctime(sig["until"]) if "until" in sig else "",
+                )
+    elif action == "doctor":
+        with tempfile.TemporaryDirectory() as tmp:
+            for provider in r.PROVIDERS:
+                print(
+                    provider,
+                    "login detected" if r.auth(provider, tmp) else "unconfirmed",
+                )
+        for tool in ("gh", "git", "gitleaks"):
+            print(tool, shutil.which(tool) or "missing")
+    elif action == "providers":
+        if not args.values or not all(r.valid_provider(x) for x in args.values):
+            p.error("choose codex, claude, agy or a list of those providers")
+        config["providers"] = [
+            next((x for x in DEFAULTS if x.split(":")[0] == name), name)
+            for name in args.values
+        ]
+        if len(set(x.split(":")[0] for x in config["providers"])) != len(args.values):
+            p.error("choose at most one model per provider")
+        save(CONFIG, config)
+    elif action == "pause":
+        (ROOT / "paused").touch()
+    elif action == "resume":
+        (ROOT / "paused").unlink(missing_ok=True)
+    elif action in ("tick", "seed"):
+        tick(config, action == "seed")
+    else:
+        jobs = sorted(
+            (ROOT / "jobs").glob("*.json"),
+            key=lambda x: x.stat().st_mtime_ns,
+            reverse=True,
+        )
+        if action == "status":
+            print(
+                "paused" if (ROOT / "paused").exists() else "enabled",
+                config["providers"],
+                "reserve",
+                f"{config['reserve']:.0%}",
+                "GitHub findings",
+                config.get("post_findings", False),
+            )
+            if (ROOT / "health.json").exists():
+                health = load(ROOT / "health.json")
+                print("Last poll", time.ctime(health["time"]), health["eligible"])
+            day = time.strftime("%Y-%m-%d", time.gmtime())
+            ledger = ROOT / (day + ".attempts")
+            print(
+                "Attempts today (UTC)",
+                len(ledger.read_text().splitlines()) if ledger.exists() else 0,
+            )
+            for path in jobs[:30]:
+                print(load(path)["status"], path.stem)
+            return
+        if action != "latest":
+            jobs = [j for j in jobs if args.values and j.stem == args.values[0]]
+        else:
+            jobs = [
+                j
+                for j in jobs
+                if load(j)["status"] not in ("baseline", "queued", "superseded")
+            ]
+        if not jobs:
+            p.error("no matching job")
+        job = load(jobs[0])
+        if action == "retry":
+            if job["status"] == "running":
+                p.error("already running")
+            job.pop("error", None)
+            job.pop("results", None)
+            job.pop("post_attempts", None)
+            job.pop("retry_after", None)
+            record(jobs[0], job, "queued")
+        else:
+            for k, v in job.items():
+                if k == "results":
+                    for name, result in v.items():
+                        print(name, r.clean(result))
+                else:
+                    print(k, v)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (r.Failure, OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"CuttleCouncil: {exc}")

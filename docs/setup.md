@@ -1,0 +1,182 @@
+# Workstation setup
+
+Start with one trusted GitHub.com repository. Use one active workstation per repository. Two machines have separate queues and can both spend quota or race to publish a comment. To try Omarchy beside an active Mac, use a separate sample repository or run only `plan` on Linux.
+
+## 1. Install the tools
+
+Use a normal desktop account. The runtime is Python 3.12+ with the standard library, Git, GitHub CLI, Gitleaks 8 with `stdin` support, and one or more provider CLIs. No Python packages or server port are required.
+
+**macOS with Homebrew**
+
+~~~sh
+brew install python git gh gitleaks
+~~~
+
+**Omarchy or Arch Linux**
+
+~~~sh
+sudo pacman -Syu --needed python git github-cli gitleaks
+~~~
+
+**Other Linux workstations**
+
+Install Git, Python 3.12+, [GitHub CLI](https://cli.github.com/) and [Gitleaks](https://github.com/gitleaks/gitleaks/releases) for your distribution and CPU. A systemd user session is required only for the bundled Linux timer. Run `cuttlecouncil tick` from your own scheduler otherwise.
+
+~~~sh
+python3 --version
+git --version
+gh --version
+gitleaks version
+gh auth login --hostname github.com
+gh auth status
+~~~
+
+For HTTPS clones, `gh auth setup-git` can configure Git’s credential helper. SSH clones need a usable key in the timer’s environment or already-fetched commits. The service does not prompt for Git credentials.
+
+## 2. Sign in to the providers you want
+
+Use each vendor’s official install and subscription login. Check the plan, model availability, code-sharing policy and overage controls first. See [privacy and billing](../SECURITY.md).
+
+| CLI | Sign in | Verify | Default selection |
+| --- | --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/cli/) | `codex login` with ChatGPT | `codex login status` | CLI default |
+| [Claude Code](https://code.claude.com/docs/en/overview) | `claude auth login` with Claude | `claude --restricted auth status --json` | Opus |
+| [Antigravity](https://antigravity.google/docs/cli/) | `agy login` | `agy login --status` and `agy usage --json` | Gemini Helium Medium |
+
+Run sign-in yourself. Keep tokens and provider configuration out of Git and issue reports. Check that your CLIs support the flags in [review.py](../review.py). Older versions may fail closed. Only enable providers you authorize to receive code from **every registered repository**.
+
+## 3. Install and inspect
+
+~~~sh
+git clone https://github.com/ceckert/cuttlecouncil.git
+cd cuttlecouncil
+python3 -IB -m unittest discover
+python3 -I supervisor.py setup ~/src/my-app ~/src/my-api
+export PATH="$HOME/.local/bin:$PATH"
+cuttlecouncil providers codex claude agy
+cuttlecouncil doctor
+cuttlecouncil quota
+cuttlecouncil status
+~~~
+
+Replace the two example paths with your clones. One path is enough. Add `~/.local/bin` to your shell PATH for future terminals. The installer reads each `origin`, copies the runtime to `~/.local/share/pr-supervisor` and captures the login shell’s CLI directories. Existing settings and job records survive setup. Use canonical owner and repo casing. HTTPS, SSH and `git@github.com:owner/name.git` are supported. Each short repository name must be unique.
+
+Fresh installs select Codex only and keep posting off. `providers` replaces the pool. Use `cuttlecouncil providers claude` for Opus only. `doctor` reports all adapters, including unselected ones. `quota` checks only selected providers. Neither submits a review.
+
+## 4. Test with a PR
+
+Pick an open, non-draft PR you authored from a branch in the same repository. Use the **GitHub repository name** and number.
+
+~~~sh
+cuttlecouncil plan my-app 42
+~~~
+
+Expect a depth, roles, reasons, file counts and CI evidence. This reads GitHub and may fetch missing Git objects. It performs no inference, writes no review and leaves the worktree alone.
+
+For a narrow first live test, register only the sample repository. Run the following with the timer still off.
+
+~~~sh
+cuttlecouncil seed
+cuttlecouncil status
+~~~
+
+`seed` marks existing heads as baseline. Push a new commit to the sample branch, then run the following. This step sends the committed patch to the selected provider or providers.
+
+~~~sh
+cuttlecouncil tick
+cuttlecouncil latest
+cuttlecouncil dashboard
+~~~
+
+Expect `clear` or `findings`. A second `tick` on the same revision should leave the attempt count unchanged. To include every current PR instead, skip `seed`. For a single baseline job use `cuttlecouncil retry JOB_ID` followed by `tick`. Copy the full ID from `status`.
+
+## 5. Run automatically
+
+~~~sh
+cuttlecouncil service
+cuttlecouncil status
+~~~
+
+On macOS this registers a per-login LaunchAgent. On Linux it enables a systemd user timer. The first run can start immediately. Sleep and logout can delay work. Polling needs no inbound webhook or Git hook.
+
+~~~sh
+# macOS
+launchctl print "gui/$(id -u)/local.pr-supervisor"
+tail -n 20 ~/.local/share/pr-supervisor/service.log
+tail -n 20 ~/.local/share/pr-supervisor/service.err
+
+# Linux
+systemctl --user list-timers cuttlecouncil.timer
+journalctl --user -u cuttlecouncil.service -n 20
+~~~
+
+After checking local output, enable publishing with `cuttlecouncil posting on`. It applies to future work, including queued jobs. Old local findings stay local unless retried. To change settings safely, pause, let any running command finish, make the change and resume. `pause` cannot recall a submitted prompt or comment.
+
+## Desktop companions
+
+**Mac menu bar** · macOS 14+ with Xcode command line tools. From the source checkout run the following.
+
+~~~sh
+sh macos/build.sh
+mkdir -p ~/Applications
+ditto build/CuttleCouncil.app ~/Applications/CuttleCouncil.app
+open ~/Applications/CuttleCouncil.app
+~~~
+
+Look for the eyes icon. Click it for balances, recent PR links and pause/resume. Add the app to Login Items if desired. The build uses a local ad hoc signature. There is no downloaded binary or Apple account requirement. Quit the app before replacing it. Quitting the UI leaves the timer alone.
+
+**Waybar on Omarchy** · First try `cuttlecouncil waybar` in a terminal. In `~/.config/waybar/config.jsonc` add `"custom/cuttlecouncil"` to your existing `modules-right` array. Merge this property into the same top-level object.
+
+~~~json
+"custom/cuttlecouncil": {
+  "exec": "$HOME/.local/bin/cuttlecouncil waybar",
+  "return-type": "json",
+  "interval": 30,
+  "tooltip": true,
+  "on-click": "$HOME/.local/bin/cuttlecouncil quota"
+}
+~~~
+
+Reload Waybar with your desktop’s restart command. Hover the squid for the full dashboard. Click to refresh CLI balances and wait for the next display update. Optional CSS in `~/.config/waybar/style.css` follows your bar’s font and background.
+
+~~~css
+#custom-cuttlecouncil { padding: 0 8px; }
+#custom-cuttlecouncil.paused, #custom-cuttlecouncil.stale { opacity: 0.65; }
+#custom-cuttlecouncil.poll-error { color: #ed875f; }
+~~~
+
+**Terminal** · `cuttlecouncil dashboard` renders the same cached data. `snapshot` emits JSON. The UI reads local state, with no HTTP server. Refresh quotas with `cuttlecouncil quota`. A snapshot also updates when the router measures a new primary review.
+
+## Troubleshooting and maintenance
+
+| Symptom | What to check |
+| --- | --- |
+| No jobs | Check `gh auth status`, origin casing, author, head, draft and fork state. A baseline waits for the next commit. |
+| Waiting | Check `quota` for a reserve, unknown CLI login or cooldown. Waiting jobs retry in about ten minutes. |
+| Incomplete | Use `show JOB_ID`. Inspect Gitleaks locally, the patch size, Git fetch access and CLI versions. Fix the cause before `retry JOB_ID`. |
+| Interrupted | A previous process stopped during work. Inspect the job before retrying. |
+| Stale poll | Check the timer, logs and sleep state. A long review may keep the worker busy. |
+| CLI works only in Terminal | Re-run setup after changing PATH, Python, Node or CLI versions. Check keyring access from your desktop session. |
+| Duplicate reviews from another bot | Check hosted review settings and dedicated review workflows. Keep regular GitHub test workflows enabled. |
+
+To upgrade from a checkout, pause, run `git pull --ff-only`, inspect changes, run the offline tests and run `python3 -I supervisor.py setup` again. Resume when ready. Add more clones by passing paths to setup. To unregister a clone, pause and remove its matching entries in `repos` and `slugs` in `~/.local/share/pr-supervisor/settings.json`, then resume.
+
+### Stop or uninstall
+
+Pause first. On macOS quit the menu app and run the following.
+
+~~~sh
+launchctl bootout "gui/$(id -u)/local.pr-supervisor"
+mv ~/Library/LaunchAgents/local.pr-supervisor.plist ~/.local/share/pr-supervisor/
+~~~
+
+On Linux use the following.
+
+~~~sh
+systemctl --user disable --now cuttlecouncil.timer
+systemctl --user stop cuttlecouncil.service
+mv ~/.config/systemd/user/cuttlecouncil.{service,timer} ~/.local/share/pr-supervisor/
+systemctl --user daemon-reload
+~~~
+
+Remove the Waybar module if installed. After stopping the timer, you can remove `~/.local/bin/cuttlecouncil` and the optional app. Review the private job history and caches under `~/.local/share/pr-supervisor` before deleting that directory. Removing local files leaves GitHub comments and vendor logins intact.

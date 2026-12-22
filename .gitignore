@@ -1,0 +1,7 @@
+__pycache__/
+build/
+.DS_Store
+*.attempts
+*.review.json
+settings.json
+jobs/

@@ -1,0 +1,209 @@
+"""Integration tests use local Git repos and fake executables. Never call a provider."""
+
+import os
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().with_name("supervisor.py")
+
+
+class TestReview(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / "src"
+        self.repo.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.env = dict(
+            os.environ,
+            HOME=str(self.root),
+            GIT_CONFIG_NOSYSTEM="1",
+            PATH=f"{self.bin}:{os.environ['PATH']}",
+            OPENAI_API_KEY="canary",
+            ANTHROPIC_API_KEY="canary",
+            GOOGLE_API_KEY="canary",
+            CODEX_API_KEY="canary",
+        )
+        for k in list(self.env):
+            if k.startswith("GIT_") and k != "GIT_CONFIG_NOSYSTEM":
+                del self.env[k]
+        self.git("init", "-b", "main")
+        self.git("config", "user.email", "example@example.com")
+        self.git("config", "user.name", "Local tester")
+        self.commit("base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.commit("change")
+        self.head = self.git("rev-parse", "HEAD")
+        self.git("remote", "add", "origin", "https://github.com/example/widget.git")
+        self.state = self.root / ".local/share/pr-supervisor"
+        (self.state / "jobs").mkdir(parents=True)
+        self.fake("gh", 'cat "$HOME/pr.json"')
+        self.config = dict(
+            slugs={"widget": "example/widget"},
+            repos={"widget": str(self.repo)},
+            providers=["codex", "agy:gemini-test", "claude:opus"],
+            reserve=0.10,
+            notify=False,
+        )
+        self.fake("gitleaks", "grep -q change")
+        for name in ("codex", "claude", "agy"):
+            self.fake(
+                name,
+                """
+case "$*" in
+  'app-server --stdio')
+     read -r line
+     echo '{"id":1,"result":{}}'
+     read -r line
+     read -r line
+     echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":50}}}}'
+     exit 0;;
+  'usage --json')
+     echo '{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.5},{"id":"gemini-5h","remaining_fraction":0.9}]}]}}}'
+     exit 0;;
+  'login status') echo 'Logged in using ChatGPT' >&2; exit 0;;
+  'login --status') exit 0;;
+  '--restricted auth status --json') echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit 0;;
+esac
+test ! -e file
+grep -q change
+echo "$0 $*" >> "$HOME/calls"
+case "$0" in
+  */agy) echo '{"event":"result","result":{"status":"SUCCESS","response":"{\\\"findings\\\":[]}"}}';;
+  */claude) echo '{"type":"result","subtype":"success","result":"{\\\"findings\\\":[]}"}';;
+  *) echo '{"findings":[]}';;
+esac
+""",
+            )
+
+    def fake(self, name, body):
+        file = self.bin / name
+        file.write_text(
+            '#!/bin/sh\nset -eu\nif env | grep -q "canary"; then exit 9; fi\n'
+            + body
+            + "\n"
+        )
+        file.chmod(0o700)
+
+    def execute(self, *args, cwd=None, success=True, stdin=""):
+        r = subprocess.run(
+            args,
+            cwd=cwd or self.repo,
+            env=self.env,
+            text=True,
+            input=stdin,
+            capture_output=True,
+        )
+        self.assertEqual(r.returncode == 0, success, r.stdout + r.stderr)
+        return (r.stdout + r.stderr).strip()
+
+    def git(self, *args, **kw):
+        return self.execute("git", *args, **kw)
+
+    def cli(self, *args, **kw):
+        return self.execute(sys.executable, "-I", SCRIPT, *args, **kw)
+
+    def commit(self, contents, name="file"):
+        (self.repo / name).write_text(contents + "\n")
+        self.git("add", name)
+        self.git("commit", "-m", "test")
+
+    def run_pr(self, number=1):
+        (self.state / "settings.json").write_text(json.dumps(self.config))
+        head = self.git("rev-parse", "HEAD")
+        pr = dict(
+            isDraft=False,
+            isCrossRepository=False,
+            number=number,
+            baseRefOid=self.base,
+            headRefOid=head,
+            headRepository={"nameWithOwner": "example/widget"},
+        )
+        (self.root / "pr.json").write_text(json.dumps([pr]))
+        self.cli("tick")
+        return json.loads(
+            (self.state / "jobs" / f"widget-{number}-{head}.json").read_text()
+        )
+
+    def test_selection_cache_and_clean_environment(self):
+        (self.repo / "file").write_text("dirty")
+        self.assertEqual(self.run_pr()["status"], "clear")
+        self.assertEqual(self.run_pr(2)["status"], "clear")
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        for n in range(3, 5):
+            self.commit("change " + str(n))
+            self.assertEqual(self.run_pr(n)["status"], "clear")
+        calls = (self.root / "calls").read_text()
+        self.assertEqual(len(calls.splitlines()), 3)
+        for arg in (
+            "--ignore-user-config",
+            "--restricted",
+            "--model opus",
+            '"useG1Credits":false',
+        ):
+            self.assertIn(arg, calls)
+
+    def test_fresh_install_update_preview_and_dashboard(self):
+        self.cli("setup", str(self.repo))
+        launcher = self.root / ".local/bin/cuttlecouncil"
+
+        def installed(*args):
+            return self.execute(launcher, *args)
+
+        self.assertIn("GitHub findings False", installed("status"))
+        self.assertFalse((self.root / "Library/LaunchAgents").exists())
+        installed("providers", "claude", "agy")
+        installed("posting", "on")
+        self.cli("setup")
+        self.assertIn("claude:opus", installed("status"))
+        self.assertIn("GitHub findings True", installed("status"))
+        installed("posting", "off")
+        self.assertEqual(json.loads(installed("waybar"))["class"], "no-poll")
+        pr = dict(
+            isDraft=False,
+            isCrossRepository=False,
+            number=4,
+            baseRefOid=self.base,
+            headRefOid=self.head,
+            headRepository={"nameWithOwner": "example/widget"},
+        )
+        (self.root / "pr.json").write_text(json.dumps([pr]))
+        self.assertEqual(
+            json.loads(installed("plan", "widget", "4"))["depth"], "medium"
+        )
+        self.assertFalse((self.root / "calls").exists())
+        installed("seed")
+        installed("tick")
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_unknown_quota_and_bad_login_wait(self):
+        self.fake("codex", "echo 'Logged in with API key'")
+        self.fake("agy", "exit 1")
+        self.config["providers"] = ["codex", "agy:gemini-test"]
+        result = self.run_pr()
+        self.assertEqual(result["status"], "waiting")
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_credential_filters(self):
+        self.fake("gitleaks", "exit 1")
+        self.assertIn("gitleaks", self.run_pr()["error"])
+        self.commit("change", ".env.local")
+        self.assertIn("withheld", self.run_pr()["error"])
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_submodule_pointer_no_checkout(self):
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},platform")
+        self.git("commit", "-m", "pin")
+        self.assertEqual(self.run_pr()["status"], "clear")
+        self.assertFalse((self.repo / "platform").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

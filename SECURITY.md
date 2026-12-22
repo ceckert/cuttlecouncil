@@ -1,0 +1,25 @@
+# Security, data flow and billing
+
+CuttleCouncil is a **single-user workstation tool**. Only register trusted clones and providers authorized for the source. Keep the workstation, provider tools, installed scripts and local state private. Do not run a shared relay, accept untrusted forks or import credentials from other machines.
+
+## Where the data goes
+
+- GitHub CLI reads your account, PRs and checks. Git can fetch missing objects from the configured GitHub origin. The worker never runs the PR’s tests or installs its dependencies. Use trusted local Git configuration and hooks.
+- Official provider CLIs run in a temporary directory. They receive a committed patch with context, paths, line numbers and triage instructions. They keep access to your normal home directory for sign-in. CLI safeguards and prompt instructions do not provide process isolation. Treat repository text and model responses as untrusted.
+- Gitleaks scans prompts before inference and finding text before posting. Sensitive filenames are blocked. Scanners can miss secrets. Avoid registering repositories that cannot leave your device. Different attempts or reviewers may send the same patch to multiple providers.
+- Local JSON reports, caches, logs and provider history can contain private code or identifiers. There is no automatic history purge. The compact desktop snapshot omits finding text. It includes repository names, PR numbers and links.
+- GitHub posting is initially disabled. If enabled, findings appear under your GitHub account as an automated advisory review visible to everyone who can read the PR. The publisher rejects unsupported anchors, links and mentions, and checks author, repository, draft status and SHA before posting. False positives are possible.
+
+## Account boundaries
+
+The service launches unmodified official CLIs. It passes an allowlist of environment variables that excludes provider API keys and GitHub tokens. It never reads OAuth token files or exports subscriptions as model endpoints. CLIs still use their own persisted configuration and account controls.
+
+- [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) supports saved login. The adapter requires ChatGPT login and requests read-only execution. Check [ChatGPT credits](https://help.openai.com/en/articles/12642688) before automation.
+- [Claude plan usage](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) describes headless usage. The adapter requires first-party Claude plan login, restricts tools and reacts to quota warnings. A warning may arrive after usage.
+- [Antigravity terms](https://antigravity.google/terms/) describe supported headless use. The adapter requests strict permissions, disables Google AI credit use for the session and checks [Gemini usage](https://antigravity.google/docs/cli/commands/usage/). Verify your account’s [credit settings](https://antigravity.google/docs/cli/credits/).
+
+Disable overages, automatic purchases and paid fallback at the account level. The reserve is a scheduling threshold, not a spending cap. Concurrent usage, stale signals and the last request can cross a limit. Review the current provider terms, your plan and your organization’s code-sharing policies. This project offers no guarantee of entitlement or cost.
+
+## Report a vulnerability
+
+Use [private vulnerability reporting](https://github.com/ceckert/cuttlecouncil/security/advisories/new) for sensitive findings. Include the affected version and a minimal synthetic reproducer. Never attach real credentials, diffs, job files or provider logs to a public issue.

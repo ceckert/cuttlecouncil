@@ -1,0 +1,36 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        python: ['3.12', '3.14']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run isolated tests
+        run: python3 -IB -m unittest discover -v
+      - name: Build and verify menu bar app
+        if: runner.os == 'macOS' && matrix.python == '3.14'
+        run: sh macos/build.sh
+      - name: Validate systemd units
+        if: runner.os == 'Linux'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from services import units
+          for suffix, data in units(Path('/usr/bin/true')).items():
+              Path('cuttlecouncil.' + suffix).write_text(data)
+          PY
+          systemd-analyze verify cuttlecouncil.service cuttlecouncil.timer
