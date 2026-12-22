@@ -196,6 +196,11 @@ def snapshot(root, config):
                                     in ("posted", "clear", "findings", "pending-post")
                                     else ""
                                 ),
+                                (
+                                    "Follow-up"
+                                    if job.get("scope", {}).get("mode") == "incremental"
+                                    else ""
+                                ),
                                 progress(job, now),
                                 plan.get("depth"),
                                 ", ".join(

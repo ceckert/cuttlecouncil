@@ -25,6 +25,7 @@ import publish
 import planner
 import services
 import dashboard
+import followup
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
@@ -167,8 +168,14 @@ def handle_pr(repo, job, config, guard=None):
         ("Pay particular attention to " + ", ".join(topics) + ".\n") if topics else ""
     )
     findings = {}
+    job.update(policy=followup.policy(config, repo), complete=False)
+
+    def select(paths, raw):
+        job["scope"], selected = followup.select(ROOT, config, job, paths, raw)
+        return selected
+
     with tempfile.TemporaryDirectory() as cwd:
-        parts = r.prepare(base, head, cwd, focus, repo=directory)
+        parts = r.prepare(base, head, cwd, focus, repo=directory, select=select)
         job["chunks"] = len(parts)
         for index, (prompt, anchors) in enumerate(parts, 1):
             used = set()
@@ -215,6 +222,9 @@ def handle_pr(repo, job, config, guard=None):
                     ):
                         findings[loc] = finding
     job["findings"] = list(findings.values())
+    job["complete"] = not job["skipped"] and len(job["reviewers"]) == len(parts) * len(
+        plan["seats"]
+    )
     return "findings" if findings else "clear"
 
 
@@ -254,6 +264,8 @@ def result(config, repo, number):
             url=job.get("url"),
             error=job.get("error"),
             skipped=job.get("skipped", []),
+            scope=job.get("scope"),
+            complete=job.get("complete", False),
             waiting_for_ci=job["status"] == "queued"
             and job.get("ci_deferred", False)
             and "review_result" not in job,
@@ -512,6 +524,7 @@ def setup(paths):
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",
         "review.py",
+        "followup.py",
         "supervisor.py",
         "publish.py",
         "routing.py",
@@ -571,6 +584,7 @@ def main():
             "posting",
             "receipts",
             "ci-wait",
+            "incremental",
             "plan",
             "result",
             "tick",
@@ -620,13 +634,14 @@ def main():
         )
     elif action == "service":
         services.install(ROOT)
-    elif action in ("posting", "receipts", "ci-wait"):
+    elif action in ("posting", "receipts", "ci-wait", "incremental"):
         if args.values not in (["on"], ["off"]):
             p.error(f"use {action} on or {action} off")
         key = {
             "posting": "post_findings",
             "receipts": "receipts",
             "ci-wait": "ci_wait",
+            "incremental": "incremental",
         }[action]
         config[key] = args.values == ["on"]
         save(CONFIG, config)
@@ -647,10 +662,19 @@ def main():
         )
         if not pr:
             p.error("no eligible open PR found")
-        _, plan = inspect_pr(
-            repo, dict(head=pr["headRefOid"], base=pr["baseRefOid"]), config
+        job = dict(
+            repo=repo, number=int(number), head=pr["headRefOid"], base=pr["baseRefOid"]
         )
-        print(json.dumps(plan, indent=2))
+        base, plan = inspect_pr(repo, job, config)
+        job.update(merge_base=base, plan=plan, policy=followup.policy(config, repo))
+        paths, raw = r.read_patch(base, job["head"], repo=config["repos"][repo])
+        preview, selected = followup.select(ROOT, config, job, paths, raw, preview=True)
+        preview.update(
+            enabled=config.get("incremental", False),
+            full_chunks=len(r.number_patch(raw.decode())),
+            preview_chunks=len(r.number_patch(selected.decode())),
+        )
+        print(json.dumps(dict(plan, follow_up_preview=preview), indent=2))
     elif action == "quota":
         state = load(ROOT / "routing.json") if (ROOT / "routing.json").exists() else {}
         with tempfile.TemporaryDirectory() as cwd:
@@ -705,6 +729,8 @@ def main():
                 config.get("post_findings", False),
                 "wait for CI",
                 config.get("ci_wait", False),
+                "incremental",
+                config.get("incremental", False),
                 "clean receipts",
                 bool(config.get("receipts") and config.get("post_findings")),
             )

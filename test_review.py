@@ -132,6 +132,98 @@ esac
             (self.state / "jobs" / f"widget-{number}-{head}.json").read_text()
         )
 
+    def followup_fixture(self):
+        self.fake(
+            "gh",
+            """case "$*" in
+          *check-runs*) echo '[{"check_runs":[{"conclusion":"success"}]}]';;
+          *) cat "$HOME/pr.json";;
+        esac""",
+        )
+        self.commit("change prior context", "prior.py")
+        self.commit("change unnecessary file", "unrelated.py")
+        first = self.run_pr()
+        self.assertEqual(first["scope"]["mode"], "full")
+        self.assertTrue(first["complete"])
+        path = self.state / "jobs" / f"widget-1-{first['head']}.json"
+        self.commit("change revised")
+        return path, first
+
+    def test_scoped_followup_revisits_previous_findings(self):
+        path, first = self.followup_fixture()
+        first.update(
+            status="findings",
+            review_result="findings",
+            findings=[
+                dict(
+                    path="prior.py",
+                    line=1,
+                    severity="P2",
+                    detail="Private earlier reasoning.",
+                )
+            ],
+        )
+        path.write_text(json.dumps(first))
+        self.config["incremental"] = True
+        for provider in ("codex", "claude", "agy"):
+            script = self.bin / provider
+            script.write_text(
+                script.read_text().replace("grep -q change", 'cat > "$HOME/prompt"')
+            )
+        later = self.run_pr()
+        self.assertEqual(later["status"], "clear")
+        scope = later["scope"]
+        self.assertEqual(scope["mode"], "incremental")
+        self.assertEqual(scope["selected_files"], 2)
+        self.assertEqual(scope["previous_finding_files"], 1)
+        self.assertLess(scope["selected_bytes"], scope["full_bytes"])
+        self.assertEqual(scope["baseline"], first["head"])
+        prompt = (self.root / "prompt").read_text()
+        self.assertIn("+1:change revised", prompt)
+        self.assertIn("prior context", prompt)
+        self.assertNotIn("unnecessary file", prompt)
+        self.assertNotIn("Private earlier reasoning", prompt)
+        self.assertEqual(later["plan"]["files"], 3)
+        self.commit("change again")
+        self.assertEqual(self.run_pr()["scope"]["mode"], "full")
+
+    def test_scope_preview_without_enabling_or_dispatching(self):
+        path, first = self.followup_fixture()
+        pr = json.loads((self.root / "pr.json").read_text())
+        pr[0]["headRefOid"] = self.git("rev-parse", "HEAD")
+        (self.root / "pr.json").write_text(json.dumps(pr))
+        calls = (self.root / "calls").read_text()
+        preview = json.loads(self.cli("plan", "widget", "1"))["follow_up_preview"]
+        self.assertFalse(preview["enabled"])
+        self.assertEqual(preview["mode"], "incremental")
+        self.assertEqual(preview["selected_files"], 1)
+        self.assertEqual(preview["selected_paths"], ["file"])
+        self.assertEqual((self.root / "calls").read_text(), calls)
+        self.assertEqual(self.run_pr()["scope"]["mode"], "full")
+
+    def test_full_patch_still_scanned_before_incremental_call(self):
+        self.followup_fixture()
+        self.config["incremental"] = True
+        self.fake("gitleaks", "! grep -q unnecessary")
+        calls = (self.root / "calls").read_text()
+        self.assertEqual(self.run_pr()["status"], "incomplete")
+        self.assertEqual((self.root / "calls").read_text(), calls)
+
+    def test_non_ancestor_gets_full_review(self):
+        self.followup_fixture()
+        self.config["incremental"] = True
+        self.git("switch", "-c", "replacement", self.base)
+        self.commit("change replacement")
+        self.commit("change second file", "prior.py")
+        self.assertEqual(self.run_pr()["scope"]["mode"], "full")
+
+    def test_incomplete_baseline_cannot_narrow_review(self):
+        path, first = self.followup_fixture()
+        first["skipped"] = [dict(role="regression")]
+        path.write_text(json.dumps(first))
+        self.config["incremental"] = True
+        self.assertEqual(self.run_pr()["scope"]["mode"], "full")
+
     def test_selection_cache_and_clean_environment(self):
         (self.repo / "file").write_text("dirty")
         self.assertEqual(self.run_pr()["status"], "clear")
@@ -164,6 +256,10 @@ esac
         self.assertIn("GitHub findings False", installed("status"))
         self.assertFalse((self.root / "Library/LaunchAgents").exists())
         installed("providers", "claude", "agy")
+        installed("incremental", "on")
+        self.assertIn("incremental True", installed("status"))
+        installed("incremental", "off")
+        self.assertIn("incremental False", installed("status"))
         installed("ci-wait", "on")
         self.assertIn("wait for CI True", installed("status"))
         installed("ci-wait", "off")

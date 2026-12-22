@@ -128,6 +128,14 @@ When checks are pending and neither signal is available, the job stays queued wi
 
 No wait applies when check data is unavailable, a check already failed, or patch coverage is reported. Later CI changes never trigger a second review of a completed head.
 
+## Follow-up reviews
+
+Run `cuttlecouncil plan my-app 42` on an eligible PR. The `follow_up_preview` object shows whether narrowing is enabled, which files would be sent in an eligible follow-up, the raw patch sizes and both chunk counts. A full plan includes a reason. Preview reads GitHub and local Git. It makes no model call, posts nothing and does not run a secret scan. The real review runs all safety checks.
+
+Run `cuttlecouncil incremental on` to opt in for future reviews on this workstation. Use `cuttlecouncil incremental off` to return to full reviews. The first review after upgrading uses the full patch. The planner always assesses the whole PR. When a follow-up qualifies, each selected file gets its entire current PR diff, including any earlier changes. A file with a previous finding stays in scope even if the latest push left it untouched. See the [fallback rules](design.md#follow-up-scope).
+
+Read `scope` and `complete` in `cuttlecouncil result my-app 42`. Completion describes the planned passes for that scope. A narrower review can miss interactions with omitted files. A clean follow-up cannot establish that a specific earlier finding was fixed. The same chunk count can still mean the same number of CLI calls.
+
 ## Desktop companions
 
 **Mac menu bar** · macOS 14+ with Xcode command line tools. From the source checkout run the following.

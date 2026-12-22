@@ -207,6 +207,29 @@ class Publish(unittest.TestCase):
         self.assertEqual(body["event"], "COMMENT")
         self.assertEqual(body["commit_id"], self.sha)
 
+    def test_scoped_receipt_does_not_claim_full_coverage(self):
+        self.job.update(
+            scope=dict(
+                mode="incremental",
+                baseline="a" * 40,
+                selected_files=2,
+                files=6,
+                previous_finding_files=1,
+            )
+        )
+        for clean in (True, False):
+            self.api.side_effect = [self.user, [[]], self.live, self.response]
+            job = (
+                self.job | dict(findings=[], review_result="clear")
+                if clean
+                else self.job
+            )
+            s.publish.post(job, "example/widget")
+            body = self.api.call_args.args[1]["body"]
+            self.assertIn("Follow-up since", body)
+            self.assertIn("2/6 files reviewed", body)
+            self.assertIn(f"<!-- pr-supervisor:v1:{self.sha} -->", body)
+
     def test_partial_receipts_for_findings_and_clean_reviews(self):
         self.job.update(
             reviewers=["codex", "codex", "claude:opus"],

@@ -19,6 +19,8 @@ GitHub Actions keeps running your tests. The local supervisor never checks out a
 
 > **Local orchestration, remote models.** Your selected providers receive patch content. Reviews use account quota. Disable paid overages and automatic credit purchases with each provider before unattended use. No software here can guarantee a zero bill. [Check the boundaries first.](SECURITY.md)
 
+Pushing a follow-up? Run `cuttlecouncil plan my-app 42` for a no-model preview. Optional [incremental reviews](docs/setup.md#follow-up-reviews) revisit changed files and files with prior findings. GitHub receipts show the reviewed scope. Full reviews remain the default.
+
 ## Meet Quill
 
 Quill is the cuttlefish in charge of calling the council. Here is what a busy afternoon might look like.
