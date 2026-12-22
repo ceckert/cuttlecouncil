@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement to local review workflows.
+title: "[Idea] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem should this solve?
+      description: Use a fictional example. Do not include code, logs or account data from private repositories.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should happen?
+      description: Consider subscription usage, provider permissions and GitHub visibility.
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: How could we test this offline?

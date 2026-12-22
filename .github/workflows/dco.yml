@@ -1,0 +1,32 @@
+name: DCO
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check sign-off trailers on the submitted commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          commits=$(git rev-list "$BASE_SHA..$HEAD_SHA")
+          test -n "$commits"
+          unsigned=0
+          for sha in $commits; do
+            trailers=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly,unfold)' "$sha")
+            if ! grep -Eq '^[^<>]+ <[^<>[:space:]]+@[^<>[:space:]]+>$' <<< "$trailers"; then
+              echo "::error::Commit $sha needs a Signed-off-by trailer. See CONTRIBUTING.md."
+              unsigned=1
+            fi
+          done
+          exit "$unsigned"

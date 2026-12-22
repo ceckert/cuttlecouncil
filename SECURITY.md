@@ -23,3 +23,11 @@ Disable overages, automatic purchases and paid fallback at the account level. Th
 ## Report a vulnerability
 
 Use [private vulnerability reporting](https://github.com/ceckert/cuttlecouncil/security/advisories/new) for sensitive findings. Include the affected version and a minimal synthetic reproducer. Never attach real credentials, diffs, job files or provider logs to a public issue.
+
+## Supported versions and public contributions
+
+Security fixes target the current `main` branch. Report problems with older installations privately and include the installed commit if known. Update from a reviewed revision using the [upgrade guide](docs/setup.md#troubleshooting-and-maintenance) after a fix is available.
+
+Use invented repositories, file paths, account names and secrets in examples. Never upload the supervisor's state directory, OAuth files, provider transcripts, raw quota responses or private patches. If you accidentally publish a credential, revoke it with the issuer immediately. Removing the public text alone does not revoke access.
+
+Run untrusted contributions only on GitHub-hosted CI using the offline fixtures. Never run a contributor's branch on a workstation containing live CLI sessions. Inspect changes to actions, tests, installation scripts and package manifests before approving fork workflows. Keep third-party actions pinned to complete commit SHAs.

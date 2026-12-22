@@ -152,6 +152,10 @@ esac
 
     def test_fresh_install_update_preview_and_dashboard(self):
         self.cli("setup", str(self.repo))
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            self.assertEqual(
+                (self.state / name).read_bytes(), SCRIPT.with_name(name).read_bytes()
+            )
         launcher = self.root / ".local/bin/cuttlecouncil"
 
         def installed(*args):

@@ -450,6 +450,8 @@ def setup(paths):
     if launcher.exists() and "# CuttleCouncil" not in launcher.read_text():
         raise r.Failure("launcher exists")
     for file in (
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
         "review.py",
         "supervisor.py",
         "publish.py",

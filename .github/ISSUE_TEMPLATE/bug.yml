@@ -1,0 +1,30 @@
+name: Bug report
+description: Reproduce a problem using a synthetic example.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is public. For vulnerabilities use [private reporting](https://github.com/ceckert/cuttlecouncil/security/advisories/new).
+        Never paste private code, local state, logs, credentials or model transcripts.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include OS, Python version, CuttleCouncil revision and relevant CLI versions.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce this?
+      description: Use a minimal invented example with fake data.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Describe what changed and any safe error category.
+    validations:
+      required: true

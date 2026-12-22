@@ -5,3 +5,17 @@ build/
 *.review.json
 settings.json
 jobs/
+.build/
+.swiftpm/
+*.outcomes
+routing.json
+quota.json
+health.json
+service.err
+service.log
+.env
+.env.*
+*.p12
+*.p8
+*.pem
+*.key
