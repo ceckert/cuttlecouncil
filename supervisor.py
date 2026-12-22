@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import concurrent.futures as futures
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -87,7 +88,13 @@ def jobfile(repo, pr):
 
 
 def record(path, job, status):
-    job.update(status=status, updated=int(time.time()))
+    now = int(time.time())
+    previous = job.get("status")
+    if previous in ("queued", "running", "waiting", "pending-post"):
+        phase = dashboard.phase(job)
+        timing = job.setdefault("seconds", {})
+        timing[phase] = timing.get(phase, 0) + max(0, now - job.get("updated", now))
+    job.update(status=status, updated=now)
     save(path, job)
 
 
@@ -136,7 +143,7 @@ def inspect_pr(repo, job, config):
     return base, planner.plan(base, job["head"], slug, repo=directory)
 
 
-def handle_pr(repo, job, config):
+def handle_pr(repo, job, config, guard=None):
     head = job["head"]
     base, plan = inspect_pr(repo, job, config)
     ci = plan["ci"]
@@ -167,12 +174,16 @@ def handle_pr(repo, job, config):
             used = set()
             for seat in plan["seats"]:
                 try:
+                    if guard:
+                        guard()
                     review = routing.dispatch(
                         config,
                         ROOT,
                         planner.instruction(plan, seat) + prompt,
                         cwd,
                         save,
+                        guard=guard,
+                        timing=job.setdefault("seconds", {}),
                         effort=plan["depth"],
                         preferred=seat["preferred"],
                         excluded=used,
@@ -232,6 +243,8 @@ def result(config, repo, number):
             job_id=path.stem,
             status=job["status"],
             updated=job["updated"],
+            seconds=job.get("seconds", {}),
+            progress=dashboard.progress(job, time.time()),
             reviewers=job.get("reviewers", list(job.get("results", {}))),
             findings=(
                 len(job["findings"])
@@ -248,17 +261,28 @@ def result(config, repo, number):
     return data
 
 
-def execute(path, config):
+class Superseded(Exception):
+    """A successful background poll no longer includes this revision."""
+
+
+class PollUnavailable(Exception):
+    """Skip further calls until a successful poll confirms eligibility."""
+
+
+def execute(path, config, guard=None):
     job = load(path)
     repo = job["repo"]
     publishing = job["status"] == "pending-post"
     if not publishing:
         record(path, job, "running")
+        job.pop("poll_deferred", None)
     try:
         if publishing:
             status = job.get("review_result", "findings")
         else:
-            status = handle_pr(repo, job, config)
+            if guard:
+                guard()
+            status = handle_pr(repo, job, config, guard)
         if status == "queued":
             record(path, job, status)
             return
@@ -279,6 +303,11 @@ def execute(path, config):
                 job["url"] = url
         job.pop("error", None)
         job.pop("retry_after", None)
+    except Superseded:
+        status = "superseded"
+    except PollUnavailable:
+        job["poll_deferred"] = True
+        status = "queued"
     except routing.Deferred as exc:
         job.update(error=str(exc), retry_after=int(time.time()) + 600)
         status = "waiting"
@@ -339,17 +368,29 @@ def discover(config, seed=False):
     return valid, health
 
 
+class LatestPoll:
+    """Publish one complete snapshot at a time. Never mutate worker-owned jobs."""
+
+    def __init__(self, snapshot):
+        self.snapshot = snapshot
+
+    def check(self, path, repo):
+        valid, health = self.snapshot
+        if type(health.get(repo)) is not int:
+            raise PollUnavailable
+        if path not in valid:
+            raise Superseded
+
+
 @contextlib.contextmanager
-def poll_while_busy(config):
-    # The user timer cannot start a second instance while this invocation runs.
-    # Keep discovery alive under the same lock as the review batch.
+def poll_while_busy(config, latest):
     stop = threading.Event()
 
     def poll():
         while not stop.wait(POLL_INTERVAL):
             if (ROOT / "paused").exists():
                 break
-            discover(config)
+            latest.snapshot = discover(config)
 
     thread = threading.Thread(target=poll, name="pr-discovery")
     thread.start()
@@ -360,6 +401,28 @@ def poll_while_busy(config):
         thread.join()
 
 
+def ready(snapshot, seen, *, recover=False):
+    valid, health = snapshot
+    todo = []
+    for path in ((ROOT / "jobs").glob("*.json") if recover else valid):
+        if path in seen:
+            continue
+        job = load(path)
+        if job["kind"] != "review":
+            continue
+        if recover and job["status"] == "running":
+            record(path, job, "interrupted")
+        if job["status"] not in ("queued", "waiting", "pending-post"):
+            continue
+        if type(health.get(job["repo"])) is not int:
+            continue
+        if path not in valid:
+            record(path, job, "superseded")
+        elif job.get("retry_after", 0) <= time.time():
+            todo.append((job["updated"], path))
+    return [path for _, path in sorted(todo)]
+
+
 def tick(config, seed=False):
     if (ROOT / "paused").exists():
         return
@@ -368,52 +431,48 @@ def tick(config, seed=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        valid, health = discover(config, seed)
+        latest = LatestPoll(discover(config, seed))
         if seed:
             return
-        todo = []
-        for path in (ROOT / "jobs").glob("*.json"):
-            job = load(path)
-            if job["kind"] != "review":
-                continue
-            if job["status"] == "running":
-                record(path, job, "interrupted")
-            if job["status"] not in ("queued", "waiting", "pending-post"):
-                continue
-            if path not in valid:
-                if type(health.get(job["repo"])) is int:
-                    record(path, job, "superseded")
-                continue
-            if job.get("retry_after", 0) <= time.time():
-                todo.append((job["updated"], path))
-        if not todo:
-            return
-        with poll_while_busy(config):
-            run_batch([path for _, path in sorted(todo)[:6]], config)
+        todo = ready(latest.snapshot, set(), recover=True)
+        if todo:
+            with poll_while_busy(config, latest):
+                run_batch(todo, config, latest)
 
 
-def run_batch(paths, config):
-    """One worker owns each revision through publication. Never prequeue work."""
+def run_batch(paths, config, latest):
+    """Refill free workers in arrival order. Admit a revision once per tick."""
     width = max(1, len({p.partition(":")[0] for p in config.get("providers", [])}))
-    started = time.monotonic()
+    snapshot = latest.snapshot
     pending = iter(paths)
     active = {}
+    seen = set()
     accepting = True
     with futures.ThreadPoolExecutor(
         max_workers=width, thread_name_prefix="review"
     ) as workers:
         while True:
-            while accepting and len(active) < width:
-                if (ROOT / "paused").exists() or time.monotonic() - started > 100:
+            if latest.snapshot is not snapshot:
+                snapshot = latest.snapshot
+                pending = iter(ready(snapshot, seen))
+            while accepting and len(active) < width and len(seen) < 6:
+                if (ROOT / "paused").exists():
                     accepting = False
                     break
                 path = next(pending, None)
                 if path is None:
                     break
-                active[workers.submit(execute, path, config)] = path
+                seen.add(path)
+                guard = partial(latest.check, path, load(path)["repo"])
+                future = workers.submit(execute, path, config, guard)
+                active[future] = path
             if not active:
                 return
-            done, _ = futures.wait(active, return_when=futures.FIRST_COMPLETED)
+            # A new discovery snapshot can supply work while other jobs run.
+            timeout = 1 if accepting and len(active) < width and len(seen) < 6 else None
+            done, _ = futures.wait(
+                active, timeout=timeout, return_when=futures.FIRST_COMPLETED
+            )
             for future in done:
                 future.result()
                 if load(active.pop(future))["status"] == "waiting":

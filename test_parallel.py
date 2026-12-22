@@ -198,20 +198,67 @@ class Parallel(unittest.TestCase):
             self.dispatch("one", excluded={"claude", "agy"})["provider"], "codex"
         )
 
+    def test_late_refill_is_bounded_and_oldest_first(self):
+        self.config["providers"] = ["codex"]
+        paths = [self.root / f"job{i}" for i in range(8)]
+        for path in paths:
+            s.save(path, dict(repo="app", status="queued"))
+        calls = []
+        clock = [0]
+
+        def execute(path, config, guard):
+            guard()
+            clock[0] += 180
+            calls.append(path)
+            s.save(path, dict(status="clear"))
+
+        with patch.object(s, "execute", side_effect=execute), patch.object(
+            s.time, "monotonic", side_effect=lambda: clock[0]
+        ):
+            s.run_batch(paths, self.config, s.LatestPoll((set(paths), {"app": 8})))
+        self.assertEqual(calls, paths[:6])
+
+    def test_changed_head_during_failover_releases_slot(self):
+        path = self.root / "old"
+        latest = s.LatestPoll(({path}, {"app": 1}))
+
+        def fail(*args):
+            latest.snapshot = (set(), {"app": 0})
+            raise s.r.Failure("bad response")
+
+        self.invoke.side_effect = fail
+        with self.assertRaises(s.Superseded):
+            self.dispatch("patch", guard=lambda: latest.check(path, "app"))
+        self.invoke.assert_called_once()
+        self.assertFalse(s.routing._running)
+
+    def test_timing_excludes_cache_hits(self):
+        seconds = {}
+        self.dispatch("same", timing=seconds)
+        self.assertIn("model", seconds)
+        cached = {}
+        self.dispatch("same", timing=cached)
+        self.assertEqual(cached, {})
+        self.invoke.assert_called_once()
+
     def test_batch_stops_admission_on_pause_and_drains_workers(self):
         self.config["providers"] = ["codex", "claude:opus"]
         paths = [self.root / f"job{i}" for i in range(6)]
         together = threading.Barrier(2, timeout=5)
 
-        def execute(path, config):
+        def execute(path, config, guard):
             together.wait()
             (self.root / "paused").touch()
             s.save(path, dict(status="clear"))
 
         with patch.object(s, "execute", side_effect=execute) as calls:
-            s.run_batch(paths, self.config)
+            for path in paths:
+                s.save(path, dict(repo="app", status="queued"))
+            s.run_batch(paths, self.config, s.LatestPoll((set(paths), {"app": 6})))
         self.assertEqual(calls.call_count, 2)
-        self.assertEqual([p for p in paths if p.exists()], paths[:2])
+        self.assertEqual(
+            [p for p in paths if s.load(p)["status"] == "clear"], paths[:2]
+        )
 
     def test_wait_for_busy_fallback_without_retrying_failed_provider(self):
         self.config["providers"] = ["codex", "claude:opus"]

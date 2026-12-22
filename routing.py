@@ -363,6 +363,8 @@ def dispatch(
     anchors=None,
     scope="",
     notify=None,
+    guard=None,
+    timing=None,
 ):
     pool = [p for p in config["providers"] if p.split(":")[0] not in excluded]
     if not pool:
@@ -378,6 +380,9 @@ def dispatch(
             return cached
         provider = selected.partition(":")[0]
         try:
+            # A provider wait or failover may span a background GitHub poll.
+            if guard:
+                guard()
             response = attempt(
                 config,
                 root,
@@ -388,6 +393,7 @@ def dispatch(
                 digest,
                 effort,
                 anchors,
+                timing,
             )
             if response is not None:
                 return response
@@ -399,7 +405,9 @@ def dispatch(
     raise Deferred("no eligible subscription available")
 
 
-def attempt(config, root, selected, prompt, cwd, save, digest, effort, anchors):
+def attempt(
+    config, root, selected, prompt, cwd, save, digest, effort, anchors, timing=None
+):
     provider, _, model = selected.partition(":")
     file = root / "routing.json"
     day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
@@ -427,6 +435,9 @@ def attempt(config, root, selected, prompt, cwd, save, digest, effort, anchors):
     except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         failure = exc
     duration = round(time.monotonic() - started)
+
+    if timing is not None:
+        timing["model"] = timing.get("model", 0) + duration
 
     # Other providers may have written cooldowns or usage while the CLI ran.
     with _changed:
