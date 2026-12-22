@@ -168,11 +168,30 @@ def choose(state, signals):
 
 def claude_event(entry, info, reserve):
     now = time.time()
-    reset = info.get("resetsAt")
-    reset = reset if isinstance(reset, (int, float)) and reset > now else now + 1800
-    used = info.get("utilization")
-    if isinstance(used, (int, float)) and 0 <= used <= 1:
-        entry["limit"] = dict(remaining=1 - used, reset=reset)
+
+    def future(value, fallback):
+        ok = isinstance(value, (int, float)) and value > now
+        return value if ok else fallback
+
+    reset = future(info.get("resetsAt"), now + 1800)
+    # Utilization arrives on the event itself or per window, depending on the
+    # CLI version. The fullest window decides how much of the plan remains.
+    windows = [info]
+    unified = info.get("unifiedWindows")
+    if isinstance(unified, dict):
+        windows += [w for w in unified.values() if isinstance(w, dict)]
+    measured = [
+        (w["utilization"], future(w.get("resetsAt"), reset))
+        for w in windows
+        if isinstance(w.get("utilization"), (int, float))
+        and not isinstance(w["utilization"], bool)
+        and 0 <= w["utilization"] <= 1
+    ]
+    if measured:
+        used, window_reset = max(measured)
+        entry["limit"] = dict(remaining=1 - used, reset=window_reset)
+        if 1 - used <= reserve:
+            reset = max(reset, window_reset)
     if (
         info.get("status") in ("allowed_warning", "rejected")
         or info.get("errorCode") == "credits_required"
@@ -191,7 +210,14 @@ def failure_reason(exc, validating):
     if validating:
         return "finding failed validation"
     if isinstance(exc, r.CommandTimeout):
-        return "review timed out"
+        stage = {True: " mid-response", False: " before a response"}
+        return ("review stalled" if exc.stalled else "review timed out") + stage.get(
+            exc.responding, ""
+        )
+    if isinstance(exc, r.Limited):
+        return "usage limit reported"
+    if isinstance(exc, r.Unavailable):
+        return "provider service error"
     if isinstance(
         exc, (r.InvalidReview, ValueError, TypeError, KeyError, AttributeError)
     ):
@@ -199,6 +225,16 @@ def failure_reason(exc, validating):
     if isinstance(exc, OSError):
         return "CLI I/O error"
     return "CLI rejected or failed the review"
+
+
+def cooldown(exc, entry):
+    # A local timeout or a service error says nothing about remaining quota, so
+    # it must not sideline a provider like an exhausted plan. Each repeat still
+    # doubles the pause, because a killed call has already spent usage.
+    if isinstance(exc, (r.CommandTimeout, r.Unavailable)):
+        entry["strikes"] = entry.get("strikes", 0) + 1
+        return min(1800, 300 * 2 ** (entry["strikes"] - 1))
+    return 1800
 
 
 def dispatch(
@@ -251,6 +287,21 @@ def dispatch(
             claude_event(entry, info, config["reserve"])
             save(file, state)
 
+        def outcome(label, seconds):
+            # Fixed labels and sizes only. Enough to diagnose a failure later
+            # without keeping the prompt or any CLI output.
+            row = dict(
+                time=round(time.time()),
+                provider=selected,
+                digest=digest,
+                effort=effort,
+                bytes=len(prompt.encode()),
+                seconds=seconds,
+                outcome=label,
+            )
+            with (root / (day + ".outcomes")).open("a") as log:
+                print(json.dumps(row), file=log)
+
         started = time.monotonic()
         validating = False
         try:
@@ -269,17 +320,22 @@ def dispatch(
             AttributeError,
         ) as exc:
             # No rapid retries on the same provider, including on timeouts.
+            reason = failure_reason(exc, validating)
+            duration = round(time.monotonic() - started)
             if entry.get("until", 0) <= time.time():
-                duration = round(time.monotonic() - started)
                 entry.update(
-                    until=time.time() + 1800,
-                    reason=f"{failure_reason(exc,validating)} ({duration}s)",
+                    until=time.time() + cooldown(exc, entry),
+                    reason=f"{reason} ({duration}s)",
                 )
             save(file, state)
+            outcome(reason, duration)
             signals[selected] = dict(weight=0, reason=entry["reason"])
             continue
         response = dict(provider=selected, findings=result, metadata=metadata)
         save(cache, response)
+        if entry.pop("strikes", None):
+            save(file, state)
+        outcome("reviewed", round(time.monotonic() - started))
         return response
     raise Deferred("no eligible subscription available")
 

@@ -34,7 +34,9 @@ Test detection is heuristic. A file name or assertion does not prove behavior is
 
 The router uses smooth weighted round robin. For each provider with measured windows, weight is the smallest remaining fraction minus `reserve` (default 0.10), floored at zero. A preferred provider gets a 1.75× multiplier. Unknown Codex or Gemini balances make that provider unavailable. Claude without a numeric signal uses a scheduling weight of 0.35. That is not a measured 35% balance.
 
-Codex uses app-server rate limits. Antigravity uses Gemini weekly and five-hour buckets. Claude uses rate-limit events from successful or failed CLI calls. Warnings trigger a cooldown. Most CLI errors impose a 30-minute cooldown and permit a different eligible CLI to try. No daily job cap is applied.
+Codex uses app-server rate limits. Antigravity uses Gemini weekly and five-hour buckets. Claude uses rate-limit events from successful or failed CLI calls, read as they stream so that a later timeout cannot discard them. The fullest reported window sets the remaining fraction. Warnings trigger a cooldown until the reported reset. A local timeout or a provider service error says nothing about quota, so it pauses that provider for 5 minutes, doubling on each repeat up to 30 minutes until a review succeeds. Other CLI errors impose a 30-minute cooldown. Every failure permits a different eligible CLI to try.
+
+A Claude review may run for 240, 360 or 600 seconds at low, medium or high depth, and is stopped early after 180 seconds without any output. Codex and Antigravity keep a 240-second limit. No daily job cap is applied.
 
 Provider choices are distinct **within each chunk**. With one eligible provider the primary pass still runs and missing extra roles are recorded. If no primary is available, the job waits. Each role can incur one call per chunk plus failover attempts. A single PR can consume several calls. A cached validated answer for the same repository, prompt and effort can be reused when its provider remains selected. Retries are local to this machine.
 
