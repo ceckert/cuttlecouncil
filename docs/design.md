@@ -6,6 +6,10 @@
 4. The router reads official CLI quota signals and picks an eligible provider for each role. Each invocation receives a numbered patch and role-specific instructions. The service is sequential. Other reviewers never see a prior model’s answer.
 5. The publisher accepts structured findings on added lines. With posting enabled it rechecks the PR and submits a GitHub `COMMENT` review. Clean reviews only publish when receipts are explicitly enabled.
 
+### During long reviews
+
+When a batch runs longer than two minutes, a background thread polls GitHub every two minutes until the batch ends. It updates the last poll time and queues new heads without changing existing jobs. A new revision can therefore appear as `queued` in `result` while another review is running. The next worker tick reconciles superseded heads before dispatch. Reviews, quota updates, and publishing remain sequential. Pausing stops subsequent discovery polls. A poll already in flight can finish.
+
 ## Planner
 
 [planner.py](../planner.py) scores the whole PR before splitting it. Use `cuttlecouncil plan REPO NUMBER` to preview the same decision.
