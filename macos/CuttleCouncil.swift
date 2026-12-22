@@ -1,7 +1,13 @@
 import SwiftUI
 
 struct Snapshot: Decodable, Sendable {
+    struct Health: Decodable, Sendable {
+        let eligibility: String
+        let blocked: Bool
+        let summary, failure, stale: String?
+    }
     struct Row: Decodable, Sendable {
+        let health: Health?
         let label, window, reason, hint: String
         let remaining: Double?
     }
@@ -64,6 +70,24 @@ final class StateModel: ObservableObject {
     }
 }
 
+private struct ProviderHealth: View {
+    let health: Snapshot.Health
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label(health.eligibility, systemImage: health.blocked ? "clock" : "checkmark.circle")
+                .foregroundStyle(health.blocked ? Color.orange : .secondary)
+            if let summary = health.summary { Text(summary).monospacedDigit() }
+            if let failure = health.failure { Text(failure) }
+            if let stale = health.stale { Text(stale).italic() }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct Panel: View {
     @ObservedObject var model: StateModel
     var body: some View {
@@ -93,40 +117,53 @@ struct Panel: View {
                 }.font(.caption)
                 Divider()
                 Text(data.quota_age).font(.caption).foregroundStyle(.secondary)
-                ForEach(Array(data.rows.enumerated()), id: \.offset) { _, row in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(row.label).fontWeight(.medium)
-                            Text(row.window).foregroundStyle(.secondary)
-                            Spacer()
-                            if let value = row.remaining {
-                                Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                                Text("left")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(data.rows.enumerated()), id: \.offset) { index, row in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    if index == 0 || data.rows[index - 1].label != row.label {
+                                        Text(row.label).fontWeight(.medium).lineLimit(2)
+                                    }
+                                    Text(row.window).foregroundStyle(.secondary)
+                                    Spacer()
+                                    if let value = row.remaining {
+                                        Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                                        Text("left")
+                                    }
+                                }
+                                if let value = row.remaining {
+                                    ProgressView(value: value).tint(value <= 0.1 ? .orange : .teal)
+                                }
+                                let note = [row.reason == "ready" ? "" : row.reason, row.hint]
+                                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                                if !note.isEmpty {
+                                    Text(note).foregroundStyle(.secondary).font(.caption)
+                                }
+                                if let health = row.health {
+                                    ProviderHealth(health: health)
+                                }
                             }
                         }
-                        if let value = row.remaining {
-                            ProgressView(value: value).tint(value <= 0.1 ? .orange : .teal)
+                        Divider()
+                        ForEach(Array(data.recent.enumerated()), id: \.offset) { _, job in
+                            Link(destination: job.url) {
+                                VStack(alignment: .leading) {
+                                    HStack {
+                                        Text(job.label).fontWeight(.medium)
+                                        Spacer()
+                                        Text(job.status)
+                                        Image(systemName: "arrow.up.right")
+                                    }
+                                    if !job.detail.isEmpty {
+                                        Text(job.detail).lineLimit(2).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }.buttonStyle(.plain)
                         }
-                        Text([row.reason == "ready" ? "" : row.reason, row.hint].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .foregroundStyle(.secondary).font(.caption)
-                    }
-                }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 420)
                 Divider()
-                ForEach(Array(data.recent.enumerated()), id: \.offset) { _, job in
-                    Link(destination: job.url) {
-                        VStack(alignment: .leading) {
-                            HStack {
-                                Text(job.label).fontWeight(.medium)
-                                Spacer()
-                                Text(job.status)
-                                Image(systemName: "arrow.up.right")
-                            }
-                            if !job.detail.isEmpty {
-                                Text(job.detail).lineLimit(2).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }.buttonStyle(.plain)
-                }
                 HStack {
                     Button(data.paused ? "Resume" : "Pause") {
                         Task { await model.update(data.paused ? "resume" : "pause") }
