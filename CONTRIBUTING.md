@@ -32,3 +32,24 @@ Read the [design notes](docs/design.md) and [security boundaries](SECURITY.md). 
 4. Open a PR with the failure case, what changed, and the platforms you tried. Please flag anything that changes what gets sent to a provider or posted on GitHub.
 
 For support, include OS, Python and CLI versions, expected behavior, and a minimal sanitized example. Leave personal paths, real repository names, prompts and account details out. Follow [private reporting](SECURITY.md#report-a-vulnerability) for sensitive issues.
+
+## Community and licensing
+
+Follow the [code of conduct](CODE_OF_CONDUCT.md). Use [Discussions](https://github.com/ceckert/cuttlecouncil/discussions) for setup and design questions. Share synthetic input and expected output. Send security reports [privately](SECURITY.md#report-a-vulnerability).
+
+Contributions are offered under the [MIT license](LICENSE). Only submit work you have the right to contribute. Identify third-party material and preserve its attribution and license in [third-party notices](THIRD_PARTY_NOTICES.md). Review generated code and tests yourself.
+
+Read the [Developer Certificate of Origin 1.1](https://developercertificate.org/). When you can make that certification, sign off each commit with your own configured name and email.
+
+~~~sh
+git commit -s -m "Explain the change"
+git log -1 --format=%B
+~~~
+
+The `dco` check looks for a `Signed-off-by` trailer on every commit in the PR. A GitHub-provided noreply address is fine. The trailer is a contribution statement, separate from cryptographic commit signing. To correct your own latest unpublished commit, use `git commit --amend --no-edit -s`. Ask before rewriting shared branches or changing someone else's work.
+
+## Maintainer checklist
+
+- Keep CI on GitHub-hosted runners. Review workflow and build changes before approving an external workflow run. Never give a fork a subscription login, a workstation runner or a publishing token.
+- Require passing platform checks, DCO and code scanning on the PR head. Resolve conversations and check the actual diff. Advisory model reviews do not authorize a merge.
+- Use a signed-off squash commit when merging. Retain the MIT license and applicable notices with source and binary distributions.

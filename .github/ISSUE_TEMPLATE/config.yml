@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/ceckert/cuttlecouncil/security/advisories/new
+    about: Keep sensitive details, credentials and private patches out of public issues.
+  - name: Ask a question
+    url: https://github.com/ceckert/cuttlecouncil/discussions
+    about: Discuss setup, model choices and local review workflows.

@@ -27,7 +27,12 @@ jobs:
         run: python3 -IB -m unittest discover -v
       - name: Build and verify menu bar app
         if: runner.os == 'macOS' && matrix.python == '3.14'
-        run: sh macos/build.sh
+        run: |
+          swift build --configuration release
+          sh macos/build.sh
+          for file in LICENSE THIRD_PARTY_NOTICES.md; do
+            cmp "$file" "build/CuttleCouncil.app/Contents/Resources/$file"
+          done
       - name: Validate systemd units
         if: runner.os == 'Linux'
         run: |

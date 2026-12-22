@@ -100,3 +100,5 @@ reef #18  clear     low · agy
 Built for solo maintainers with more PRs than spare evenings. Inspired by [CodexBar](https://github.com/steipete/CodexBar)’s glanceable quota windows and reset times. Quill is an original AI-generated mascot.
 
 Have a weird test layout, a provider quota fixture, or an Omarchy setup to share? [Start here](CONTRIBUTING.md). [MIT licensed](LICENSE).
+
+For help, visit [Discussions](https://github.com/ceckert/cuttlecouncil/discussions). Please follow the [code of conduct](CODE_OF_CONDUCT.md), [sign off your contributions](CONTRIBUTING.md#community-and-licensing) and [report vulnerabilities privately](SECURITY.md#report-a-vulnerability). See [third-party notices](THIRD_PARTY_NOTICES.md).

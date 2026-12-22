@@ -1,0 +1,11 @@
+# Make security-sensitive changes visible to the maintainer.
+/.github/        @ceckert
+/LICENSE         @ceckert
+/SECURITY.md     @ceckert
+/Package.swift   @ceckert
+/macos/build.sh  @ceckert
+/review.py       @ceckert
+/routing.py      @ceckert
+/publish.py      @ceckert
+/services.py     @ceckert
+/supervisor.py   @ceckert
