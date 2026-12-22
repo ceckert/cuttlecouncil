@@ -174,6 +174,7 @@ def handle_pr(repo, job, config):
                         excluded=used,
                         anchors=anchors,
                         scope=config["slugs"][repo],
+                        notify=lambda message: notify(config, message),
                     )
                 except routing.Deferred:
                     if not used:
@@ -288,20 +289,23 @@ def execute(path, config):
                 job["retry_after"] = int(time.time()) + 120 * 2**tries
     record(path, job, status)
     print(path.stem, status, flush=True)
-    if (
-        status in ("findings", "incomplete", "posted")
-        and config.get("notify")
-        and sys.platform == "darwin"
-    ):
-        subprocess.run(
-            [
-                "/usr/bin/osascript",
-                "-e",
-                'on run argv\ndisplay notification (item 1 of argv) with title "CuttleCouncil"\nend run',
-                f"{repo} {job['number']} {status} — cuttlecouncil latest",
-            ],
-            check=False,
-        )
+    if status in ("findings", "incomplete", "posted"):
+        notify(config, f"{repo} {job['number']} {status} — cuttlecouncil latest")
+
+
+def notify(config, message):
+    if config.get("notify") and sys.platform == "darwin":
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                [
+                    "/usr/bin/osascript",
+                    "-e",
+                    'on run argv\ndisplay notification (item 1 of argv) with title "CuttleCouncil"\nend run',
+                    message,
+                ],
+                check=False,
+                timeout=5,
+            )
 
 
 def discover(config, seed=False):

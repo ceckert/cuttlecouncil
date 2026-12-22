@@ -12,6 +12,9 @@ import time
 import review as r
 import publish
 
+DEFAULT_HOLD = 30 * 60
+BACKOFF = (120, 240, 480, 960, DEFAULT_HOLD)
+
 
 def codex_usage(cwd):
     # The app server expects an initialization handshake and an open stdin.
@@ -80,7 +83,10 @@ def codex_usage(cwd):
 def agy_usage(cwd):
     raw, _ = r.run(["agy", "usage", "--json"], cwd=cwd, env=r.environment(), timeout=20)
     response = json.loads(raw)
-    if response.get("status") != "SUCCESS":
+    if (
+        response.get("status") != "SUCCESS"
+        or response["command"].get("name") != "usage"
+    ):
         raise r.Failure("usage unavailable")
     # Only route to the Gemini bucket. Third-party models have separate terms and quotas.
     buckets = {
@@ -89,6 +95,10 @@ def agy_usage(cwd):
     result = []
     for key in ("gemini-weekly", "gemini-5h"):
         b = buckets[key]
+        if b.get("disabled", False) is not False or type(
+            b.get("remaining_fraction")
+        ) not in (int, float):
+            raise r.Failure("quota bucket unavailable")
         reset = b.get("reset_time")
         result.append(
             (
@@ -108,7 +118,7 @@ def snapshot(selection, state, reserve, cwd):
             weight=0, reason=state.get("reason", "cooldown"), until=state["until"]
         )
     try:
-        if not r.auth(provider, cwd):
+        if not r.auth(provider, cwd, report_timeout=True):
             return dict(weight=0, reason="login unavailable")
         if provider == "claude":
             # Claude reports warnings and resets on actual calls, often no utilization.
@@ -128,12 +138,20 @@ def snapshot(selection, state, reserve, cwd):
             raise r.Failure("invalid quota")
         remaining = min(v for _, v, _ in windows)
         weight = max(0, remaining - reserve)
-        return dict(
+        signal = dict(
             weight=weight,
             remaining=remaining,
             windows=windows,
             reason="ready" if weight else "reserve reached",
         )
+        exhausted = [reset for _, left, reset in windows if left == 0]
+        if exhausted:
+            signal["reason"] = "quota exhausted"
+            if all(isinstance(t, (int, float)) and t > now for t in exhausted):
+                signal["until"] = max(exhausted)
+        return signal
+    except r.CommandTimeout:
+        return dict(weight=0, reason="status check timed out")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, r.Failure):
         return dict(weight=0, reason="quota unavailable")
 
@@ -153,7 +171,6 @@ def choose(state, signals):
     available = {}
     for provider, signal in signals.items():
         entry = state.setdefault(provider, {})
-        entry["last"] = signal
         if signal["weight"] > 0:
             entry["score"] = entry.get("score", 0) + signal["weight"]
             available[provider] = entry["score"]
@@ -169,7 +186,9 @@ def choose(state, signals):
 def claude_event(entry, info, reserve):
     now = time.time()
     reset = info.get("resetsAt")
-    reset = reset if isinstance(reset, (int, float)) and reset > now else now + 1800
+    reset = (
+        reset if isinstance(reset, (int, float)) and reset > now else now + DEFAULT_HOLD
+    )
     used = info.get("utilization")
     if isinstance(used, (int, float)) and 0 <= used <= 1:
         entry["limit"] = dict(remaining=1 - used, reset=reset)
@@ -201,6 +220,46 @@ def failure_reason(exc, validating):
     return "CLI rejected or failed the review"
 
 
+def record_failure(entry, exc, validating, digest, duration):
+    now = time.time()
+    failures = entry.get("failures", 0) + 1
+    reason = failure_reason(exc, validating)
+    entry.update(failures=failures, last_failure=reason, last_duration=duration)
+    if entry.get("until", 0) > now:
+        return  # A provider event takes precedence over any local penalty.
+    if isinstance(exc, publish.InvalidLocation):
+        entry.setdefault("blocked_reviews", {})[digest] = now + DEFAULT_HOLD
+        return
+    delay = DEFAULT_HOLD
+    if isinstance(exc, (r.CommandTimeout, r.InvalidReview)) or validating:
+        delay = BACKOFF[min(failures, len(BACKOFF)) - 1]
+    entry.update(until=now + delay, reason=f"{reason} ({duration}s)")
+
+
+def apply_signals(state, signals, digest, notify):
+    now = time.time()
+    for key, signal in signals.items():
+        entry = state.setdefault(key, {})
+        previous = entry.get("last", {})
+        entry.update(last=signal, checked_at=now)
+        reason = signal.get("reason")
+        if "remaining" in signal:
+            # Display only. Never authorize a call from a cached balance.
+            entry["last_quota"] = dict(remaining=signal["remaining"], time=now)
+        if reason == "login unavailable":
+            entry.pop("last_quota", None)
+            if previous.get("reason") != reason and notify:
+                notify(f"{key} login unavailable — check cuttlecouncil doctor")
+        if signal.get("until", 0) > now:
+            entry.update(until=signal["until"], reason=reason)
+        blocked = entry.get("blocked_reviews", {})
+        if blocked:
+            entry["blocked_reviews"] = {k: t for k, t in blocked.items() if t > now}
+            if digest in entry["blocked_reviews"]:
+                # Never present a patch-specific exclusion as a provider outage.
+                signals[key] = dict(signal, weight=0)
+
+
 def dispatch(
     config,
     root,
@@ -213,6 +272,7 @@ def dispatch(
     excluded=(),
     anchors=None,
     scope="",
+    notify=None,
 ):
     pool = [p for p in config["providers"] if p.split(":")[0] not in excluded]
     if not pool:
@@ -232,6 +292,7 @@ def dispatch(
     signals = measure(dict(config, providers=pool), state, cwd)
     if not excluded:
         save(root / "quota.json", dict(time=time.time(), providers=signals))
+    apply_signals(state, signals, digest, notify)
     for key, signal in signals.items():
         if key.split(":")[0] == preferred:
             signals[key] = dict(signal, weight=signal["weight"] * 1.75)
@@ -268,16 +329,18 @@ def dispatch(
             KeyError,
             AttributeError,
         ) as exc:
-            # No rapid retries on the same provider, including on timeouts.
-            if entry.get("until", 0) <= time.time():
-                duration = round(time.monotonic() - started)
-                entry.update(
-                    until=time.time() + 1800,
-                    reason=f"{failure_reason(exc,validating)} ({duration}s)",
-                )
+            record_failure(
+                entry, exc, validating, digest, round(time.monotonic() - started)
+            )
             save(file, state)
-            signals[selected] = dict(weight=0, reason=entry["reason"])
+            signals[selected] = dict(weight=0)
             continue
+        entry.update(
+            last_success=time.time(),
+            last_duration=round(time.monotonic() - started),
+            failures=0,
+        )
+        save(file, state)
         response = dict(provider=selected, findings=result, metadata=metadata)
         save(cache, response)
         return response

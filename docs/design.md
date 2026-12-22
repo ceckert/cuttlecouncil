@@ -34,7 +34,19 @@ Test detection is heuristic. A file name or assertion does not prove behavior is
 
 The router uses smooth weighted round robin. For each provider with measured windows, weight is the smallest remaining fraction minus `reserve` (default 0.10), floored at zero. A preferred provider gets a 1.75× multiplier. Unknown Codex or Gemini balances make that provider unavailable. Claude without a numeric signal uses a scheduling weight of 0.35. That is not a measured 35% balance.
 
-Codex uses app-server rate limits. Antigravity uses Gemini weekly and five-hour buckets. Claude uses rate-limit events from successful or failed CLI calls. Warnings trigger a cooldown. Most CLI errors impose a 30-minute cooldown and permit a different eligible CLI to try. No daily job cap is applied.
+Codex uses app-server rate limits. Antigravity uses Gemini weekly and five-hour buckets. Claude uses rate-limit events from successful or failed CLI calls. The router can try a different eligible CLI after a failure. It never retries the same selection in one dispatch. No daily job cap is applied.
+
+| Signal | When the selection can run again |
+| --- | --- |
+| Exhausted quota with a reported reset | After all exhausted windows reset and a fresh check passes |
+| Claude warning, overage or rejection | After the reported reset, or 30 minutes if missing. Complete warning events still count when a process times out. |
+| Login unavailable | When the next login check succeeds. With notifications enabled, macOS alerts once per transition during dispatch. |
+| Status check timeout, unavailable quota or reserve reached | The next qualifying check. A failed probe never authorizes a review. |
+| Invalid line reference | Only this provider and review digest are blocked for 30 minutes. Other reviews can proceed. |
+| Review timeout, invalid final JSON or rejected finding text | After 2, 4, 8, 16 and then 30 minutes, based on consecutive failed calls |
+| Unrecognized CLI failure, broken stream or I/O error | After 30 minutes |
+
+A successful validated call resets that selection’s failure count. Cache hits, quota probes and successes on other providers leave it unchanged. A provider hold takes precedence over local backoff. A deadline is the earliest possible eligibility time. Waiting jobs still use their ordinary retry schedule. The local routing file stores only the latest timing, status and quota summary for each selection and temporary review digest exclusions. No new prompt, output or exception text is recorded.
 
 Provider choices are distinct **within each chunk**. With one eligible provider the primary pass still runs and missing extra roles are recorded. If no primary is available, the job waits. Each role can incur one call per chunk plus failover attempts. A single PR can consume several calls. A cached validated answer for the same repository, prompt and effort can be reused when its provider remains selected. Retries are local to this machine.
 

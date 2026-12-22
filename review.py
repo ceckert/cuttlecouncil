@@ -37,7 +37,9 @@ class InvalidReview(Failure):
     """The model returned an unsupported review shape."""
 
 
-def run(args, *, cwd=None, env=None, data=b"", timeout=120, check=True):
+def run(
+    args, *, cwd=None, env=None, data=b"", timeout=120, check=True, on_timeout=None
+):
     # Keep interactive credentials and local Git variables out of reviewer processes.
     with subprocess.Popen(
         args,
@@ -55,9 +57,11 @@ def run(args, *, cwd=None, env=None, data=b"", timeout=120, check=True):
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            proc.communicate()
+            partial, _ = proc.communicate()
             if isinstance(exc, KeyboardInterrupt):
                 raise
+            if on_timeout:
+                on_timeout(partial)
             raise CommandTimeout(f"{args[0]} timed out after {timeout}s") from exc
         if check and proc.returncode:
             raise Failure(f"{args[0]} exited {proc.returncode}")
@@ -88,7 +92,7 @@ def environment():
     }
 
 
-def auth(provider, cwd):
+def auth(provider, cwd, *, report_timeout=False):
     commands = {
         "codex": ["codex", "login", "status"],
         "claude": ["claude", "--restricted", "auth", "status", "--json"],
@@ -113,8 +117,25 @@ def auth(provider, cwd):
             if not isinstance(config, dict) or "modelProvider" in config:
                 return False
         return True
+    except CommandTimeout:
+        if report_timeout:
+            raise
+        return False
     except (Failure, OSError, ValueError, AttributeError):
         return False
+
+
+def claude_limits(output, on_event):
+    """Honor complete usage events even if another line is truncated or invalid."""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+            info = event.get("rate_limit_info")
+            if isinstance(info, dict):
+                on_event(info)
 
 
 def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium"):
@@ -194,8 +215,14 @@ def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium
         data=prompt.encode(),
         timeout=240,
         check=provider != "claude",
+        on_timeout=(
+            (lambda partial: claude_limits(partial, on_event))
+            if provider == "claude"
+            else None
+        ),
     )
     if provider == "claude":
+        claude_limits(out, on_event)
         answer = None
         for line in out.splitlines():
             event = json.loads(line)
@@ -205,8 +232,6 @@ def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium
                 and event.get("model")
             ):
                 metadata["model"] = event["model"]
-            if event.get("type") == "rate_limit_event":
-                on_event(event["rate_limit_info"])
             if (
                 event.get("type") == "result"
                 and event.get("subtype") == "success"
@@ -237,7 +262,10 @@ def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium
         text = (
             text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         )
-    findings = json.loads(text)["findings"]
+    try:
+        findings = json.loads(text)["findings"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise InvalidReview("invalid review JSON") from exc
     if not isinstance(findings, list) or len(findings) > 5:
         raise InvalidReview("invalid review format")
     return findings
