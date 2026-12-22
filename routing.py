@@ -8,6 +8,7 @@ import selectors
 import subprocess
 import hashlib
 import time
+import threading
 
 import review as r
 import publish
@@ -298,6 +299,57 @@ def apply_signals(state, signals, digest, notify):
                 signals[key] = dict(signal, weight=0)
 
 
+# The supervisor file lock admits a single batch. Within that batch serialize
+# admission and state writes, never the remote review itself. A busy subscription
+# is still eligible later, so wait for it before dropping an optional role.
+_changed = threading.Condition()
+_running = {}  # provider family -> review digest
+
+
+def read_state(file):
+    return json.loads(file.read_text()) if file.exists() else {}
+
+
+def reserve(config, root, pool, cwd, save, digest, preferred, anchors, notify):
+    file = root / "routing.json"
+    cache = root / (digest + ".review.json")
+    with _changed:
+        while not (root / "paused").exists():
+            if cache.exists():
+                cached = read_state(cache)
+                if cached["provider"] in pool:
+                    if anchors is not None:
+                        publish.validate(cached["findings"], anchors)
+                    return None, cached
+
+            free = [p for p in pool if p.partition(":")[0] not in _running]
+            if not free or digest in _running.values():
+                _changed.wait()
+                continue
+
+            state = read_state(file)
+            measured = measure(dict(config, providers=free), state, cwd)
+            signals = {key: measured[key] for key in free}
+            if free == config["providers"]:
+                save(root / "quota.json", dict(time=time.time(), providers=signals))
+            apply_signals(state, signals, digest, notify)
+            for key, signal in signals.items():
+                if key.partition(":")[0] == preferred:
+                    signals[key] = dict(signal, weight=signal["weight"] * 1.75)
+            selected = choose(state, signals)
+            save(file, state)
+            if (root / "paused").exists():
+                break
+            if selected is not None:
+                _running[selected.partition(":")[0]] = digest
+                return selected, None
+            if len(free) == len(pool):
+                break
+            # Re-read state and probe again after a busy provider finishes.
+            _changed.wait()
+    raise Deferred("no eligible subscription available")
+
+
 def dispatch(
     config,
     root,
@@ -318,89 +370,91 @@ def dispatch(
     digest = hashlib.sha256(
         (scope + "\0" + effort + "\0" + prompt).encode()
     ).hexdigest()
-    cache = root / (digest + ".review.json")
-    if cache.exists():
-        cached = json.loads(cache.read_text())
-        if cached["provider"] in pool:
-            if anchors is not None:
-                publish.validate(cached["findings"], anchors)
+    while pool:
+        selected, cached = reserve(
+            config, root, pool, cwd, save, digest, preferred, anchors, notify
+        )
+        if cached is not None:
             return cached
+        provider = selected.partition(":")[0]
+        try:
+            response = attempt(
+                config,
+                root,
+                selected,
+                prompt,
+                cwd,
+                save,
+                digest,
+                effort,
+                anchors,
+            )
+            if response is not None:
+                return response
+            pool = [key for key in pool if key.partition(":")[0] != provider]
+        finally:
+            with _changed:
+                del _running[provider]
+                _changed.notify_all()
+    raise Deferred("no eligible subscription available")
+
+
+def attempt(config, root, selected, prompt, cwd, save, digest, effort, anchors):
+    provider, _, model = selected.partition(":")
     file = root / "routing.json"
-    state = json.loads(file.read_text()) if file.exists() else {}
-    signals = measure(dict(config, providers=pool), state, cwd)
-    if not excluded:
-        save(root / "quota.json", dict(time=time.time(), providers=signals))
-    apply_signals(state, signals, digest, notify)
-    for key, signal in signals.items():
-        if key.split(":")[0] == preferred:
-            signals[key] = dict(signal, weight=signal["weight"] * 1.75)
-    for _ in range(len(signals)):
+    day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    with _changed:
         if (root / "paused").exists():
-            break
-        selected = choose(state, signals)
-        save(file, state)
-        if selected is None:
-            break
-        entry = state[selected]
-        day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+            raise Deferred("reviews paused")
         with (root / (day + ".attempts")).open("a") as ledger:
             print(selected, digest, file=ledger)
 
-        def on_event(info):
-            claude_event(entry, info, config["reserve"])
+    def on_event(info):
+        with _changed:
+            state = read_state(file)
+            claude_event(state[selected], info, config["reserve"])
             save(file, state)
 
-        def outcome(label, seconds):
-            # Fixed labels and sizes only. Enough to diagnose a failure later
-            # without keeping the prompt or any CLI output.
-            row = dict(
-                time=round(time.time()),
-                provider=selected,
-                digest=digest,
-                effort=effort,
-                bytes=len(prompt.encode()),
-                seconds=seconds,
-                outcome=label,
-            )
-            with (root / (day + ".outcomes")).open("a") as log:
-                print(json.dumps(row), file=log)
+    started = time.monotonic()
+    validating = False
+    metadata = {}
+    failure = None
+    try:
+        result = r.invoke(provider, model, prompt, cwd, on_event, metadata, effort)
+        if anchors is not None:
+            validating = True
+            result = publish.validate(result, anchors)
+    except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        failure = exc
+    duration = round(time.monotonic() - started)
 
-        started = time.monotonic()
-        validating = False
-        try:
-            provider, _, model = selected.partition(":")
-            metadata = {}
-            result = r.invoke(provider, model, prompt, cwd, on_event, metadata, effort)
-            if anchors is not None:
-                validating = True
-                result = publish.validate(result, anchors)
-        except (
-            r.Failure,
-            OSError,
-            ValueError,
-            TypeError,
-            KeyError,
-            AttributeError,
-        ) as exc:
-            record_failure(
-                entry, exc, validating, digest, round(time.monotonic() - started)
-            )
-            save(file, state)
-            outcome(entry["last_failure"], entry["last_duration"])
-            signals[selected] = dict(weight=0)
-            continue
-        entry.update(
-            last_success=time.time(),
-            last_duration=round(time.monotonic() - started),
-            failures=0,
-        )
-        entry.pop("strikes", None)
+    # Other providers may have written cooldowns or usage while the CLI ran.
+    with _changed:
+        state = read_state(file)
+        entry = state[selected]
+        response = None
+        if failure is not None:
+            record_failure(entry, failure, validating, digest, duration)
+            label = entry["last_failure"]
+        else:
+            entry.update(last_success=time.time(), last_duration=duration, failures=0)
+            entry.pop("strikes", None)
+            response = dict(provider=selected, findings=result, metadata=metadata)
+            save(root / (digest + ".review.json"), response)
+            label = "reviewed"
         save(file, state)
-        response = dict(provider=selected, findings=result, metadata=metadata)
-        save(cache, response)
-        outcome("reviewed", entry["last_duration"])
+        row = dict(
+            time=round(time.time()),
+            provider=selected,
+            digest=digest,
+            effort=effort,
+            bytes=len(prompt.encode()),
+            seconds=duration,
+            outcome=label,
+        )
+        with (root / (day + ".outcomes")).open("a") as log:
+            print(json.dumps(row), file=log)
         return response
-    raise Deferred("no eligible subscription available")
 
 
 class Deferred(r.Failure):

@@ -1,14 +1,14 @@
 # From a push to an inline review
 
-1. A user timer runs `tick`. An exclusive file lock keeps workers on this machine from overlapping. `gh pr list` reads up to 200 open PRs per repository authored by the current login. Drafts and cross-repository heads are excluded.
+1. A user timer runs `tick`. An exclusive file lock keeps timer batches on this machine from overlapping. `gh pr list` reads up to 200 open PRs per repository authored by the current login. Drafts and cross-repository heads are excluded.
 2. Each new repository, PR number and head SHA gets a local job. A changed head supersedes queued work. A base-only update does not trigger a fresh review. Git fetches missing commit objects and computes the merge base without checking out a branch.
 3. The planner reads line counts, paths, zero-context changes and check runs for that head. The review patch includes five context lines. No CI logs, PR bodies or review comments enter the prompt.
-4. The router reads official CLI quota signals and picks an eligible provider for each role. Each invocation receives a numbered patch and role-specific instructions. The service is sequential. Other reviewers never see a prior model’s answer.
+4. The router reads official CLI quota signals and picks an eligible provider for each role. Each invocation receives a numbered patch and role-specific instructions. A worker handles one PR revision at a time, keeping its roles in order. Other reviewers never see a prior model’s answer.
 5. The publisher accepts structured findings on added lines. With posting enabled it rechecks the PR and submits a GitHub `COMMENT` review. Clean reviews only publish when receipts are explicitly enabled.
 
 ### During long reviews
 
-When a batch runs longer than two minutes, a background thread polls GitHub every two minutes until the batch ends. It updates the last poll time and queues new heads without changing existing jobs. A new revision can therefore appear as `queued` in `result` while another review is running. The next worker tick reconciles superseded heads before dispatch. Reviews, quota updates, and publishing remain sequential. Pausing stops subsequent discovery polls. A poll already in flight can finish.
+When a batch runs longer than two minutes, a background thread polls GitHub every two minutes until the batch ends. It updates the last poll time and queues new heads without changing existing jobs. A new revision can therefore appear as `queued` in `result` while another review is running. The next worker tick reconciles superseded heads before dispatch. Different revisions can run concurrently. A batch has at most one worker per configured provider family, up to three. Each Git command runs in its own repository path. GitHub publication is serialized, with the usual final head and receipt checks. Pausing stops subsequent discovery polls. A poll already in flight can finish.
 
 ## Planner
 
@@ -31,6 +31,8 @@ Correctness goes first. The second pass targets regression cases when tests look
 Test detection is heuristic. A file name or assertion does not prove behavior is exercised. Coverage uses the lowest explicit “patch coverage” or “diff coverage” percentage found in check names, titles or summaries for the head at planning time. A green check, pending job or overall project metric alone gives no patch coverage. Later CI changes do not trigger another model run.
 
 ## Routing
+
+A provider family can run one review at a time, even during failover. A busy provider can still take a later role. If all available choices are busy, the worker waits, checks the cache again and remeasures free providers after a slot opens. Concurrent identical requests share one in-flight digest. Admission, cooldown events and outcome writes are synchronized so overlapping reviews cannot overwrite each other’s state. A pause prevents new calls while in-flight work finishes. Each revision still has one publisher.
 
 The router uses smooth weighted round robin. For each provider with measured windows, weight is the smallest remaining fraction minus `reserve` (default 0.10), floored at zero. A preferred provider gets a 1.75× multiplier. Unknown Codex or Gemini balances make that provider unavailable. Claude without a numeric signal uses a scheduling weight of 0.35. That is not a measured 35% balance.
 

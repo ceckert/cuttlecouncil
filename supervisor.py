@@ -28,6 +28,7 @@ import dashboard
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
 POLL_INTERVAL = 120
+PUBLISH_LOCK = threading.Lock()
 FIELDS = "number,isDraft,isCrossRepository,headRefOid,baseRefOid,headRepository"
 DEFAULTS = ["codex", "claude:opus", "agy:gemini-helium-medium"]
 SLUG = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+")
@@ -267,9 +268,10 @@ def execute(path, config):
         ):
             publishing = True
             record(path, job, "pending-post")
-            if (ROOT / "paused").exists():
-                return
-            url = publish.post(job, config["slugs"][repo])
+            with PUBLISH_LOCK:
+                if (ROOT / "paused").exists():
+                    return
+                url = publish.post(job, config["slugs"][repo])
             status = (
                 ("posted" if status == "findings" else "clear") if url else "superseded"
             )
@@ -396,13 +398,15 @@ def run_batch(paths, config):
     started = time.monotonic()
     pending = iter(paths)
     active = {}
+    accepting = True
     with futures.ThreadPoolExecutor(
         max_workers=width, thread_name_prefix="review"
     ) as workers:
         while True:
-            while len(active) < width:
+            while accepting and len(active) < width:
                 if (ROOT / "paused").exists() or time.monotonic() - started > 100:
-                    return
+                    accepting = False
+                    break
                 path = next(pending, None)
                 if path is None:
                     break
@@ -413,7 +417,7 @@ def run_batch(paths, config):
             for future in done:
                 future.result()
                 if load(active.pop(future))["status"] == "waiting":
-                    return
+                    accepting = False
 
 
 def setup(paths):
