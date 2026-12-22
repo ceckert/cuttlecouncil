@@ -185,6 +185,22 @@ def claude_event(entry, info, reserve):
         )
 
 
+def failure_reason(exc, validating):
+    # Provider output and exception strings can contain patch text or credentials.
+    # This label reaches quota, saved routing state and the menu bar.
+    if validating:
+        return "finding failed validation"
+    if isinstance(exc, r.CommandTimeout):
+        return "review timed out"
+    if isinstance(
+        exc, (r.InvalidReview, ValueError, TypeError, KeyError, AttributeError)
+    ):
+        return "malformed review response"
+    if isinstance(exc, OSError):
+        return "CLI I/O error"
+    return "CLI rejected or failed the review"
+
+
 def dispatch(
     config,
     root,
@@ -235,16 +251,30 @@ def dispatch(
             claude_event(entry, info, config["reserve"])
             save(file, state)
 
+        started = time.monotonic()
+        validating = False
         try:
             provider, _, model = selected.partition(":")
             metadata = {}
             result = r.invoke(provider, model, prompt, cwd, on_event, metadata, effort)
             if anchors is not None:
+                validating = True
                 result = publish.validate(result, anchors)
-        except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (
+            r.Failure,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+        ) as exc:
             # No rapid retries on the same provider, including on timeouts.
             if entry.get("until", 0) <= time.time():
-                entry.update(until=time.time() + 1800, reason="CLI failure")
+                duration = round(time.monotonic() - started)
+                entry.update(
+                    until=time.time() + 1800,
+                    reason=f"{failure_reason(exc,validating)} ({duration}s)",
+                )
             save(file, state)
             signals[selected] = dict(weight=0, reason=entry["reason"])
             continue

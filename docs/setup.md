@@ -163,6 +163,12 @@ Reload Waybar with your desktop’s restart command. Hover the squid for the ful
 
 **Terminal** · `cuttlecouncil dashboard` renders the same cached data. `snapshot` emits JSON. The UI reads local state, with no HTTP server. Refresh quotas with `cuttlecouncil quota`. A snapshot also updates when the router measures a new primary review.
 
+## Provider cooldowns
+
+Run `cuttlecouncil quota` to see when an adapter can retry. A failed review shows its elapsed time and a short reason in the terminal and desktop views. For a timeout, check the patch size and CLI responsiveness. For a malformed response or a rejected finding, check your CLI version and model selection. For an I/O error, check that the service can run the CLI. A CLI rejection can also mean sign-in or plan access needs attention.
+
+These labels omit exception text and provider output. A provider usage warning takes precedence over a generic failure and keeps its original cooldown. The router still tries another eligible subscription when possible.
+
 ## Troubleshooting and maintenance
 
 | Symptom | What to check |
