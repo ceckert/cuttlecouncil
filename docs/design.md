@@ -55,7 +55,8 @@ Provider choices are distinct **within each chunk**. With one eligible provider 
 
 ## Limits and recovery
 
-- Patches over 384,000 bytes, individual file diffs over 96,000 bytes, binary patches and certain sensitive names are withheld. Large text patches split at file boundaries. A reviewer can miss cross-file relationships across chunks.
+- Patches over 384,000 raw bytes, binary patches and certain sensitive names are withheld. Numbered patches use up to 96,000 UTF-8 bytes per chunk, excluding instructions. The splitter keeps files together when possible, then whole hunks, then complete lines. It repeats file headers, recalculates hunk ranges and permits comments only on the added lines in that chunk. For oversized lines containing JSON arrays, the splitter keeps complete array items together, labels partial lines and pairs adjacent oversized replacements by item position. Each fragment retains its original Git line. Publication deduplicates findings by path and line. An indivisible line or item that cannot fit stops the entire review.
+- Multi-part reviews scan the original diff and every prepared prompt before the first call. Large files can now require multiple passes. A reviewer can miss relationships across chunks.
 - Models return at most five findings per pass. The supervisor keeps one finding per added line, favoring higher severity across passes. Deleted-only defects may have no eligible anchor.
 - Each poll starts at most six jobs and stops starting new work after 100 seconds. An existing invocation may continue past that budget.
 - Failed publication retries use backoff and a revision marker to avoid duplicate posts. A race is still possible between independent hosts or a PR update and the GitHub API call.
