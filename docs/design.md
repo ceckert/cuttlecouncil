@@ -55,6 +55,12 @@ A successful validated call resets that selection’s failure count. Cache hits,
 
 Provider choices are distinct **within each chunk**. With one eligible provider the primary pass still runs and missing extra roles are recorded. If no primary is available, the job waits. Each role can incur one call per chunk plus failover attempts. A single PR can consume several calls. A cached validated answer for the same repository, prompt and effort can be reused when its provider remains selected. Retries are local to this machine.
 
+## Follow-up scope
+
+Incremental review is opt-in. The supervisor requires a complete full baseline under the same local review code, repository and provider configuration. It checks the latest prior record, base tip, merge base and Git ancestry. Old or incomplete records, changed rules, higher review depth, a previous incremental pass, serious prior findings (P0/P1), high risk, removed assertions, pending or failing checks, and missing checks on code changes all require a full review.
+
+The comparison between heads only selects paths. The submitted patch comes from the current merge base so GitHub anchors stay valid. Changed paths and previously flagged paths must form a proper subset with unambiguous file headers and added lines. A missing path, gitlink or ambiguous selection falls back to full coverage. Earlier model prose never enters a new prompt. The entire original patch still passes the filename, size, binary and Gitleaks checks before any call. A receipt identifies the baseline, number of selected files and number with previous findings. A subsequent push gets a full review to avoid chains of narrower results.
+
 ## Evidence checks
 
 Each provider must return a short verbatim excerpt from the cited added line in the fragment it saw. The supervisor checks every excerpt before deduplication and drops the evidence field before writing a successful result or posting. A quote from a different chunk of the same generated line does not count. This verifies the location and presence of the text. It cannot establish whether the reported behavior is a bug.

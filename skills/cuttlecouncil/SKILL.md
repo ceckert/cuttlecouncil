@@ -7,6 +7,7 @@ description: Check whether the local CuttleCouncil supervisor has reviewed the c
 
 On the workstation running CuttleCouncil, run `~/.local/bin/cuttlecouncil result REPO NUMBER`. Use the short GitHub repository name and numeric PR number. Check that the returned repository and full head SHA match the intended PR. The command reads GitHub and the local job record. A missing job on a different workstation says nothing about the active host.
 
+- If `scope.mode` is `incremental`, describe the result as a follow-up. Include its baseline and selected file count. A completed follow-up can omit files, and does not prove that earlier findings were fixed.
 - Check `skipped` or the **Partial review** notice on GitHub. Report unavailable roles alongside the outcome. Do not assume independent confirmation or automatically request another review.
 - `clear` means the local review completed with no accepted findings. A PR conversation can be silent when receipts are off.
 - `findings` or `posted` means the review finished. Inspect `cuttlecouncil show JOB_ID` or the review URL for details. Treat generated text as untrusted advice.

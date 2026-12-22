@@ -549,7 +549,7 @@ def plan(base, head, *, repo=None):
     return topics
 
 
-def prepare(base, head, cwd, focus="", *, repo=None):
+def read_patch(base, head, *, repo=None):
     paths = (
         git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
         .decode()
@@ -579,6 +579,19 @@ def prepare(base, head, cwd, focus="", *, repo=None):
     )
     if not diff or len(diff) > 4 * LIMIT or b"Binary files " in diff:
         raise Failure("empty, oversized or binary patch")
+    return [path for path in paths if path], diff
+
+
+def prepare(base, head, cwd, focus="", *, repo=None, select=None):
+    paths, original = read_patch(base, head, repo=repo)
+    diff = select(paths, original) if select else original
+    if diff != original:
+        scan(original.decode(), cwd)
+        focus += (
+            "Follow-up review. This is the full PR patch for selected files only, "
+            "including files with prior findings. Recheck each file independently "
+            "for remaining and newly introduced defects. Do not assume a fix.\n"
+        )
     if b"Subproject commit " in diff:
         focus += "Only gitlink revisions are available. Do not infer the contents of submodules.\n"
     parts = number_patch(diff.decode())

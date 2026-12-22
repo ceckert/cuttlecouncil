@@ -149,6 +149,14 @@ def post(job, slug):
             r.scan("\n".join(c["detail"] for c in job["findings"]), cwd)
     else:
         summary = f"CuttleCouncil · {providers} reviewed `{sha[:12]}` · No actionable findings."
+    scope = job.get("scope", {})
+    if scope.get("mode") == "incremental":
+        summary += (
+            f"\n\nFollow-up since `{scope['baseline'][:12]}` · "
+            f"{scope['selected_files']}/{scope['files']} files reviewed, "
+            f"including {scope['previous_finding_files']} with earlier findings. "
+            "Unchanged files without prior findings were omitted."
+        )
     if partial := pass_summary(job):
         summary += f"\n\n{partial}."
     body["body"] = f"{summary}\n\n{marker}"
