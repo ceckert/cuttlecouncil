@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 import json
 import time
 
+from publish import pass_summary
+
 
 def read(path):
     return json.loads(path.read_text()) if path.is_file() else {}
@@ -84,6 +86,12 @@ def snapshot(root, config):
                         filter(
                             None,
                             [
+                                (
+                                    pass_summary(job)
+                                    if status
+                                    in ("posted", "clear", "findings", "pending-post")
+                                    else ""
+                                ),
                                 plan.get("depth"),
                                 ", ".join(
                                     dict.fromkeys(

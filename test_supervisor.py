@@ -207,6 +207,54 @@ class Publish(unittest.TestCase):
         self.assertEqual(body["event"], "COMMENT")
         self.assertEqual(body["commit_id"], self.sha)
 
+    def test_partial_receipts_for_findings_and_clean_reviews(self):
+        self.job.update(
+            reviewers=["codex", "codex", "claude:opus"],
+            skipped=[
+                dict(chunk=1, role="regression", reason="private error"),
+                dict(chunk=2, role="regression"),
+                dict(chunk=2, role="resilience"),
+            ],
+        )
+        for clean in (False, True):
+            with self.subTest(clean=clean):
+                self.api.side_effect = [self.user, [[]], self.live, self.response]
+                job = (
+                    self.job | dict(findings=[], review_result="clear")
+                    if clean
+                    else self.job
+                )
+                s.publish.post(job, "example/widget")
+                _, body = self.api.call_args.args
+                self.assertIn(
+                    "Partial review · 3/6 passes completed · skipped regression, resilience",
+                    body["body"],
+                )
+                self.assertNotIn("private error", body["body"])
+                self.assertIn(f"<!-- pr-supervisor:v1:{self.sha} -->", body["body"])
+                self.assertEqual("comments" in body, not clean)
+                self.assertEqual("No actionable findings" in body["body"], clean)
+
+    def test_partial_summary_keeps_local_data_private(self):
+        self.assertEqual(s.publish.pass_summary(self.job), "")
+        self.job.update(
+            skipped=[dict(role="@untrusted", reason="private")],
+            status="posted",
+            repo="widget",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "jobs").mkdir()
+            s.save(root / "jobs" / "review.json", self.job)
+            rendered = s.dashboard.render(
+                s.dashboard.snapshot(
+                    root, dict(slugs={"widget": "example/widget"}, providers=["codex"])
+                )
+            )
+            self.assertIn("Partial review · 1/2 passes completed", rendered)
+            self.assertNotIn("@untrusted", rendered)
+            self.assertNotIn("private", rendered)
+
     def test_pinned_inline_comment(self):
         self.api.side_effect = [self.user, [[]], self.live, self.response]
         self.assertEqual(s.publish.post(self.job, "example/widget"), "url")
