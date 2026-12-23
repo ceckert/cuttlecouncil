@@ -132,7 +132,14 @@ def collect(tmp, modules, workspaces):
     def run(*args, cwd=repo):
         # Do not relay test output as Actions workflow commands.
         with tempfile.TemporaryFile() as log:
-            result = sp.run([*env, *args], cwd=cwd, stdout=log, stderr=log)
+            # The disposable checkout may be 0700 after copying. Change
+            # directory only after dropping privileges.
+            result = sp.run(
+                [*env, "/usr/bin/env", f"--chdir={cwd}", *args],
+                cwd=tmp,
+                stdout=log,
+                stderr=log,
+            )
             if result.returncode:
                 log.seek(max(0, log.tell() - 2000))
                 print("Test command failed", ascii(log.read()).replace("::", ": :"))
@@ -142,7 +149,7 @@ def collect(tmp, modules, workspaces):
         # Read as the test user too. Neither symlinks nor oversized intermediate
         # reports can make the collector read privileged files into the artifact.
         data = sp.check_output(
-            [*env, "/usr/bin/head", "-c", str(LIMIT + 1), name], cwd=repo, timeout=10
+            [*env, "/usr/bin/head", "-c", str(LIMIT + 1), name], cwd=tmp, timeout=10
         )
         if len(data) > LIMIT:
             raise ValueError("oversize intermediate report")
@@ -213,7 +220,7 @@ def collect(tmp, modules, workspaces):
             cwd=pkg,
         )
         report = output / "lcov.info"
-        if report.exists():
+        if sp.run([*env, "/usr/bin/test", "-f", report], cwd=tmp).returncode == 0:
             reports.update(parse_lines(read(report).decode(), workspace, files))
     return reports
 
