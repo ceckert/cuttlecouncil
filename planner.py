@@ -29,8 +29,19 @@ ROLES = {
 }
 
 
-def summarize_checks(pages):
-    checks = [c for page in pages for c in page["check_runs"]]
+def summarize_checks(pages, head=None):
+    # The supervisor must never wait on the check that waits for its receipt.
+    checks = [
+        c
+        for page in pages
+        for c in page["check_runs"]
+        if not (
+            head
+            and c.get("name") == "CuttleCouncil receipt"
+            and (c.get("app") or {}).get("id") == 15368
+            and c.get("external_id") == f"cuttlecouncil:v1:{head}"
+        )
+    ]
     failed = sum(
         c.get("conclusion")
         in ("failure", "timed_out", "action_required", "cancelled", "startup_failure")
@@ -57,7 +68,8 @@ def ci(slug, head):
         return summarize_checks(
             publish.api(
                 f"repos/{slug}/commits/{head}/check-runs?per_page=100", paginate=True
-            )
+            ),
+            head,
         )
     except (r.Failure, OSError, KeyError, ValueError, TypeError, AttributeError):
         return summarize_checks([])
