@@ -27,6 +27,7 @@ import services
 import dashboard
 import followup
 import updates
+import shadow
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
@@ -61,7 +62,7 @@ def eligible(repo, pr):
     )
 
 
-def prs(repo):
+def prs(repo, *, timeout=60):
     out, _ = r.run(
         [
             "gh",
@@ -80,7 +81,7 @@ def prs(repo):
         ],
         cwd=ROOT,
         env=r.environment(),
-        timeout=60,
+        timeout=timeout,
     )
     return [pr for pr in json.loads(out) if eligible(repo, pr)]
 
@@ -575,6 +576,10 @@ def tick(config, seed=False):
         if todo:
             with poll_while_busy(config, latest):
                 run_batch(todo, config, latest)
+        elif config.get("classifier") == "shadow":
+            # A fresh idle tick has no production work. Never run this from a
+            # review worker or hold a finished receipt for a prediction.
+            shadow.idle(ROOT, config, latest.snapshot, prs, save)
 
 
 def run_batch(paths, config, latest):
@@ -943,6 +948,7 @@ def main():
             "waybar",
             "posting",
             "receipts",
+            "classifier",
             "ci-wait",
             "incremental",
             "plan",
@@ -1007,6 +1013,19 @@ def main():
             if action == "dashboard"
             else json.dumps(dashboard.waybar(data) if action == "waybar" else data)
         )
+    elif action == "classifier":
+        if args.values == ["report"]:
+            print(json.dumps(dict(mode=config.get("classifier", "off"), **shadow.report(ROOT)), indent=2))
+            return
+        if args.values:
+            if args.values not in (["off"], ["shadow"]):
+                p.error("classifier [off|shadow|report]")
+            if args.values == ["shadow"] and not shadow.enabled_provider(config):
+                p.error("configure the Gemini AGY reviewer before shadow sampling")
+            if config.get("classifier") != args.values[0]:
+                config.update(classifier=args.values[0], classifier_since=time.time())
+                save(CONFIG, config)
+        print("Classifier", config.get("classifier", "off"))
     elif action == "diagnose":
         if len(args.values) != 2:
             p.error("diagnose PR_NUMBER FULL_HEAD_SHA")
