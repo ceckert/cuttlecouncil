@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/quill.png" width="210" alt="Quill the cuttlefish inspecting a pull request with a magnifying glass">
+  <img src="docs/quill.png" width="148" alt="Quill the cuttlefish inspecting a pull request with a magnifying glass">
 </p>
 <h1 align="center">CuttleCouncil</h1>
-<p align="center"><strong>A little council for your pull requests.</strong><br>
-One reviewer for a typo. Three for a payment migration. You still get the last word.</p>
+<p align="center"><strong>GitHub PR reviews from the CLIs you already use.</strong><br>
+Run the supervisor on your Mac or Linux workstation. Keep CI on GitHub.</p>
 
 <p align="center">
   <a href="https://github.com/ceckert/cuttlecouncil/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ceckert/cuttlecouncil/actions/workflows/ci.yml/badge.svg"></a>
@@ -11,40 +11,51 @@ One reviewer for a typo. Three for a payment migration. You still get the last w
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-315a82">
   <a href="docs/setup.md"><img alt="macOS and Linux" src="https://img.shields.io/badge/macOS_%C2%B7_Linux-Omarchy-f08a35"></a>
 </p>
-<p align="center"><a href="#try-it">Quick start</a> · <a href="docs/setup.md">Mac & Linux guide</a> · <a href="docs/design.md">Routing</a> · <a href="SECURITY.md">Privacy</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
+<p align="center"><a href="#offline-demo">Offline demo</a> · <a href="#try-it">Setup</a> · <a href="docs/setup.md">Mac & Linux guide</a> · <a href="docs/field-guide.md">Field guide</a> · <a href="docs/design.md">Routing</a> · <a href="SECURITY.md">Privacy</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 
-CuttleCouncil watches **your open, non-draft, same-repository GitHub PRs** from a workstation. It reads the committed patch and GitHub check results, decides how much scrutiny the change deserves, and delegates to the official Codex, Claude Code or Antigravity CLI. Use any one, two, or all three.
+CuttleCouncil watches your own pull requests and routes reviews through **Codex, Claude Code or Gemini via the Antigravity CLI** using your signed-in subscriptions. Start with one provider. Add others for independent perspectives on higher-risk changes.
 
-GitHub Actions keeps running your tests. The local supervisor never checks out a PR or runs its test suite. By default findings stay on your computer. Turn on posting to leave **one advisory review per revision** with inline comments on added lines. Clean revisions are silent by default. No automatic approvals or merges.
+A typo might get one pass. A refund change with thin test coverage might get three. When you enable posting, the council combines its findings into **one advisory review per commit**. Optional clean receipts tell you and your coding agents when the latest revision is done. You decide what to merge.
 
 > **Local orchestration, remote models.** Your selected providers receive patch content. Reviews use account quota. Disable paid overages and automatic credit purchases with each provider before unattended use. No software here can guarantee a zero bill. [Check the boundaries first.](SECURITY.md)
 
-Pushing a follow-up? Run `cuttlecouncil plan my-app 42` for a no-model preview. Optional [incremental reviews](docs/setup.md#follow-up-reviews) revisit changed files and files with prior findings. GitHub receipts show the reviewed scope. Full reviews remain the default.
+## Offline demo
+
+Try the real planner with synthetic PRs. All you need after cloning is Python 3.12+. The demo runs without a GitHub login, model CLI or background service.
+
+~~~sh
+git clone https://github.com/ceckert/cuttlecouncil.git
+cd cuttlecouncil
+python3 -IB demo.py
+~~~
+
+| Sample change | Planned passes |
+| --- | --- |
+| Fix a README typo | Correctness |
+| Change refund logic, 94% patch coverage | Correctness + regression |
+| Same refund change, 65% patch coverage | Correctness + regression + resilience |
+
+Try `python3 -IB demo.py --coverage 79`, then change 79 to 80. The [planner](docs/design.md#planner) scores reported patch coverage alongside risk, size and test changes. Missing coverage counts as unknown.
+
+If the third provider is unavailable, the review tells you what was skipped.
+
+> Partial review · 2/3 passes completed · skipped resilience
 
 ## Meet Quill
 
-Quill is the cuttlefish in charge of calling the council. Here is what a busy afternoon might look like.
+Quill, the cuttlefish in the menu bar, keeps track of work while you code.
 
-| Change | Review plan when quota permits |
-| --- | --- |
-| Fix a README command | One short pass, Gemini Helium Medium preferred |
-| Change a parser with incomplete test evidence | One medium pass, weighted by available quota |
-| Change tenant permissions | Two independent passes on behavior and regressions or resilience |
-| Rewrite a billing transaction across 15 files and remove assertions | Three independent passes on correctness, regression cases and failure recovery |
+1. **Discover.** Poll your own open, non-draft PRs from the same repository. Read committed changes and GitHub check results without checking out the PR or running its code.
+2. **Review.** Scan the patch, split large diffs into reviewable chunks and choose available providers for each role. Check finding excerpts against the added lines they cite.
+3. **Report.** Keep results local by default. With posting enabled, recheck the current head before publishing inline comments. Look up the [matching receipt](#did-the-latest-commit-get-reviewed) before asking for more review.
 
 Independent PRs can run concurrently, with at most one active review per provider and one combined receipt per revision. The planner is deterministic. It reports **why** it picked a depth, what CI reported, and which roles it requested. It treats missing coverage as unknown. The router prefers different providers for different roles and respects a configurable reserve on measured limits. [See the thresholds and limits.](docs/design.md)
 
 ## Try it
 
-Install Git, GitHub CLI, Gitleaks and Python 3.12 or newer. Sign into GitHub and at least one supported model CLI using its own subscription login. [Full prerequisites and authentication](docs/setup.md).
+From the demo checkout, install GitHub CLI, Gitleaks and a supported model CLI. Sign into GitHub and the provider using its own subscription login. Follow the [macOS, Omarchy or Linux setup guide](docs/setup.md) for prerequisites and billing controls.
 
-~~~sh
-git clone https://github.com/ceckert/cuttlecouncil.git
-cd cuttlecouncil
-python3 -IB -m unittest discover
-~~~
-
-Those tests use temporary repositories and fake CLIs. You can try them without accounts. For a real setup, replace the path with a trusted local clone you own.
+Replace the path and PR number with your own trusted clone and open PR. The preview reads GitHub metadata and local commits without invoking a model.
 
 ~~~sh
 python3 -I supervisor.py setup ~/src/my-app
@@ -65,6 +76,8 @@ cuttlecouncil dashboard
 
 After your next push, inspect the result with `cuttlecouncil latest`. When you are comfortable with the output, `cuttlecouncil posting on` enables inline GitHub comments for future work. Use `cuttlecouncil pause` to stop taking work and `cuttlecouncil resume` to continue.
 
+Pushing a follow-up? Optional [incremental reviews](docs/setup.md#follow-up-reviews) revisit changed files and files with prior findings. GitHub receipts show the reviewed scope. Full reviews remain the default.
+
 ## Did the latest commit get reviewed?
 
 Run `cuttlecouncil result my-app 42`. It looks up the current GitHub head and returns the matching local status as JSON. A prior revision’s clean result cannot satisfy a new push. The optional [agent skill](skills/cuttlecouncil/SKILL.md) helps assistants check this before requesting another review.
@@ -74,6 +87,8 @@ With posting enabled, `cuttlecouncil receipts on` adds a short advisory review t
 If an extra reviewer was unavailable, GitHub reviews and desktop summaries show **Partial review** with the completed pass count and skipped roles. Counts include one pass per role per patch chunk. For example, a two-chunk review with three planned roles and one skipped pass reports 5/6. Inspect `cuttlecouncil result my-app 42` for the skipped chunks before deciding whether more review is needed.
 
 ## At a glance
+
+The [field guide](docs/field-guide.md) walks through slow, partial and blocked reviews.
 
 The optional **macOS menu bar app** and **Omarchy Waybar module** share the same local snapshot as the terminal. See quota windows, reset times, cooldowns, active jobs and recent PRs. Each provider shows its last successful review, latest call duration, failure streak and earliest recheck when known. The Mac app links to PRs and offers pause, resume and quota refresh. [Install a companion](docs/setup.md#desktop-companions).
 
@@ -101,6 +116,8 @@ reef #18  clear     low · agy
 
 Built for solo maintainers with more PRs than spare evenings. Inspired by [CodexBar](https://github.com/steipete/CodexBar)’s glanceable quota windows and reset times. Quill is an original AI-generated mascot.
 
-Have a weird test layout, a provider quota fixture, or an Omarchy setup to share? [Start here](CONTRIBUTING.md). [MIT licensed](LICENSE).
+**If CuttleCouncil saves you a review round, [star the repo](https://github.com/ceckert/cuttlecouncil) so other maintainers can find it.**
+
+Did the planner pick too many reviewers or too few? [Share a synthetic example](https://github.com/ceckert/cuttlecouncil/discussions) with the file types, approximate change size and expected roles. Want to contribute code? [Try a small offline fixture](CONTRIBUTING.md#first-contribution). [MIT licensed](LICENSE).
 
 For help, visit [Discussions](https://github.com/ceckert/cuttlecouncil/discussions). Please follow the [code of conduct](CODE_OF_CONDUCT.md), [sign off your contributions](CONTRIBUTING.md#community-and-licensing) and [report vulnerabilities privately](SECURITY.md#report-a-vulnerability). See [third-party notices](THIRD_PARTY_NOTICES.md).
