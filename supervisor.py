@@ -182,7 +182,15 @@ def handle_pr(repo, job, config, guard=None):
         return selected
 
     with tempfile.TemporaryDirectory() as cwd:
-        parts = r.prepare(base, head, cwd, focus, repo=directory, select=select)
+        parts = r.prepare(
+            base,
+            head,
+            cwd,
+            focus,
+            repo=directory,
+            select=select,
+            approved=job.get("source_approval"),
+        )
         job["chunks"] = len(parts)
         for index, (prompt, anchors) in enumerate(parts, 1):
             used = set()
@@ -280,6 +288,7 @@ def result(config, repo, number):
             ),
             url=job.get("url"),
             error=job.get("error"),
+            security=job.get("security"),
             skipped=job.get("skipped", []),
             scope=job.get("scope"),
             complete=job.get("complete", False),
@@ -332,6 +341,13 @@ def execute(path, config, guard=None):
                 job["url"] = url
         job.pop("error", None)
         job.pop("retry_after", None)
+    except r.SecurityHold as exc:
+        status = (
+            "inspection_required"
+            if isinstance(exc, r.InspectionRequired)
+            else "security_hold"
+        )
+        job.update(error=str(exc), security=exc.details)
     except Superseded:
         status = "superseded"
     except PollUnavailable:
@@ -351,7 +367,13 @@ def execute(path, config, guard=None):
                 job["retry_after"] = int(time.time()) + 120 * 2**tries
     record(path, job, status)
     print(path.stem, status, flush=True)
-    if status in ("findings", "incomplete", "posted"):
+    if status in (
+        "findings",
+        "incomplete",
+        "posted",
+        "security_hold",
+        "inspection_required",
+    ):
         notify(config, f"{repo} {job['number']} {status} — cuttlecouncil latest")
     return status
 
@@ -626,6 +648,8 @@ def main():
             "status",
             "latest",
             "retry",
+            "inspect",
+            "approve-source",
             "show",
             "providers",
             "doctor",
@@ -789,11 +813,39 @@ def main():
         if not jobs:
             p.error("no matching job")
         job = load(jobs[0])
-        if action == "retry":
+        if action == "inspect":
+            print(
+                json.dumps(
+                    dict(
+                        status=job["status"],
+                        head=job["head"],
+                        security=job.get("security"),
+                        reason=(
+                            job.get("error")
+                            if job["status"] in ("security_hold", "inspection_required")
+                            else None
+                        ),
+                    ),
+                    indent=2,
+                )
+            )
+        elif action == "approve-source":
+            with (ROOT / "supervisor.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                job = load(jobs[0])
+                if job["status"] != "inspection_required":
+                    p.error("only a scanned source inspection can be approved")
+                job["source_approval"] = [job["merge_base"], job["head"]]
+                job.pop("error", None)
+                job.pop("security", None)
+                record(jobs[0], job, "queued")
+        elif action == "retry":
             if job["status"] == "running":
                 p.error("already running")
             job.pop("error", None)
             job.pop("results", None)
+            job.pop("security", None)
+            job.pop("source_approval", None)
             job.pop("post_attempts", None)
             job.pop("retry_after", None)
             record(jobs[0], job, "queued")
