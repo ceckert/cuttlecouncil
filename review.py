@@ -613,6 +613,73 @@ def inspect_sources(paths, base, head, repo, cwd):
                 raise SecurityHold("non-UTF-8 source withheld", path=path) from None
 
 
+def cached_go_sum(module, version, checksum):
+    """Consult only an existing local Go archive checksum. Never fetch a module."""
+    cache = Path.home() / "go/pkg/mod/cache/download"
+    try:
+        file = cache / module / "@v" / (version + ".ziphash")
+        if (
+            file.resolve(strict=True) != file
+            or not file.is_file()
+            or file.stat().st_size > 64
+        ):
+            return False
+        return file.read_bytes().rstrip(b"\n") == checksum.encode("ascii")
+    except (OSError, RuntimeError):
+        return False
+
+
+def scan_go_context(diff, paths, cwd):
+    """Mask a single corroborated checksum in unchanged context, then rescan."""
+    try:
+        scan(diff.decode(), cwd, paths=paths)
+        return diff
+    except SecurityHold as hold:
+        info = hold.details
+        path = info.get("path", "")
+        if (
+            info.get("rule") != "generic-api-key"
+            or info.get("count") != 1
+            or path not in paths
+            or path.split("/")[-1] != "go.sum"
+        ):
+            raise
+        rows = diff.decode().split("\n")
+        index = info["input_line"] - 1
+        # Require a canonical two-sided Git section and an unchanged hunk row.
+        header = next(
+            (i for i in range(index - 1, -1, -1) if rows[i].startswith("diff --git ")),
+            None,
+        )
+        if header is None or rows[header] != f"diff --git a/{path} b/{path}":
+            raise
+        section = rows[header + 1 : index]
+        if (
+            len(section) < 4
+            or not re.fullmatch(r"index [a-f0-9]+\.\.[a-f0-9]+ 100644", section[0])
+            or section[1:3] != ["--- a/" + path, "+++ b/" + path]
+            or not HUNK.match(section[3])
+        ):
+            raise
+        match = re.fullmatch(
+            r"([a-z0-9][a-z0-9.-]*(?:/[a-z0-9][a-z0-9_.-]*)+) "
+            r"(v[0-9]+\.[0-9]+\.[0-9]+) (h1:[A-Za-z0-9+/]{43}=)",
+            rows[index][1:],
+        )
+        if (
+            not rows[index].startswith(" ")
+            or not match
+            or not cached_go_sum(*match.groups())
+        ):
+            raise
+        rows[index] = (
+            rows[index][: 1 + match.start(3)] + "[verified Go checksum withheld]"
+        )
+    masked = "\n".join(rows)
+    scan(masked, cwd, paths=paths)
+    return masked.encode()
+
+
 def read_patch(base, head, *, repo=None, approved=None):
     paths = (
         git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
@@ -637,6 +704,9 @@ def read_patch(base, head, *, repo=None, approved=None):
     )
     if not diff or len(diff) > 4 * LIMIT or b"Binary files " in diff:
         raise Failure("empty, oversized or binary patch")
+    if any(p.split("/")[-1] == "go.sum" for p in paths):
+        with tempfile.TemporaryDirectory() as cwd:
+            diff = scan_go_context(diff, paths, cwd)
     if inspect:
         with tempfile.TemporaryDirectory() as cwd:
             inspect_sources(inspect, base, head, repo, cwd)
@@ -935,6 +1005,7 @@ def scan(text, cwd, *, paths=(), **details):
                     isinstance(rule, str)
                     and re.fullmatch(r"[a-z0-9-]{1,80}", rule)
                     and type(line) is int
+                    and hit.get("EndLine", line) == line
                     and 1 <= line <= text.count("\n") + 1
                 ):
                     details.update(rule=rule, input_line=line, count=len(hits))
