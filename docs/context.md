@@ -31,3 +31,20 @@ Review the workflow, action versions, dependencies and the way test results are 
 For each eligible job with a matching blob, the signed-in GitHub CLI may make three additional read requests. The supervisor checks the [latest matching workflow run](https://docs.github.com/en/rest/actions/workflow-runs), requires success on the first attempt, validates the [artifact](https://docs.github.com/en/rest/actions/artifacts) identity, repository, run, head and digest, and reads the archive in memory. Re-audit any workflow change before updating the pin. Delete that slug's entry to opt out. No extra provider calls are made.
 
 `covered` and `total` count hits and instrumented executable lines among added lines outside tests and documentation. The percentage is unknown if no changed lines were measured or any changed source with additions lacks line records. Unsupported, expired, rerun, malformed, stale or unverifiable reports remain unknown. The metric does not establish branch or behavior coverage. Existing CI summaries in `plan.ci` remain separate and do not become trusted evidence.
+
+## Publishing from a multi-module repository
+
+The [optional producer](../actions/coverage/action.yml) runs only in CI. Use a dedicated `.github/workflows/council-coverage.yml` on pushes to same-repository development branches. Use a fresh GitHub-hosted Ubuntu 24.04 VM, read-only contents, no secrets, no persisted checkout credentials, full history including `origin/main`, and no shared caches. Pin checkout, Go setup and the collector to reviewed full commits. Select one small tracked Go file whose package has unit tests as the smoke input. For example, after checkout and tool setup:
+
+~~~yaml
+- uses: ceckert/cuttlecouncil/actions/coverage@REPLACE_WITH_REVIEWED_FULL_COMMIT
+  with:
+    smoke-file: internal/example/example.go
+    vitest-workspaces: app shared
+~~~
+
+Pin that workflow blob locally with suite `council-lines`. The collector measures changed source files relative to the merge base with main. On workflow edits it also verifies the smoke input. Workflow-only changes have no measured source lines. Only the filtered LCOV artifact is uploaded, with three days of retention. An absent or late upload is unknown at review time.
+
+- Go uses package tests with atomic coverage. The collector projects blocks onto statement starts in the original Go syntax tree. Mixed hits on one line count as uncovered. Comments, blank lines and uninstrumented code do not contribute.
+- The optional TypeScript path expects Node 24, a frozen pnpm 12.23.0 workspace with a `build:libs` script, and Vitest with a matching V8 provider in the package or `tests`. It uses [related tests](https://vitest.dev/guide/cli.html#vitest-related) for changed TS/TSX sources in the listed packages. Dynamic imports and cross-package tests can escape this selection. Keep the normal full CI gates.
+- Tests run as an unprivileged user against a disposable copy without Git metadata, runner variables or write access to the collector. This limits exposure. Test code can still influence the measurements it emits and make network requests. Only use this on trusted internal branches, never on privileged runners or as proof of correctness. Review new action commits and workflow pins together.

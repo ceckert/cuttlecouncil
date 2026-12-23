@@ -25,6 +25,24 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Run isolated tests
         run: python3 -IB -m unittest discover -v
+      - name: Exercise the push collector on a disposable Go module
+        if: runner.os == 'Linux' && matrix.python == '3.14'
+        run: |
+          collector="$PWD/actions/coverage/collect.py"
+          cd "$(mktemp -d)"
+          git init -q -b main
+          git config user.name fixture
+          git config user.email fixture@example.invalid
+          git commit -qm base --allow-empty
+          git update-ref refs/remotes/origin/main HEAD
+          echo 'module example.org/demo' > go.mod
+          echo 'go 1.22' >> go.mod
+          printf '%s\n' 'package demo' 'func Value() int { return 42 }' > example.go
+          printf '%s\n' 'package demo' 'import "testing"' 'func TestValue(t *testing.T) { if Value()!=42 { t.Fail() } }' > example_test.go
+          git add .
+          git commit -qm exercise
+          GITHUB_SHA="$(git rev-parse HEAD)" python3 -IB "$collector"
+          grep -Fx 'DA:2,1' "$RUNNER_TEMP/lcov.info"
       - name: Build and verify menu bar app
         if: runner.os == 'macOS' && matrix.python == '3.14'
         run: |
