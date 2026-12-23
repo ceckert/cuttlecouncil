@@ -177,7 +177,7 @@ A recheck time is the earliest time a provider can qualify again. The worker sti
 
 ### Reading the menu bar
 
-**Overview** puts running PRs and their timers above subscription quotas. **Jobs** lists all running and pending revisions, holds and the 12 most recent other results. Click a card to open its PR. The app remembers your tab. The top refresh button reads local jobs. Refresh quotas separately to probe provider CLIs.
+**Overview** puts running PRs and their timers above subscription quotas. **Jobs** counts active revisions plus those that need attention. The Needs attention section keeps inspection and security holds, incomplete reviews and interrupted workers visible beyond the 12 recent results. It follows eligible PR heads from each repository’s last successful poll, so a poll error can leave stale entries until the next success. The terminal and Waybar tooltip also list these revisions. A partial receipt stays in history. Use `cuttlecouncil result my-app 42` to check the current revision before taking action. Click a card to open its PR. The app remembers your tab. The top refresh button reads local jobs. Refresh quotas separately to probe provider CLIs.
 
 Active clocks show elapsed time in the current phase. Completed clocks include queue and review time. Segments show the current planned pass, including the role and chunk in Jobs. CI grace waits for a later successful poll and a free slot. Each healthy discovery poll refreshes the six-job budget, counting active workers. After eight refreshes the batch drains before the next timer invocation. Publishing, quota waits and GitHub poll waits have separate labels.
 

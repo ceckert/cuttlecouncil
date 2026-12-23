@@ -163,6 +163,21 @@ def progress(job, now):
     )
 
 
+def failure_label(job):
+    # Keep raw errors, filenames and exception text off shared screens.
+    if job["status"] == "interrupted":
+        return "Worker interrupted"
+    if job.get("post_attempts"):
+        return "Publication failed"
+    return {
+        "finding evidence does not match the reviewed line": "Citation mismatch",
+        "retry did not confirm all cited lines": "Unconfirmed citations",
+        "Git fetch failed": "Git fetch failed",
+        "git exited 128": "Git failed",
+        "empty, oversized or binary patch": "Unsupported patch",
+    }.get(job.get("error"), "Incomplete review")
+
+
 def job_row(job, slug, now):
     status = job["status"]
     current = phase(job)
@@ -185,6 +200,8 @@ def job_row(job, slug, now):
         "publish": "Publishing",
         "provider": "Quota or login",
     }.get(current, status.replace("_", " ").capitalize())
+    if status in ("incomplete", "interrupted"):
+        stage = failure_label(job)
     if status == "posted":
         count = len(job.get("findings", []))
         stage = f"{count} finding" + ("" if count == 1 else "s")
@@ -212,7 +229,7 @@ def job_row(job, slug, now):
         detail.append(
             ", ".join(dict.fromkeys(p.partition(":")[0] for p in job["reviewers"]))
         )
-    if status in ("security_hold", "inspection_required"):
+    if status in ("security_hold", "inspection_required", "incomplete", "interrupted"):
         detail.append("Inspect locally · no automatic retry")
     return dict(
         label=f"{job['repo']} #{job['number']}",
@@ -242,6 +259,8 @@ def snapshot(root, config):
     work = []
     history = []
     holds = []
+    blocked = []
+    heads = health.get("heads", {})
     latest = set()
     active = 0
     for path in jobs:
@@ -254,17 +273,31 @@ def snapshot(root, config):
         if slug:
             key = (job["repo"], job["number"])
             live = phase(job) is not None
-            held = status in ("security_hold", "inspection_required")
+            known = heads.get(job["repo"])
+            # Old snapshots lack head IDs. Preserve existing hold visibility
+            # until discovery runs, without resurfacing every historical error.
+            current = (
+                known.get(str(job["number"])) == job.get("head", "")
+                if known is not None
+                else key not in latest
+            )
+            held = status in ("security_hold", "inspection_required") and current
+            failed_job = (
+                status in ("incomplete", "interrupted") and known is not None and current
+            )
             if (
                 live
                 or len(recent) < 5
-                or (held and key not in latest)
+                or held
+                or failed_job
                 or len(history) < 12
             ):
                 row = job_row(job, slug, now)
                 if live:
                     work.append(row)
-                elif held and key not in latest:
+                elif failed_job:
+                    blocked.append(row)
+                elif held:
                     holds.append(row)
                 elif len(history) < 12:
                     history.append(row)
@@ -353,6 +386,7 @@ def snapshot(root, config):
         recent=recent,
         jobs=work,
         holds=holds,
+        blocked=blocked,
         history=history,
     )
 
@@ -383,6 +417,11 @@ def render(data):
             if health.get(key):
                 lines.append("  " + health[key])
     lines.append("")
+    attention = data.get("holds", []) + data.get("blocked", [])
+    if attention:
+        lines.append(f"Needs attention · {len(attention)}")
+        lines.extend(f"{j['label']}  {j['head']}  {j['stage']}" for j in attention)
+        lines.append("")
     lines.extend(f"{j['label']}  {j['status']}  {j['detail']}" for j in data["recent"])
     return "\n".join(lines).strip()
 
