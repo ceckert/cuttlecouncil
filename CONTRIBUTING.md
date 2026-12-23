@@ -12,6 +12,12 @@ python3 -IB -m unittest discover -v
 
 Python 3.12+ and Git are enough. The tests use temporary repositories, fake executables and mocked scheduling. No account, model subscription or live posting is needed. On macOS, `sh macos/build.sh` compiles and checks the optional app with the Swift toolchain.
 
+## First contribution
+
+Run `python3 -IB demo.py --coverage 79` and again with 80. Follow the change in planned roles into `planner.assess`. To teach the planner a test layout, add a synthetic path to [test_planner.py](test_planner.py) and a similar production filename that must stay classified as code. Make the smallest change that passes both cases. Run `python3 -IB -m unittest discover -p test_planner.py` and then the full suite.
+
+For a documentation contribution, try the [workstation guide](docs/setup.md) on a clean Mac or Linux user account. Describe the first confusing step and the wording that would have helped. Keep account details and private repository names out of the report.
+
 ## Where to work
 
 | Area | Files |
