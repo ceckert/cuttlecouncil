@@ -53,7 +53,7 @@ Claude has a 240, 360 or 600 second budget at low, medium or high depth, with a 
 
 A successful validated call resets that selection’s failure count. Cache hits, quota probes and successes on other providers leave it unchanged. A provider hold takes precedence over local backoff. A deadline is the earliest possible eligibility time. Waiting jobs still use their ordinary retry schedule. The local routing file stores only the latest timing, status and quota summary for each selection and temporary review digest exclusions. No new prompt, output or exception text is recorded.
 
-Provider choices are distinct **within each chunk**. With one eligible provider the primary pass still runs and missing extra roles are recorded. If no primary is available, the job waits. Each role can incur one call per chunk plus failover attempts. A single PR can consume several calls. A cached validated answer for the same repository, prompt and effort can be reused when its provider remains selected. Retries are local to this machine.
+Initial role assignments are distinct **within each chunk**. With one eligible provider the primary pass still runs and missing extra roles are recorded. If no primary is available, the job waits. Each role can incur one call per chunk plus failover attempts. A single PR can consume several calls. A cached validated answer for the same repository, prompt and effort can be reused when its provider remains selected. Retries are local to this machine.
 
 ## Follow-up scope
 
@@ -65,7 +65,7 @@ The comparison between heads only selects paths. The submitted patch comes from 
 
 Each provider must return a short verbatim excerpt from the cited added line in the fragment it saw. The supervisor checks every excerpt before deduplication and drops the evidence field before writing a successful result or posting. A quote from a different chunk of the same generated line does not count. This verifies the location and presence of the text. It cannot establish whether the reported behavior is a bug.
 
-If evidence is missing or mismatched on valid added lines, the supervisor can spend one extra subscription call per PR head across all roles and chunks. A different eligible provider receives the same prompt without any earlier answer. The replacement must independently supply validated findings covering every originally cited line. This checks locations, not agreement about the bug. A clean answer, missing location, failed retry or lack of an eligible alternative leaves the review incomplete without a receipt. Invalid locations stop immediately. Only verified responses are cached.
+If evidence is missing or mismatched on valid added lines, the supervisor can spend one extra subscription call per PR head across all roles and chunks. A different eligible provider receives the same prompt without any earlier answer. If every alternative is already assigned to the chunk, the retry can use a sibling provider once it is free. The supervisor checks quota and the current revision again. Only validated answers count, so one provider may supply two roles after recovery. The failed answer contributes no findings. The replacement must independently supply validated findings covering every originally cited line. This checks locations, not agreement about the bug. A clean answer, missing location, failed retry or lack of an eligible alternative leaves the review incomplete without a receipt. Invalid locations stop immediately. Only verified responses are cached.
 
 ## Limits and recovery
 
@@ -80,4 +80,4 @@ If evidence is missing or mismatched on valid added lines, the supervisor can sp
 
 The planner ignores its own receipt check only when the GitHub Actions app, check name and external ID for this head all match. Other CI results keep their usual effect.
 
-Weighted routing compares up to nine successful calls over the past day per configured model, effort and input size band. At least two eligible models need three comparable observations each. The median duration adjusts selection weights by at most 15% either way. The local history holds timestamps and durations only. Reserves, provider holds and distinct reviewers still apply.
+Weighted routing compares up to nine successful calls over the past day per configured model, effort and input size band. At least two eligible models need three comparable observations each. The median duration adjusts selection weights by at most 15% either way. The local history holds timestamps and durations only. Reserves, provider holds and distinct initial assignments still apply.

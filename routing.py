@@ -424,6 +424,14 @@ def dispatch(
     while pool:
         if activity:
             activity(stage="Selecting provider")
+        # The failed family has been removed from pool. Prefer a fresh
+        # family, but a full panel may have claimed every alternative.
+        # A verification call then gets a private claim set. Never release
+        # a sibling's primary claim or bypass the global in-flight lock.
+        if recovery:
+            with _changed:
+                if all(key.partition(":")[0] in claimed for key in pool):
+                    claimed = set()
         try:
             selected, cached = reserve(
                 config,
