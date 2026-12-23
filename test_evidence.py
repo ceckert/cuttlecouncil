@@ -67,31 +67,126 @@ class Evidence(unittest.TestCase):
         self.dispatch()
         self.assertEqual(self.invoke.call_count, 2)
 
-    def test_bad_quote_cannot_become_clean_via_fallback(self):
-        self.invoke.side_effect = [
-            [self.finding | dict(evidence="made-up evidence")],
-            [],
-        ]
+    def run_review(self, replies, *, parts=1, guard=None):
+        self.invoke.side_effect = replies
         path = self.root / "job.json"
         s.record(path, dict(repo="toy", number=1, base="b", head="a"), "queued")
-        plan = dict(ci={}, depth="low", seats=[dict(preferred=None)])
+        plan = dict(
+            ci={}, depth="low", seats=[dict(preferred=None, role="correctness")]
+        )
         with patch.object(s, "inspect_pr", return_value=("base", plan)), patch.object(
             s.r, "plan", return_value=[]
         ), patch.object(
-            s.r, "prepare", return_value=[("patch", self.lines)]
+            s.r,
+            "prepare",
+            return_value=[(f"patch {i}", self.lines) for i in range(parts)],
         ), patch.object(
             s.planner, "instruction", return_value=""
         ), patch.object(
             s.publish, "post"
         ) as post:
-            s.execute(path, self.config)
-        self.assertEqual(s.load(path)["status"], "incomplete")
-        self.invoke.assert_called_once()
+            post.return_value = "receipt"
+            s.execute(path, self.config, guard)
+        self.assertFalse(s.routing._running)
+        return s.load(path), post
+
+    def bad_quote(self):
+        return [self.finding | dict(evidence="made-up evidence")]
+
+    def test_one_independent_retry_with_verified_evidence(self):
+        job, post = self.run_review([self.bad_quote(), [self.finding]])
+        first, second = [call.args for call in self.invoke.call_args_list]
+        self.assertNotEqual(first[0], second[0])
+        self.assertEqual(first[2], second[2])
+        self.assertEqual(job["status"], "posted")
+        self.assertEqual(job["evidence_retry"], "verified")
+        self.assertEqual(job["reviewers"][0].split(":")[0], second[0])
+        self.assertEqual(len(job["findings"]), 1)
+        post.assert_called_once()
+        for file in self.root.iterdir():
+            self.assertNotIn(self.quote, file.read_text())
+            self.assertNotIn("made-up evidence", file.read_text())
+
+    def test_bad_quote_cannot_become_clean_via_fallback(self):
+        job, post = self.run_review([self.bad_quote(), []])
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(self.invoke.call_count, 2)
         post.assert_not_called()
         self.assertFalse(s.routing._running)
         self.assertFalse(list(self.root.glob("*.review.json")))
         for file in self.root.iterdir():
             self.assertNotIn("made-up evidence", file.read_text())
+
+    def test_unrelated_finding_cannot_replace_unsupported_location(self):
+        other = self.finding | dict(path="b.py", evidence="return 0")
+        job, post = self.run_review([self.bad_quote(), [other]])
+        self.assertEqual(job["status"], "incomplete")
+        self.assertFalse(list(self.root.glob("*.review.json")))
+        post.assert_not_called()
+
+    def test_cannot_drop_a_second_claim_on_another_line(self):
+        other = self.finding | dict(path="b.py", evidence="return 0")
+        job, post = self.run_review([self.bad_quote() + [other], [self.finding]])
+        self.assertEqual(job["status"], "incomplete")
+        post.assert_not_called()
+
+    def test_out_of_patch_claim_cannot_trigger_a_retry(self):
+        job, post = self.run_review([[self.finding | dict(line=42)]])
+        self.assertEqual(job["status"], "incomplete")
+        self.invoke.assert_called_once()
+        post.assert_not_called()
+
+    def test_paused_before_recovery_fails_closed(self):
+        def pause(*args):
+            (self.root / "paused").touch()
+            return self.bad_quote()
+
+        job, post = self.run_review(pause)
+        self.assertEqual(job["status"], "incomplete")
+        self.invoke.assert_called_once()
+        post.assert_not_called()
+
+    def test_retry_failure_never_cascades_to_a_third_provider(self):
+        job, post = self.run_review([self.bad_quote(), s.r.Unavailable(), []])
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(self.invoke.call_count, 2)
+        post.assert_not_called()
+
+    def test_only_one_evidence_retry_across_chunks(self):
+        job, post = self.run_review(
+            [self.bad_quote(), [self.finding], self.bad_quote(), [self.finding]],
+            parts=2,
+        )
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(self.invoke.call_count, 3)
+        post.assert_not_called()
+
+    def test_no_alternate_provider_keeps_review_incomplete(self):
+        self.config["providers"] = ["codex"]
+        job, post = self.run_review([self.bad_quote()])
+        self.assertEqual(job["status"], "incomplete")
+        self.invoke.assert_called_once()
+        post.assert_not_called()
+
+    def test_failed_poll_does_not_requeue_without_the_evidence_requirement(self):
+        def guard():
+            if self.invoke.called:
+                raise s.PollUnavailable
+
+        job, post = self.run_review([self.bad_quote(), []], guard=guard)
+        self.assertEqual(job["status"], "incomplete")
+        self.invoke.assert_called_once()
+        post.assert_not_called()
+
+    def test_recheck_head_before_retry(self):
+        def guard():
+            if self.invoke.called:
+                raise s.Superseded
+
+        job, post = self.run_review([self.bad_quote(), [self.finding]], guard=guard)
+        self.assertEqual(job["status"], "superseded")
+        self.invoke.assert_called_once()
+        post.assert_not_called()
 
     def test_exact_line_even_for_duplicate_claims(self):
         for changes in (
