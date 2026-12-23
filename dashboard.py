@@ -123,9 +123,9 @@ def provider_rows(name, entry, signal, stamp, now):
     return rows
 
 
-def retry_fingerprint(job, config):
-    # Bind a confirmation to the exact job and settings without saving a copy.
-    payload = json.dumps([job, config], sort_keys=True).encode()
+def job_fingerprint(job, scope):
+    # Bind a confirmation to the exact job and scope without saving a copy.
+    payload = json.dumps([job, scope], sort_keys=True).encode()
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -134,7 +134,7 @@ def project_retry(root, path, job, config):
         return job
     try:
         pending = read(root / "retry-requests" / path.name)
-        if pending and pending.get("fingerprint") == retry_fingerprint(job, config):
+        if pending and pending.get("fingerprint") == job_fingerprint(job, config):
             return dict(
                 job, status="queued", retry_pending=True, updated=pending["requested"]
             )
@@ -205,6 +205,43 @@ def failure_label(job):
         "git exited 128": "Git failed",
         "empty, oversized or binary patch": "Unsupported patch",
     }.get(job.get("error"), "Incomplete review")
+
+
+def can_acknowledge(job):
+    return (
+        job.get("kind") == "review"
+        and job.get("status") in ("incomplete", "interrupted")
+        and "security" not in job
+        and "url" not in job
+        and type(job.get("number")) is int
+        and type(job.get("updated")) is int
+        and re.fullmatch("[0-9a-f]{40}", job.get("head", "")) is not None
+    )
+
+
+def acknowledgment(root, path, job, slug, health, now):
+    """Project attention only. A retry, publication or hold never inherits a dismissal."""
+    if not can_acknowledge(job):
+        return None
+    fingerprint = job_fingerprint(job, slug)
+    try:
+        if read(root / "acknowledgments" / path.name).get("fingerprint") == fingerprint:
+            return "local"
+    except (OSError, ValueError, AttributeError):
+        pass
+    # A stalled poll must not hide a dismissed GitHub review indefinitely.
+    if (
+        0 <= now - health.get("time", 0) < 180
+        and health.get("approvals", {}).get(path.stem) == fingerprint
+    ):
+        return "github"
+    return None
+
+
+ACK_LABELS = {
+    "local": "Acknowledged · Council incomplete",
+    "github": "Human approved · Council incomplete",
+}
 
 
 def can_retry(job):
@@ -280,6 +317,7 @@ def intervention(job):
         number=job["number"],
         advice=advice,
         retry=can_retry(job),
+        acknowledge=can_acknowledge(job),
         handoff=handoff(job),
     )
 
@@ -513,6 +551,7 @@ def snapshot(root, config):
         if status in ("baseline", "superseded"):
             continue
         active += status in ("queued", "running", "pending-post", "waiting")
+        ack = None
         slug = config["slugs"].get(job["repo"])
         if slug:
             if len(sample) < 100 and status in (
@@ -541,6 +580,12 @@ def snapshot(root, config):
             )
             if live or len(recent) < 5 or held or failed_job or len(history) < 12:
                 row = job_row(job, slug, now)
+                if failed_job:
+                    ack = acknowledgment(root, path, job, slug, health, now)
+                    if ack:
+                        row["acknowledgment"] = ack
+                        row["detail"] = row["stage"] + " · " + row["detail"]
+                        row["stage"] = ACK_LABELS[ack]
                 if (
                     (
                         held
@@ -560,7 +605,7 @@ def snapshot(root, config):
                     row["action"] = intervention(job)
                 if live:
                     work.append(row)
-                elif failed_job:
+                elif failed_job and not ack:
                     blocked.append(row)
                 elif held:
                     holds.append(row)
@@ -588,6 +633,7 @@ def snapshot(root, config):
                                     if job.get("scope", {}).get("mode") == "incremental"
                                     else ""
                                 ),
+                                ACK_LABELS.get(ack),
                                 progress(job, now),
                                 plan.get("depth"),
                                 ", ".join(

@@ -9,11 +9,15 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import updates as u
 
+# A release bump should never make the upgrade fixture equal today's version.
+major, minor, patch_number = u.version(u.VERSION)
+NEXT_TAG = f"v{major}.{minor}.{patch_number + 1}"
+
 
 class Releases(unittest.TestCase):
     sha = "a" * 40
 
-    def replies(self, tag="v0.3.1", verified=True, ancestor=True):
+    def replies(self, tag=NEXT_TAG, verified=True, ancestor=True):
         return [
             dict(tag_name=tag, draft=False, prerelease=False),
             dict(object=dict(sha=self.sha, type="commit")),
@@ -23,7 +27,7 @@ class Releases(unittest.TestCase):
 
     def test_valid_release_and_downgrade(self):
         for tag, available in (
-            ("v0.3.1", True),
+            (NEXT_TAG, True),
             ("v0.2.0", False),
             ("v" + u.VERSION, False),
         ):
@@ -34,7 +38,7 @@ class Releases(unittest.TestCase):
         for inputs in (
             dict(verified=False),
             dict(ancestor=False),
-            dict(tag="v0.3.1-rc"),
+            dict(tag=NEXT_TAG + "-rc"),
             dict(tag="v../branch"),
         ):
             with patch.object(u.publish, "api", side_effect=self.replies(**inputs)):
@@ -44,7 +48,7 @@ class Releases(unittest.TestCase):
     def test_moved_tag_never_checks_out(self):
         with patch.object(u, "run", side_effect=["", "", "b" * 40]) as run:
             with self.assertRaisesRegex(u.r.Failure, "tag moved"):
-                u.build(Path("."), "v0.3.1", self.sha)
+                u.build(Path("."), NEXT_TAG, self.sha)
             self.assertEqual(run.call_count, 3)
 
     def test_changed_release_or_confirmation_stops_activation(self):
@@ -56,16 +60,16 @@ class Releases(unittest.TestCase):
             patch.object(u, "build") as build,
             patch.object(u, "activate") as activate,
         ):
-            release = dict(tag="v0.3.1", sha=self.sha, available=True)
+            release = dict(tag=NEXT_TAG, sha=self.sha, available=True)
             with patch.object(u, "latest", return_value=release):
                 with self.assertRaises(u.r.Failure):
-                    u.install(Path(tmp), "v0.3.1", "b" * 40)
+                    u.install(Path(tmp), NEXT_TAG, "b" * 40)
                 build.assert_not_called()
             with patch.object(
                 u, "latest", side_effect=[release, dict(release, sha="b" * 40)]
             ):
                 with self.assertRaises(u.r.Failure):
-                    u.install(Path(tmp), "v0.3.1", self.sha)
+                    u.install(Path(tmp), NEXT_TAG, self.sha)
                 build.assert_called_once()
                 activate.assert_not_called()
 
@@ -131,7 +135,7 @@ class Releases(unittest.TestCase):
             (source / "extra.py").write_text("new")
             (root / "extra.py").write_text("unrelated")
             with self.assertRaisesRegex(u.r.Failure, "overwrite"):
-                u.activate(root, app, source, "v0.3.1")
+                u.activate(root, app, source, NEXT_TAG)
             self.assertEqual((root / "extra.py").read_text(), "unrelated")
             (root / "extra.py").unlink()
             real_replace = Path.replace
@@ -145,7 +149,7 @@ class Releases(unittest.TestCase):
                 patch.object(Path, "replace", fail_during_activation),
                 self.assertRaises(OSError),
             ):
-                u.activate(root, app, source, "v0.3.1")
+                u.activate(root, app, source, NEXT_TAG)
             self.assertFalse((root / "extra.py").exists())
             self.assertTrue((app / "old").is_file())
             for name in u.RUNTIME:
@@ -170,14 +174,14 @@ class Releases(unittest.TestCase):
             (source / "new_module.py").write_text("future")
             with patch.object(u, "run", side_effect=["{}", "wrong"]):
                 with self.assertRaises(u.r.Failure):
-                    u.activate(root, app, source, "v0.3.1")
+                    u.activate(root, app, source, NEXT_TAG)
             self.assertTrue((app / "old").exists())
             self.assertFalse((root / "new_module.py").exists())
             self.assertEqual((root / "settings.json").read_text(), "preserve")
             for name in u.RUNTIME:
                 self.assertEqual((root / name).read_text(), "old")
-            with patch.object(u, "run", side_effect=["{}", "0.3.1"]):
-                backup = u.activate(root, app, source, "v0.3.1")
+            with patch.object(u, "run", side_effect=["{}", NEXT_TAG[1:]]):
+                backup = u.activate(root, app, source, NEXT_TAG)
             self.assertTrue((app / "new").exists())
             self.assertEqual((root / "new_module.py").read_text(), "future")
             self.assertFalse((backup / "new_module.py").exists())

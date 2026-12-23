@@ -42,6 +42,7 @@ struct Snapshot: Decodable, Sendable {
     struct Intervention: Decodable, Sendable {
         let id, revision, advice, handoff: String
         let retry: Bool
+        let acknowledge: Bool?
         let number: Int?
     }
     struct Job: Decodable, Sendable {
@@ -49,7 +50,7 @@ struct Snapshot: Decodable, Sendable {
         let action: Intervention?
         let label, status, detail: String
         let url: URL
-        let head, stage, provider, decision: String?
+        let head, stage, provider, decision, acknowledgment: String?
         let age, step, total: Int?
         let started: Double?
         var identity: String { label + (head ?? "") }
@@ -90,6 +91,21 @@ final class StateModel: ObservableObject {
     @Published var busy = false
     @Published var notice: String?
     private let service = Supervisor()
+
+    func acknowledge(_ action: Snapshot.Intervention, updated: Int, restore: Bool) async {
+        guard !busy else { return }
+        busy = true
+        notice = restore ? "Restoring attention…" : "Checking the current revision…"
+        do {
+            let command = restore ? "restore-attention" : "acknowledge"
+            let data = try await service.run(command, [action.id, String(updated), "confirm"])
+            notice = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            notice = "Couldn’t update the acknowledgment. Refresh the queue and try again."
+        }
+        busy = false
+        await update()
+    }
 
     func grade(_ item: Snapshot.Learning.Item, as label: String) async {
         guard !busy, !error, item.validID, item.choices.contains(label) else { return }
@@ -167,6 +183,7 @@ private struct JobCard: View {
     var compact = false
 
     var tint: Color {
+        if job.acknowledgment != nil { return .blue }
         if job.isHeld || job.status == "incomplete" || job.status == "interrupted" { return .orange }
         if job.isRunning { return .teal }
         if job.status == "clear" { return .green }
@@ -309,6 +326,15 @@ private struct InterventionTools: View {
                 Button(expanded ? "Hide" : job.status == "posted" ? "Fix findings…" : "Inspect") {
                     expanded.toggle()
                     if !expanded { confirming = false; preview = false; inspection = ""; diagnosis = ""; copied = false }
+                }
+                if !expanded, action.acknowledge == true, job.acknowledgment != "github" {
+                    let restore = job.acknowledgment == "local"
+                    Button(restore ? "Undo acknowledgment" : "Acknowledge this revision") {
+                        Task { await model.acknowledge(action, updated: updated, restore: restore) }
+                    }
+                    .disabled(model.busy || model.error)
+                    .help(restore ? "Show this revision in Needs attention again" :
+                            "Dismiss this alert locally for this commit only. No approval, receipt or retry.")
                 }
                 if expanded {
                     Button(preview ? "Hide handoff" : "Agent handoff") { preview.toggle() }

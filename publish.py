@@ -7,7 +7,7 @@ import tempfile
 import review as r
 
 
-def api(path, body=None, paginate=False):
+def api(path, body=None, paginate=False, *, timeout=45):
     args = ["gh", "api", "--hostname", "github.com", path]
     if paginate:
         args += ["--paginate", "--slurp"]
@@ -17,7 +17,7 @@ def api(path, body=None, paginate=False):
         args,
         env=r.environment(),
         data=json.dumps(body).encode() if body else b"",
-        timeout=45,
+        timeout=timeout,
     )
     return json.loads(raw)
 
