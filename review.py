@@ -8,6 +8,7 @@ import re
 import selectors
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -89,7 +90,9 @@ class InvalidReview(Failure):
     """The model returned an unsupported review shape."""
 
 
-def run(args, *, cwd=None, env=None, data=b"", timeout=120, check=True):
+def run(
+    args, *, cwd=None, env=None, data=b"", timeout=120, check=True, with_status=False
+):
     # Keep interactive credentials and local Git variables out of reviewer processes.
     with subprocess.Popen(
         args,
@@ -111,6 +114,8 @@ def run(args, *, cwd=None, env=None, data=b"", timeout=120, check=True):
             if isinstance(exc, KeyboardInterrupt):
                 raise
             raise CommandTimeout(f"{args[0]} timed out after {timeout}s") from exc
+        if with_status:
+            return proc.returncode, out
         if check and proc.returncode:
             raise Failure(f"{args[0]} exited {proc.returncode}")
         return out, err
@@ -549,19 +554,72 @@ def plan(base, head, *, repo=None):
     return topics
 
 
-def read_patch(base, head, *, repo=None):
+class SecurityHold(Failure):
+    """Report only local routing metadata, never source or scanner output."""
+
+    def __init__(self, reason, **details):
+        super().__init__(reason)
+        self.details = details
+
+
+class InspectionRequired(SecurityHold):
+    pass
+
+
+def source_paths(paths):
+    inspect = []
+    for path in paths:
+        name = path.rsplit("/", 1)[-1].lower()
+        if re.fullmatch(
+            r"\.env.*|\.npmrc|\.netrc|id_rsa|id_ed25519|.+\.(pem|p12|key|pfx|jks)",
+            name,
+            re.S,
+        ):
+            raise SecurityHold("sensitive filename, entire review withheld", path=path)
+        if re.search(r"credentials|secret", name):
+            if not re.fullmatch(
+                r"[\w.-]+\.(ts|tsx|js|jsx|go|py|swift|rs|java|kt)", name
+            ):
+                raise SecurityHold(
+                    "sensitive filename, entire review withheld", path=path
+                )
+            inspect.append(path)
+    return inspect
+
+
+def inspect_sources(paths, base, head, repo, cwd):
+    for path in paths:
+        for rev in (base, head):
+            entry = git("ls-tree", "-lz", rev, "--", ":(literal)" + path, cwd=repo)
+            if not entry:
+                continue
+            info, _, name = entry.partition(b"\t")
+            fields = info.split()
+            if (
+                name != path.encode() + b"\0"
+                or len(fields) != 4
+                or fields[0] not in (b"100644", b"100755")
+                or fields[1] != b"blob"
+                or not fields[3].isdigit()
+                or int(fields[3]) > 4 * LIMIT
+            ):
+                raise SecurityHold("unsafe source object withheld", path=path)
+            blob = git("cat-file", "blob", fields[2].decode(), cwd=repo)
+            if b"\0" in blob:
+                raise SecurityHold("binary source withheld", path=path)
+            try:
+                scan(blob.decode(), cwd, path=path, revision=rev)
+            except UnicodeDecodeError:
+                raise SecurityHold("non-UTF-8 source withheld", path=path) from None
+
+
+def read_patch(base, head, *, repo=None, approved=None):
     paths = (
         git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
         .decode()
         .split("\0")
     )
-    for path in paths:
-        if re.search(
-            r"(?i)(^|/)(\.env[^/]*|\.npmrc|\.netrc|id_rsa|id_ed25519|"
-            r"[^/]*(?:credentials|secrets?)[^/]*|[^/]+\.(pem|p12|key|pfx|jks))$",
-            path,
-        ):
-            raise Failure("sensitive filename, entire review withheld")
+    inspect = source_paths(paths)
     diff = git(
         "diff",
         "--no-ext-diff",
@@ -579,14 +637,22 @@ def read_patch(base, head, *, repo=None):
     )
     if not diff or len(diff) > 4 * LIMIT or b"Binary files " in diff:
         raise Failure("empty, oversized or binary patch")
+    if inspect:
+        with tempfile.TemporaryDirectory() as cwd:
+            inspect_sources(inspect, base, head, repo, cwd)
+            scan(diff.decode(), cwd, paths=paths)
+        if approved != [base, head]:
+            raise InspectionRequired(
+                "source filename requires local inspection", paths=inspect
+            )
     return [path for path in paths if path], diff
 
 
-def prepare(base, head, cwd, focus="", *, repo=None, select=None):
-    paths, original = read_patch(base, head, repo=repo)
+def prepare(base, head, cwd, focus="", *, repo=None, select=None, approved=None):
+    paths, original = read_patch(base, head, repo=repo, approved=approved)
     diff = select(paths, original) if select else original
     if diff != original:
-        scan(original.decode(), cwd)
+        scan(original.decode(), cwd, paths=paths)
         focus += (
             "Follow-up review. This is the full PR patch for selected files only, "
             "including files with prior findings. Recheck each file independently "
@@ -597,10 +663,10 @@ def prepare(base, head, cwd, focus="", *, repo=None, select=None):
     parts = number_patch(diff.decode())
     if len(parts) > 1:
         # Also scan the uninterrupted patch before dispatching any fragment.
-        scan(diff.decode(), cwd)
+        scan(diff.decode(), cwd, paths=paths)
     for patch, anchors in parts:
         prompt = PROMPT + focus + "\n" + patch
-        scan(prompt, cwd)
+        scan(prompt, cwd, paths=paths)
     return [
         (PROMPT + focus + "\n" + patch, evidence_lines(patch, anchors))
         for patch, anchors in parts
@@ -836,14 +902,55 @@ def number_patch(diff):
     return parts
 
 
-def scan(text, cwd):
-    run(
-        ["gitleaks", "stdin", "--ignore-gitleaks-allow", "--redact", "--no-banner"],
-        data=text.encode(),
-        cwd=cwd,
-        env=environment(),
-        timeout=30,
-    )
+def scan(text, cwd, *, paths=(), **details):
+    try:
+        code, report = run(
+            [
+                "gitleaks",
+                "stdin",
+                "--ignore-gitleaks-allow",
+                "--redact",
+                "--no-banner",
+                "--exit-code=42",
+                "--report-format=json",
+                "--report-path=-",
+            ],
+            data=text.encode(),
+            cwd=cwd,
+            env=environment(),
+            timeout=30,
+            with_status=True,
+        )
+    except (OSError, Failure):
+        raise SecurityHold("gitleaks unavailable", **details) from None
+    if code == 0:
+        return
+    if code == 42:
+        try:
+            hits = json.loads(report)
+            if isinstance(hits, list) and hits:
+                hit = hits[0]
+                rule, line = hit["RuleID"], hit["StartLine"]
+                if (
+                    isinstance(rule, str)
+                    and re.fullmatch(r"[a-z0-9-]{1,80}", rule)
+                    and type(line) is int
+                    and 1 <= line <= text.count("\n") + 1
+                ):
+                    details.update(rule=rule, input_line=line, count=len(hits))
+                    if paths:
+                        for row in text.split("\n")[:line]:
+                            if row.startswith("diff --git "):
+                                details.pop("path", None)
+                            elif (
+                                row.startswith("+++ b/")
+                                and row[6:].rstrip("\t") in paths
+                            ):
+                                details["path"] = row[6:].rstrip("\t")
+        except (ValueError, TypeError, KeyError):
+            pass
+        raise SecurityHold("gitleaks detected sensitive content", **details)
+    raise SecurityHold("gitleaks scan failed", **details)
 
 
 def valid_provider(selection):

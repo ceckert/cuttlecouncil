@@ -214,3 +214,9 @@ systemctl --user daemon-reload
 ~~~
 
 Remove the Waybar module if installed. After stopping the timer, you can remove `~/.local/bin/cuttlecouncil` and the optional app. Review the private job history and caches under `~/.local/share/pr-supervisor` before deleting that directory. Removing local files leaves GitHub comments and vendor logins intact.
+
+### Inspect a withheld review
+
+Run `cuttlecouncil inspect JOB_ID` for local hold metadata. The first scanner finding includes its rule, line in the scanner input and filename when available. The command omits matched text. A `security_hold` stops review or publication. Scanner errors also block review. Fix the cause before manually retrying.
+
+An `inspection_required` job changed source with a sensitive name. Inspect both committed versions and the diff locally. If appropriate, run `cuttlecouncil approve-source JOB_ID` to queue just that merge base and head. The next eligible poll repeats the checks, including full file scans, and scans each prompt. Approval never overrides Gitleaks or a blocked credential file. Neither hold retries automatically.

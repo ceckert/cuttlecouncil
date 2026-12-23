@@ -206,7 +206,7 @@ esac
         self.config["incremental"] = True
         self.fake("gitleaks", "! grep -q unnecessary")
         calls = (self.root / "calls").read_text()
-        self.assertEqual(self.run_pr()["status"], "incomplete")
+        self.assertEqual(self.run_pr()["status"], "security_hold")
         self.assertEqual((self.root / "calls").read_text(), calls)
 
     def test_non_ancestor_gets_full_review(self):
@@ -314,6 +314,47 @@ esac
         self.assertIn("gitleaks", self.run_pr()["error"])
         self.commit("change", ".env.local")
         self.assertIn("withheld", self.run_pr()["error"])
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_source_approval_is_local_and_revision_bound(self):
+        self.commit("change", "handleSecrets.ts")
+        job = self.run_pr()
+        self.assertEqual(job["status"], "inspection_required")
+        ident = f"widget-1-{job['head']}"
+        info = json.loads(self.cli("inspect", ident))
+        self.assertEqual(info["security"]["paths"], ["handleSecrets.ts"])
+        self.assertFalse((self.root / "calls").exists())
+        self.cli("approve-source", ident)
+        self.assertEqual(self.run_pr()["status"], "clear")
+        self.commit("change again", "handleSecrets.ts")
+        self.assertEqual(self.run_pr()["status"], "inspection_required")
+
+    def test_recheck_entire_source_after_approval(self):
+        self.commit("change", "credentials.go")
+        job = self.run_pr()
+        ident = f"widget-1-{job['head']}"
+        self.cli("approve-source", ident)
+        self.fake(
+            "gitleaks",
+            """cat >/dev/null
+echo '[{"RuleID":"test-rule","StartLine":1,"Secret":"never-log"}]'
+exit 42""",
+        )
+        held = self.run_pr()
+        self.assertEqual(held["status"], "security_hold")
+        self.assertEqual(held["security"]["path"], "credentials.go")
+        self.assertEqual(held["security"]["rule"], "test-rule")
+        self.assertNotIn("never-log", json.dumps(held))
+        self.cli("approve-source", ident, success=False)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_hard_block_wins_over_inspectable_source(self):
+        self.commit("change", "credentials.ts")
+        self.commit("change", "private.key")
+        job = self.run_pr()
+        self.assertEqual(job["status"], "security_hold")
+        self.assertEqual(job["security"]["path"], "private.key")
+        self.cli("approve-source", f"widget-1-{job['head']}", success=False)
         self.assertFalse((self.root / "calls").exists())
 
     def test_submodule_pointer_no_checkout(self):
