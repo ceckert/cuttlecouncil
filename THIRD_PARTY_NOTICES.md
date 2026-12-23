@@ -10,6 +10,6 @@ The Python runtime uses the standard library. The macOS app uses Apple's SwiftUI
 
 ## Design references
 
-[CodexBar](https://github.com/steipete/CodexBar) inspired the quota display. The [CuttleCouncil mascot](docs/quill.png) is an original AI-generated illustration.
+Peter Steinberger and the contributors to [CodexBar](https://github.com/steipete/CodexBar) inspired the quota display and reset hints. No CodexBar code or artwork is distributed here. The [CuttleCouncil mascot](docs/quill.png) is an original AI-generated illustration.
 
 When adding third-party code, art or other material, include the source, version, applicable license and any required notices here. Keep any required license text with redistributed files.

@@ -37,3 +37,9 @@ Run untrusted contributions only on GitHub-hosted CI using the offline fixtures.
 For a patch touching `go.sum`, the raw patch is scanned before splitting or selecting files. One single-line `generic-api-key` hit on unchanged checksum context can be handled locally if the archive hash matches the workstation's existing `~/go/pkg/mod/cache/download` entry for that module and version. Keep that cache trusted. No tool fetches a module or sends its name to a lookup service.
 
 Only the hash is replaced in memory. The resulting patch and each prompt must pass Gitleaks. Added or removed lines, ambiguous headers, missing or linked cache entries, other findings and scanner failures remain blocked. There is no file-wide exemption.
+
+## Source updates
+
+Manual update checks use the GitHub CLI to read release, tag, commit and ancestry metadata for `ceckert/cuttlecouncil`. They send no local patches, quota readings or supervisor settings. Installation requires explicit confirmation of the release commit. It trusts GitHub, the project maintainers, your local toolchain and the confirmed source, which runs with your user permissions. A verified commit is evidence about the commit signature. It cannot establish that the code is safe or that the publisher’s account is uncompromised.
+
+Review the changes before installing. Use manual upgrades for source modifications, a different install layout, new dependencies or changed launcher requirements. In-place updates replace installed runtime modules, the app and bundled notices. Unexpected tag types, moved commits, unverified commits and versions at or below the installed version are ineligible. There is no privileged helper, background downloader or automatic update feed.

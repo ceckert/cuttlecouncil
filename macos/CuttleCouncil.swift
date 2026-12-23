@@ -335,7 +335,119 @@ private struct Quotas: View {
     }
 }
 
+@MainActor
+final class ReleaseModel: ObservableObject {
+    struct Release: Decodable {
+        let tag, sha, installed: String
+        let available: Bool
+    }
+    static let shared = ReleaseModel()
+    static let home = URL(string: "https://github.com/ceckert/cuttlecouncil")!
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+    @Published var release: Release?
+    @Published var status = ""
+    @Published var busy = false
+    private let service = Supervisor()
+
+    func check() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        release = nil
+        status = "Checking the latest stable GitHub release…"
+        do {
+            let result = try await service.run("update-check")
+            let item = try JSONDecoder().decode(Release.self, from: result)
+            guard item.installed == version else {
+                status = "App and supervisor versions differ. Follow the manual upgrade guide."
+                return
+            }
+            status = item.available ? "Available · \(item.tag) · \(item.sha.prefix(12))" : "Up to date · \(version)"
+            release = item
+        } catch {
+            status = "Couldn’t verify a release. Check GitHub CLI access or use the manual guide."
+        }
+    }
+
+    func install(_ item: Release) async {
+        guard !busy, item.available, item.sha == release?.sha else { return }
+        let location = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/CuttleCouncil.app")
+        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == location.resolvingSymlinksInPath().path else {
+            status = "Install the app in ~/Applications before updating."
+            return
+        }
+        busy = true
+        defer { busy = false }
+        release = nil
+        status = "Building and testing. Installation waits for the current review batch to finish."
+        do {
+            _ = try await service.run("update-install", [item.tag, item.sha, "confirm"])
+        } catch {
+            status = "Update did not complete. Check the installed version and upgrade guide."
+            return
+        }
+        status = "Installed \(item.tag). Reopening…"
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: location, configuration: config)
+            NSApplication.shared.terminate(nil)
+        } catch {
+            status = "Installed \(item.tag). Quit and reopen the app to finish."
+        }
+    }
+}
+
+private struct AboutPanel: View {
+    @ObservedObject var releases: ReleaseModel
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("CuttleCouncil \(releases.version) · MIT").font(.headline)
+            Text("Local GitHub review supervisor for your signed-in CLIs.")
+            HStack {
+                Link("Project", destination: ReleaseModel.home)
+                Link("Field guide", destination: ReleaseModel.home.appendingPathComponent("blob/main/docs/field-guide.md"))
+                Link("Help & upgrades", destination: ReleaseModel.home.appendingPathComponent("blob/main/docs/setup.md"))
+                Link("Discussions", destination: ReleaseModel.home.appendingPathComponent("discussions"))
+            }
+            Link("Quota display inspired by Peter Steinberger’s CodexBar ↗",
+                 destination: URL(string: "https://github.com/steipete/CodexBar")!)
+            Divider()
+            HStack {
+                Button("Check for updates") {
+                    confirming = false
+                    Task { await releases.check() }
+                }.disabled(releases.busy)
+                if releases.busy { ProgressView().controlSize(.small) }
+                Link("Release notes", destination: ReleaseModel.home.appendingPathComponent("releases/latest"))
+            }
+            Text(releases.status).fixedSize(horizontal: false, vertical: true)
+            if let item = releases.release, item.available {
+                if confirming {
+                    Text("Trust this release? This runs source from GitHub, tests and rebuilds the supervisor and app, backs up the old version and restarts the app. Requires Swift tools.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(item.sha).font(.caption2.monospaced()).textSelection(.enabled)
+                    HStack {
+                        Button("Cancel") { confirming = false }
+                        Button("Install \(item.tag) and reopen") {
+                            confirming = false
+                            Task { await releases.install(item) }
+                        }
+                    }
+                } else {
+                    Button("Review update…") { confirming = true }
+                }
+            }
+        }.font(.caption).controlSize(.small).padding(.vertical, 4)
+    }
+}
+
 struct Panel: View {
+    @ObservedObject private var releases = ReleaseModel.shared
+    @State private var about = false
     @ObservedObject var model: StateModel
     @AppStorage("showJobs") private var showJobs = false
 
@@ -352,6 +464,10 @@ struct Panel: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button { about.toggle() } label: {
+                    Image(systemName: about ? "xmark.circle" : releases.busy ? "arrow.down.circle" : "info.circle")
+                }.buttonStyle(.borderless).help("About, help and updates")
+                    .accessibilityLabel("About, help and updates")
                 if model.busy { ProgressView().controlSize(.small) }
                 Button { Task { await model.update() } } label: {
                     Image(systemName: "arrow.clockwise")
@@ -371,7 +487,11 @@ struct Panel: View {
             if model.snapshot == nil && model.error {
                 Button("Quit") { NSApplication.shared.terminate(nil) }
             }
-            if let data = model.snapshot {
+            if about {
+                Divider()
+                AboutPanel(releases: releases)
+                Button("Back to reviews") { about = false }
+            } else if let data = model.snapshot {
                 let running = (data.jobs ?? []).filter(\.isRunning)
                 let waiting = (data.jobs ?? []).filter { !$0.isRunning }
                 let attention = (data.holds ?? []) + (data.blocked ?? [])

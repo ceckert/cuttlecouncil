@@ -112,9 +112,15 @@ kelp #42  findings  high · codex, claude · access control
 reef #18  clear     low · agy
 ~~~
 
+In the Mac app, open **ⓘ → Check for updates** for release notes and an optional local rebuild. [Read how updates work](docs/setup.md#help-about-and-updates) before installing.
+
+## Inspiration
+
+Thank you to [Peter Steinberger](https://github.com/steipete) and the [CodexBar](https://github.com/steipete/CodexBar) contributors. Their menu bar quota windows and reset hints inspired Quill’s dashboard. [Design notes and opportunities to collaborate](docs/design.md#what-we-learned-from-codexbar).
+
 ## A little gift for Clawmas 🦑
 
-Built for solo maintainers with more PRs than spare evenings. Inspired by [CodexBar](https://github.com/steipete/CodexBar)’s glanceable quota windows and reset times. Quill is an original AI-generated mascot.
+Built for solo maintainers with more PRs than spare evenings. Quill is an original AI-generated mascot.
 
 **If CuttleCouncil saves you a review round, [star the repo](https://github.com/ceckert/cuttlecouncil) so other maintainers can find it.**
 
