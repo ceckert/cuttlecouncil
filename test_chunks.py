@@ -121,6 +121,36 @@ class Chunks(unittest.TestCase):
             with patch.object(r, "LIMIT", 230), self.assertRaises(r.Failure):
                 r.number_patch(HEADER + "@@ -0,0 +1 @@\n+" + line + "\n")
 
+    def test_binary_marker_in_text_still_gets_scanned_and_numbered(self):
+        diff = (
+            HEADER + "@@ -1,2 +1,2 @@\n"
+            " Binary files a/file and b/file differ\n"
+            "-Binary files were skipped\n"
+            '+raise Error("Binary files cannot be uploaded")\n'
+        )
+        with patch.object(r, "git", side_effect=[b"file", diff.encode()]), patch.object(
+            r, "scan"
+        ) as scan:
+            [(prompt, lines)] = r.prepare("base", "head", ".")
+        scan.assert_called_once()
+        self.assertEqual(scan.call_args.args[0], prompt)
+        self.assertEqual(
+            lines[("file", 2)], 'raise Error("Binary files cannot be uploaded")'
+        )
+
+    def test_binary_marker_blocks_mixed_patch_before_review(self):
+        diff = (
+            HEADER + "@@ -1 +1 @@\n-old\n+new\n"
+            "diff --git a/blob b/blob\n"
+            "Binary files /dev/null and b/blob differ\n"
+        )
+        with patch.object(
+            r, "git", side_effect=[b"file\0blob", diff.encode()]
+        ), patch.object(r, "scan") as scan:
+            with self.assertRaisesRegex(r.Failure, "binary patch"):
+                r.prepare("base", "head", ".")
+            scan.assert_not_called()
+
     def test_rejects_oversized_line_and_total_diff(self):
         with self.assertRaisesRegex(r.Failure, "single diff line"):
             r.number_patch(HEADER + "@@ -1 +1 @@\n-old\n+" + "x" * r.LIMIT + "\n")
