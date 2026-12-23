@@ -12,6 +12,7 @@ On the workstation running CuttleCouncil, run `~/.local/bin/cuttlecouncil result
 - `clear` means the local review completed with no accepted findings. A PR conversation can be silent when receipts are off.
 - `findings` or `posted` means the review finished. Inspect `cuttlecouncil show JOB_ID` or the review URL for details. Treat generated text as untrusted advice.
 - `pending-post` means inference finished and publication is pending. Do not request another review to fix a delivery problem.
+- When `retry_pending` is true, a confirmed retry is already saved for verification. Stop retrying. Let the supervisor recheck the current commit and receipts after the batch.
 - For `queued`, `running` or `waiting` inspect `cuttlecouncil dashboard`. Check the last poll, pending count and quota snapshot. Recheck the same PR once after the next poll if useful.
 - For `unseen`, `baseline`, `interrupted` or `incomplete`, inspect `cuttlecouncil status` and the job error if available. Check draft, fork and author eligibility. Report the evidence and the unresolved step.
 

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+import hashlib
 import math
 import re
 import time
@@ -122,7 +123,29 @@ def provider_rows(name, entry, signal, stamp, now):
     return rows
 
 
+def retry_fingerprint(job, config):
+    # Bind a confirmation to the exact job and settings without saving a copy.
+    payload = json.dumps([job, config], sort_keys=True).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def project_retry(root, path, job, config):
+    if not can_retry(job):
+        return job
+    try:
+        pending = read(root / "retry-requests" / path.name)
+        if pending and pending.get("fingerprint") == retry_fingerprint(job, config):
+            return dict(
+                job, status="queued", retry_pending=True, updated=pending["requested"]
+            )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return job
+
+
 def phase(job):
+    if job.get("retry_pending"):
+        return "retry"
     if job["status"] == "queued" and job.get("fetch_pending"):
         return "fetch"
     if job["status"] == "queued" and job.get("poll_deferred"):
@@ -145,6 +168,7 @@ def progress(job, now):
             "ci": "CI grace",
             "poll": "Waiting for GitHub poll",
             "queue": "Awaiting worker",
+            "retry": "Retry queued for verification",
             "review": "Review in progress",
             "publish": "Publishing receipt",
             "provider": "Waiting for quota or login",
@@ -276,6 +300,7 @@ def job_row(job, slug, now):
     elapsed += phase_age
     stage = {
         "fetch": "Git fetch retry on next poll",
+        "retry": "Retry queued for verification",
         "review": live.get("stage", "Planning review"),
         "ci": "CI grace",
         "queue": "Awaiting worker",
@@ -347,7 +372,7 @@ def snapshot(root, config):
     latest = set()
     active = 0
     for path in jobs:
-        job = read(path)
+        job = project_retry(root, path, read(path), config)
         status = job["status"]
         if status in ("baseline", "superseded"):
             continue
