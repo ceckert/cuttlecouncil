@@ -207,7 +207,9 @@ class Diagnostics(unittest.TestCase):
             self.assertEqual(
                 entry["last_failure"], "review timed out before a response"
             )
-            self.assertEqual(entry["reason"], "Claude usage warning or limit")
+            self.assertEqual(
+                entry["reason"], "Claude warning without confirmed safe quota"
+            )
 
     def test_usage_and_probe_failure_are_distinct(self):
         with patch.object(s.r, "run", side_effect=s.r.CommandTimeout()):
@@ -280,7 +282,7 @@ class Diagnostics(unittest.TestCase):
                 )
             state = s.load(Path(d) / "routing.json")["claude:opus"]
             self.assertEqual(state["until"], reset)
-            self.assertEqual(state["reason"], "Claude usage warning or limit")
+            self.assertEqual(state["reason"], "Claude rejection or overage")
 
     def test_real_process_timeout_is_distinct(self):
         with self.assertRaises(s.r.CommandTimeout):
@@ -353,6 +355,111 @@ class Diagnostics(unittest.TestCase):
                     self.assertEqual(signal["weight"], 0)
                 else:
                     self.assertAlmostEqual(signal["weight"], remaining - 0.1)
+
+
+class ClaudeWarnings(unittest.TestCase):
+    def event(self, **changes):
+        event = dict(
+            status="allowed_warning",
+            utilization=0.76,
+            resetsAt=3000000000,
+            isUsingOverage=False,
+            overageEnabled=False,
+            overageStatus="rejected",
+            unifiedWindows=dict(
+                seven_day=dict(
+                    status="allowed_warning", utilization=0.76, resetsAt=3000000000
+                ),
+                five_hour=dict(status="allowed", utilization=0.9, resetsAt=2900000000),
+            ),
+        )
+        return dict(event, **changes)
+
+    def test_measured_warning_allows_a_second_review_using_tightest_window(self):
+        def review(provider, model, prompt, cwd, on_event, metadata, effort):
+            on_event(self.event())
+            return []
+
+        config = dict(providers=["claude:opus"], reserve=0.03)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            s.r, "auth", return_value=True
+        ), patch.object(s.r, "invoke", side_effect=review) as invoke:
+            root = Path(tmp)
+            for prompt in ("first", "second"):
+                s.routing.dispatch(config, root, prompt, tmp, s.save)
+            self.assertEqual(invoke.call_count, 2)
+            state = s.load(root / "routing.json")["claude:opus"]
+            self.assertNotIn("until", state)
+            signal = s.routing.snapshot("claude:opus", state, 0.03, tmp)
+            self.assertAlmostEqual(signal["weight"], 0.07)
+            self.assertEqual(signal["windows"][0][2], 2900000000)
+
+    def test_incomplete_or_conflicting_warnings_fail_closed(self):
+        for change in [
+            dict(status="rejected"),
+            dict(errorCode="credits_required"),
+            dict(isUsingOverage=True),
+            dict(isUsingOverage=None),
+            dict(overageEnabled=True),
+            dict(overageEnabled=None),
+            dict(errorCode="unknown"),
+            dict(utilization=True),
+            dict(utilization=float("nan")),
+            dict(utilization=1.01),
+            dict(unifiedWindows={"weekly": None}),
+            dict(unifiedWindows={"session": dict(status="rejected", utilization=0.2)}),
+            dict(unifiedWindows={"session": dict(status="allowed_warning")}),
+            dict(unifiedWindows={"session": dict(isUsingOverage=True)}),
+            dict(unifiedWindows={"session": dict(errorCode="credits_required")}),
+            dict(unifiedWindows={"session": dict(utilization=0.97)}),
+        ]:
+            with self.subTest(change=change):
+                state = {}
+                s.routing.claude_event(state, self.event(**change), 0.03)
+                self.assertEqual(state.get("until"), 3000000000)
+        for bad in (None, 0, True, float("inf")):
+            with self.subTest(reset=bad), patch.object(
+                s.time, "time", return_value=1000
+            ):
+                state = {}
+                s.routing.claude_event(
+                    state, self.event(resetsAt=bad, unifiedWindows={}), 0.03
+                )
+                self.assertEqual(state.get("until"), 1000 + s.routing.DEFAULT_HOLD)
+
+    def test_missing_warning_measurement_cannot_reuse_cached_quota(self):
+        state = dict(limit=dict(remaining=0.6, reset=3000000000))
+        event = self.event(unifiedWindows={})
+        del event["utilization"]
+        s.routing.claude_event(state, event, 0.03)
+        self.assertEqual(state["until"], 3000000000)
+
+    def test_reserve_boundary_and_latest_restricted_reset(self):
+        for status in ("allowed", "allowed_warning"):
+            state = {}
+            s.routing.claude_event(
+                state,
+                self.event(status=status, utilization=0.97, unifiedWindows={}),
+                0.03,
+            )
+            self.assertEqual(state.get("until"), 3000000000)
+        state = {}
+        windows = dict(
+            first=dict(utilization=1.0, resetsAt=3000000000),
+            second=dict(utilization=0.98, resetsAt=3100000000),
+        )
+        s.routing.claude_event(state, self.event(unifiedWindows=windows), 0.03)
+        self.assertEqual(state["until"], 3100000000)
+
+    def test_warning_never_lifts_a_prior_hold_or_suppresses_timeout_backoff(self):
+        state = dict(until=3100000000, reason="hard hold")
+        s.routing.claude_event(state, self.event(), 0.03)
+        self.assertEqual((state["until"], state["reason"]), (3100000000, "hard hold"))
+        state = {}
+        with patch.object(s.time, "time", return_value=1000):
+            s.routing.claude_event(state, self.event(), 0.03)
+            s.routing.record_failure(state, s.r.CommandTimeout(), False, "first", 15)
+            self.assertEqual(state["until"], 1300)
 
 
 class ClaudeStream(unittest.TestCase):

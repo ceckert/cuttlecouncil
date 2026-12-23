@@ -194,40 +194,75 @@ def choose(state, signals):
 
 
 def claude_event(entry, info, reserve):
+    """Keep a measured subscription warning routable, never clear an active hold."""
     now = time.time()
 
-    def future(value, fallback):
-        ok = isinstance(value, (int, float)) and value > now
-        return value if ok else fallback
+    def future(value):
+        return type(value) in (int, float) and now < value < float("inf")
 
-    reset = future(info.get("resetsAt"), now + DEFAULT_HOLD)
-    # Utilization arrives on the event itself or per window, depending on the
-    # CLI version. The fullest window decides how much of the plan remains.
+    reset = info.get("resetsAt")
+    fallback = reset if future(reset) else now + DEFAULT_HOLD
+    unified = info.get("unifiedWindows", {})
     windows = [info]
-    unified = info.get("unifiedWindows")
     if isinstance(unified, dict):
-        windows += [w for w in unified.values() if isinstance(w, dict)]
-    measured = [
-        (w["utilization"], future(w.get("resetsAt"), reset))
-        for w in windows
-        if isinstance(w.get("utilization"), (int, float))
-        and not isinstance(w["utilization"], bool)
-        and 0 <= w["utilization"] <= 1
-    ]
+        windows.extend(w for w in unified.values() if isinstance(w, dict))
+    malformed = not isinstance(unified, dict) or len(windows) != 1 + len(unified)
+
+    measured = []
+    blocked_until = []
+    warning = False
+    hard_stop = False
+    for window in windows:
+        status = window.get("status")
+        expiry = window.get("resetsAt", reset)
+        deadline = expiry if future(expiry) else fallback
+        used = window.get("utilization")
+        valid = type(used) in (int, float) and 0 <= used <= 1
+        if valid:
+            # 1 - 0.97 is slightly greater than 0.03 in binary floating point.
+            remaining = round(1 - used, 12)
+            measured.append((remaining, deadline))
+            if remaining <= reserve:
+                blocked_until.append(deadline)
+        if not valid or not future(expiry):
+            malformed = True
+
+        if status == "allowed_warning":
+            warning = True
+        if (
+            status == "rejected"
+            or window.get("errorCode") == "credits_required"
+            or window.get("isUsingOverage")
+        ):
+            hard_stop = True
+            blocked_until.append(deadline)
+
     if measured:
-        used, window_reset = max(measured)
-        entry["limit"] = dict(remaining=1 - used, reset=window_reset)
-        if 1 - used <= reserve:
-            reset = max(reset, window_reset)
-    if (
-        info.get("status") in ("allowed_warning", "rejected")
-        or info.get("errorCode") == "credits_required"
-        or info.get("isUsingOverage")
-        or (entry.get("limit", {}).get("remaining", 1) <= reserve)
-    ):
+        left, expiry = min(measured, key=lambda item: (item[0], -item[1]))
+        entry["limit"] = dict(remaining=left, reset=expiry)
+    elif entry.get("limit", {}).get("remaining", 1) <= reserve:
+        blocked_until.append(fallback)
+
+    # overageStatus describes access to credits, not subscription eligibility.
+    # A previous balance alone is never evidence for a new warning.
+    unsafe_warning = warning and (
+        malformed
+        or info.get("isUsingOverage") is not False
+        or info.get("overageEnabled") is not False
+        or any(w.get("errorCode") or w.get("overageEnabled") for w in windows)
+        or any(
+            w.get("status") not in (None, "allowed", "allowed_warning") for w in windows
+        )
+    )
+    if blocked_until or unsafe_warning:
+        reason = "Claude reserve reached"
+        if hard_stop:
+            reason = "Claude rejection or overage"
+        elif unsafe_warning:
+            reason = "Claude warning without confirmed safe quota"
         entry.update(
-            until=max(reset, entry.get("until", 0)),
-            reason="Claude usage warning or limit",
+            until=max(fallback, entry.get("until", 0), *blocked_until),
+            reason=reason,
         )
 
 
