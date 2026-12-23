@@ -31,3 +31,9 @@ Security fixes target the current `main` branch. Report problems with older inst
 Use invented repositories, file paths, account names and secrets in examples. Never upload the supervisor's state directory, OAuth files, provider transcripts, raw quota responses or private patches. If you accidentally publish a credential, revoke it with the issuer immediately. Removing the public text alone does not revoke access.
 
 Run untrusted contributions only on GitHub-hosted CI using the offline fixtures. Never run a contributor's branch on a workstation containing live CLI sessions. Inspect changes to actions, tests, installation scripts and package manifests before approving fork workflows. Keep third-party actions pinned to complete commit SHAs.
+
+### Go checksum context
+
+For a patch touching `go.sum`, the raw patch is scanned before splitting or selecting files. One single-line `generic-api-key` hit on unchanged checksum context can be handled locally if the archive hash matches the workstation's existing `~/go/pkg/mod/cache/download` entry for that module and version. Keep that cache trusted. No tool fetches a module or sends its name to a lookup service.
+
+Only the hash is replaced in memory. The resulting patch and each prompt must pass Gitleaks. Added or removed lines, ambiguous headers, missing or linked cache entries, other findings and scanner failures remain blocked. There is no file-wide exemption.
