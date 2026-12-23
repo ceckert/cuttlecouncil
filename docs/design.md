@@ -43,7 +43,8 @@ Claude has a 240, 360 or 600 second budget at low, medium or high depth, with a 
 | Signal | When the selection can run again |
 | --- | --- |
 | Exhausted quota with a reported reset | After all exhausted windows reset and a fresh check passes |
-| Claude warning, overage or rejection | After the reported reset, or 30 minutes if missing. Complete warning events still count when a process times out. |
+| Claude `allowed_warning` | Still eligible when the event confirms usage credits are off, overage is inactive, and every reported window has usable measurements and a future reset with more than the reserve left. |
+| Incomplete Claude warning, reserve reached, overage, credit requirement or rejection | Wait for the latest applicable reset, with a 30-minute fallback for missing resets. A later warning or success cannot lift an active hold. |
 | Login unavailable | When the next login check succeeds. With notifications enabled, macOS alerts once per transition during dispatch. |
 | Status check timeout, unavailable quota or reserve reached | The next qualifying check. A failed probe never authorizes a review. |
 | Invalid line reference | Only this provider and review digest are blocked for 30 minutes. Other reviews can proceed. |
