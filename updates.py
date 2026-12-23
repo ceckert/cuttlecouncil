@@ -12,7 +12,7 @@ import tempfile
 import publish
 import review as r
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 REPO = "ceckert/cuttlecouncil"
 APP = "CuttleCouncil.app"
 RUNTIME = (

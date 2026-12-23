@@ -109,3 +109,91 @@ class Intervention(unittest.TestCase):
         with self.assertRaises(s.r.Failure):
             self.retry()
         self.assertEqual(s.load(self.path), self.job)
+
+    def diagnose(self):
+        return s.diagnose(self.config, "12", self.sha)
+
+    def test_held_prompt_requests_actual_checks_without_disclosure(self):
+        job = dict(
+            self.job,
+            status="inspection_required",
+            security=dict(paths=["PRIVATE"]),
+            merge_base="b" * 40,
+            base="b" * 40,
+        )
+        s.save(self.path, job)
+        before = self.path.read_bytes()
+        prompt = s.dashboard.handoff(job)
+        self.assertIn(f"~/.local/bin/cuttlecouncil diagnose 12 {self.sha}", prompt)
+        self.assertNotIn("PRIVATE", prompt)
+        self.assertIn("your recommendation", prompt)
+        self.assertNotIn("push normally", prompt)
+        with patch.object(s, "origin", return_value="demo/reef"), patch.object(
+            s.r, "git", return_value=b"b" * 40
+        ), patch.object(
+            s.r,
+            "read_patch",
+            side_effect=s.r.InspectionRequired("PRIVATE", paths=["PRIVATE"]),
+        ) as check:
+            report = self.diagnose()
+            check.assert_called_once_with(job["merge_base"], self.sha, repo="/demo")
+            self.assertEqual(report["action"], "human_inspection")
+            self.assertEqual(report["flagged_paths"], 1)
+            self.assertNotIn("PRIVATE", json.dumps(report))
+            check.side_effect = s.r.SecurityHold("PRIVATE")
+            self.assertEqual(self.diagnose()["action"], "stop")
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_hard_hold_and_incomplete_never_offer_repair(self):
+        with patch.object(s.r, "read_patch") as read:
+            for status in ("security_hold", "interrupted", "incomplete"):
+                s.save(self.path, dict(self.job, status=status))
+                report = self.diagnose()
+                self.assertEqual(report["action"], "stop")
+                self.assertNotIn("PRIVATE", json.dumps(report))
+            read.assert_not_called()
+
+    def test_only_current_receipted_findings_get_repair_prompt(self):
+        url = "https://github.com/demo/reef/pull/12#pullrequestreview-44"
+        receipt = dict(
+            id=44,
+            user=dict(login="owner"),
+            html_url=url,
+            state="COMMENTED",
+            commit_id=self.sha,
+            body=f"<!-- pr-supervisor:v1:{self.sha} -->",
+        )
+        s.save(self.path, dict(self.job, status="posted", url=url))
+        self.assertEqual(self.diagnose()["action"], "stop")
+        self.reviews[1].append(receipt)
+        report = self.diagnose()
+        self.assertEqual(report["action"], "repair")
+        self.assertEqual(report["review_id"], 44)
+        self.assertEqual(report["repository"], "demo/reef")
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        s.save(self.root / "health.json", dict(heads={"reef": {"12": self.sha}}))
+        snapshot = s.dashboard.snapshot(self.root, self.config)
+        action = snapshot["history"][0]["action"]
+        self.assertFalse(action["retry"])
+        self.assertIn("regression tests", action["handoff"])
+        self.assertIn("push normally", action["handoff"])
+        self.assertNotIn("PRIVATE", action["handoff"])
+        self.assertNotIn("demo/reef", action["handoff"])
+        receipt["user"]["login"] = "other"
+        self.assertEqual(self.diagnose()["action"], "stop")
+        s.save(self.root / "health.json", dict(heads={"reef": {"12": "c" * 40}}))
+        self.assertNotIn(
+            "action", s.dashboard.snapshot(self.root, self.config)["history"][0]
+        )
+
+    def test_recheck_fails_closed_on_changed_head(self):
+        changed = dict(self.pr, head=dict(self.pr["head"], sha="e" * 40))
+        self.api.side_effect = [dict(login="owner"), self.pr, [[]], changed]
+        self.assertIn("changed", self.diagnose()["reason"])
+
+    def test_missing_or_ambiguous_revision_is_not_guessed(self):
+        self.assertEqual(s.diagnose(self.config, "12", self.sha[:8])["action"], "stop")
+        self.config["repos"]["other"] = "/other"
+        s.save(self.path.with_name("other-12-" + self.sha + ".json"), self.job)
+        self.assertEqual(self.diagnose()["action"], "stop")
+        self.api.assert_not_called()

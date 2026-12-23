@@ -14,6 +14,7 @@ struct Snapshot: Decodable, Sendable {
     struct Intervention: Decodable, Sendable {
         let id, revision, advice, handoff: String
         let retry: Bool
+        let number: Int?
     }
     struct Job: Decodable, Sendable {
         let updated: Int?
@@ -208,6 +209,30 @@ private struct InterventionTools: View {
     @State private var confirming = false
     @State private var inspection = ""
     @State private var copied = false
+    @State private var checking = false
+    @State private var diagnosis = ""
+
+    private func diagnose(_ number: Int) async {
+        struct Result: Decodable {
+            let action: String
+            let reason, scan: String?
+            let receipt, retry_option: Bool?
+        }
+        checking = true
+        defer { checking = false }
+        do {
+            let data = try await Supervisor().run("diagnose", [String(number), action.revision])
+            let result = try JSONDecoder().decode(Result.self, from: data)
+            var lines = [result.scan, result.reason].compactMap { $0 }
+            if let found = result.receipt {
+                lines.append(found ? "Receipt found." : "No receipt on this commit.")
+            }
+            if result.retry_option == true { lines.append("Review the cause before retrying.") }
+            diagnosis = lines.joined(separator: " ")
+        } catch {
+            diagnosis = "Couldn’t verify this revision. Refresh before acting."
+        }
+    }
 
     private func inspect() async {
         do {
@@ -234,9 +259,9 @@ private struct InterventionTools: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Button(expanded ? "Hide" : "Inspect") {
+                Button(expanded ? "Hide" : job.status == "posted" ? "Fix findings…" : "Inspect") {
                     expanded.toggle()
-                    if !expanded { confirming = false; preview = false; inspection = "" }
+                    if !expanded { confirming = false; preview = false; inspection = ""; diagnosis = ""; copied = false }
                 }
                 if expanded {
                     Button(preview ? "Hide handoff" : "Agent handoff") { preview.toggle() }
@@ -249,6 +274,12 @@ private struct InterventionTools: View {
             if expanded {
                 Text(action.advice)
                 Text(action.revision).font(.caption2.monospaced()).textSelection(.enabled)
+                if job.status != "posted", let number = action.number {
+                    Button(checking ? "Checking…" : "Run read-only diagnosis") {
+                        Task { await diagnose(number) }
+                    }.disabled(checking)
+                    if !diagnosis.isEmpty { Text(verbatim: diagnosis) }
+                }
                 if job.isHeld {
                     Button("Reveal local scanner details") { Task { await inspect() } }
                     if !inspection.isEmpty {
@@ -257,7 +288,11 @@ private struct InterventionTools: View {
                 }
                 if preview {
                     Text(verbatim: action.handoff).textSelection(.enabled)
-                    Button(copied ? "Copied" : "Copy handoff") {
+                    if job.status == "posted" {
+                        Text("Sending this asks the agent to read code, test fixes and push to the existing PR.")
+                            .foregroundStyle(.orange)
+                    }
+                    Button(copied ? "Copied" : job.status == "posted" ? "Copy repair prompt" : "Copy diagnosis prompt") {
                         NSPasteboard.general.clearContents()
                         copied = NSPasteboard.general.setString(action.handoff, forType: .string)
                     }
@@ -277,7 +312,7 @@ private struct InterventionTools: View {
         }
         .controlSize(.small).font(.caption).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 9)
-        .onDisappear { expanded = false; preview = false; confirming = false; inspection = ""; copied = false }
+        .onDisappear { expanded = false; preview = false; confirming = false; inspection = ""; diagnosis = ""; copied = false }
     }
 }
 
