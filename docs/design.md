@@ -85,3 +85,11 @@ If evidence is missing or mismatched on valid added lines, the supervisor can sp
 The planner ignores its own receipt check only when the GitHub Actions app, check name and external ID for this head all match. Other CI results keep their usual effect.
 
 Weighted routing compares up to nine successful calls over the past day per configured model, effort and input size band. At least two eligible models need three comparable observations each. The median duration adjusts selection weights by at most 15% either way. The local history holds timestamps and durations only. Reserves, provider holds and distinct initial assignments still apply.
+
+## What we learned from CodexBar
+
+[Peter Steinberger’s CodexBar](https://github.com/steipete/CodexBar) inspired the compact quota windows, reset hints and quick glance at provider health. Its [package manifest](https://github.com/steipete/CodexBar/blob/main/Package.swift) separates a reusable core from its UI and CLI. CuttleCouncil follows a similar pattern with one Python snapshot for macOS, Waybar and terminal consumers. CodexBar is a design reference. CuttleCouncil contains no bundled CodexBar code and requires no CodexBar account or installation.
+
+The most useful place to collaborate is the [usage JSON interface](https://github.com/steipete/CodexBar/blob/main/docs/cli.md). A portable contract fixture could cover a known zero, a missing window, stale observations, explicit reset times and unknown cadence. Consumers should be able to display those without inferring eligibility. An optional display adapter would need an explicit opt-in, compatible source and account selection, and provenance on every reading. Scheduler decisions stay with the configured first-party CLI checks.
+
+Keep update trust separate. CodexBar uses [Sparkle](https://sparkle-project.org/documentation/) for Mac distribution. A shared update feed would couple independent publishers, app identities and release policies. CuttleCouncil currently updates a paired, locally built app and Python service. If signed Mac distribution becomes useful, reuse Sparkle with a separate publisher identity, keys and appcast.

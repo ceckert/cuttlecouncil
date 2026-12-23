@@ -26,6 +26,7 @@ import planner
 import services
 import dashboard
 import followup
+import updates
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
@@ -669,18 +670,7 @@ def setup(paths):
     launcher.parent.mkdir(parents=True, exist_ok=True)
     if launcher.exists() and "# CuttleCouncil" not in launcher.read_text():
         raise r.Failure("launcher exists")
-    for file in (
-        "LICENSE",
-        "THIRD_PARTY_NOTICES.md",
-        "review.py",
-        "followup.py",
-        "supervisor.py",
-        "publish.py",
-        "routing.py",
-        "planner.py",
-        "services.py",
-        "dashboard.py",
-    ):
+    for file in updates.RUNTIME:
         src = Path(__file__).resolve().with_name(file)
         if src != ROOT / file:
             staging = ROOT / (file + ".new")
@@ -726,6 +716,9 @@ def main():
         "action",
         choices=[
             "setup",
+            "version",
+            "update-check",
+            "update-install",
             "service",
             "dashboard",
             "snapshot",
@@ -754,6 +747,17 @@ def main():
     p.add_argument("values", nargs="*")
     args = p.parse_args()
     action = args.action
+    if action == "version":
+        print(updates.VERSION)
+        return
+    if action == "update-check":
+        print(json.dumps(updates.latest()))
+        return
+    if action == "update-install":
+        if len(args.values) != 3 or args.values[-1] != "confirm":
+            p.error("update-install TAG SHA confirm")
+        print(updates.install(ROOT, *args.values[:2]))
+        return
     if action == "setup":
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (ROOT / "supervisor.lock").open("a") as lock:

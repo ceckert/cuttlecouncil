@@ -183,6 +183,16 @@ Active clocks show elapsed time in the current phase. Completed clocks include q
 
 The panel reads a local snapshot every five seconds while open. It omits prompts, findings, scanner matches and filenames. Quitting the app leaves the supervisor running.
 
+### Help, About and updates
+
+The info button in the Mac panel shows the installed version, field guide, setup instructions, GitHub Discussions and release notes. **Check for updates** queries GitHub using the local GitHub CLI only when requested. Read the release notes, then use **Review update…** to see the full commit before deciding whether to install it.
+
+**Install and reopen** executes code from the official release on your account, including its tests and build script. Proceed only if you trust that release. The updater expects a standard installation in `~/Applications/CuttleCouncil.app`, a matching installed supervisor, the same volume for both, Python 3.12+, Git, GitHub CLI and Swift command line tools. Use the [manual upgrade](#troubleshooting-and-maintenance) on Linux, custom installations or when upgrading from earlier versions without an updater.
+
+The updater accepts newer stable `vMAJOR.MINOR.PATCH` releases with lightweight tags pointing to GitHub-verified commits in the history of the official main branch. It fetches into a temporary checkout, matches the commit you confirmed, runs offline tests, builds the app and verifies the local ad hoc signature. The release is checked again before activation. Updates wait for the supervisor lock, which can take several minutes during a batch. The app reopens on success.
+
+The runtime and app are backed up under `~/.local/share/pr-supervisor/backups/`. An activation error restores the previous files. A crash or power loss can interrupt this process. Keep your source checkout available for a manual reinstall. The updater leaves settings, jobs, launcher, service schedule and your source checkout alone. Signature verification on GitHub and a local ad hoc signature do not establish an Apple Developer ID or notarization. See [update trust](../SECURITY.md#source-updates).
+
 ## Provider cooldowns
 
 Run `cuttlecouncil quota` to see when an adapter can retry. A failed review shows its elapsed time and a short reason in the terminal and desktop views. For a timeout, check the patch size and CLI responsiveness. Claude timeouts say whether the model was mid-response (a slow answer) or had not responded (a hung or retrying call), and whether output stopped entirely (stalled). “Usage limit reported” means the provider itself rejected the call. “Provider service error” means a transient failure unrelated to your plan. For a malformed response or a rejected finding, check your CLI version and model selection. For an I/O error, check that the service can run the CLI. A CLI rejection can also mean sign-in or plan access needs attention.
