@@ -473,6 +473,10 @@ def discover(config, seed=False):
     """Only create missing jobs. Each existing job belongs to one worker."""
     valid = set()
     health = {}
+    # Keep the last successful poll per repo if a later poll fails.
+    health_path = ROOT / "health.json"
+    previous = dashboard.read(health_path).get("heads", {})
+    heads = {repo: previous[repo] for repo in config["repos"] if repo in previous}
     for repo in config["repos"]:
         try:
             found = prs(config["slugs"][repo])
@@ -489,9 +493,10 @@ def discover(config, seed=False):
                         base=pr["baseRefOid"],
                     )
                     record(path, job, "baseline" if seed else "queued")
+            heads[repo] = {str(pr["number"]): pr["headRefOid"] for pr in found}
         except Exception as exc:
             health[repo] = str(exc)
-    save(ROOT / "health.json", dict(time=int(time.time()), eligible=health))
+    save(health_path, dict(time=int(time.time()), eligible=health, heads=heads))
     print(health, flush=True)
     return valid, health
 

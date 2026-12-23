@@ -74,3 +74,40 @@ class Jobs(unittest.TestCase):
             s.execute(path, self.cfg)
         self.assertEqual(s.load(path)["status"], "clear")
         self.assertNotIn("live", s.load(path))
+
+    def test_attention_is_current_per_head_and_survives_history_limit(self):
+        heads = {"1": "a" * 40, "2": "b" * 40, "3": "c" * 40}
+        self.write(1, "incomplete", head=heads["1"], error="PRIVATE")
+        self.write(2, "interrupted", head=heads["2"])
+        self.write(3, "incomplete", head=heads["3"],
+                   error="retry did not confirm all cited lines")
+        self.write(4, "security_hold", head="d" * 40)
+        self.write(5, "inspection_required", head="e" * 40)
+        for n in range(6, 23):
+            self.write(n, "clear")
+        self.assertEqual(s.dashboard.snapshot(self.root, self.cfg)["blocked"], [])
+        s.save(self.root / "health.json", dict(heads={"app": heads | {"4": "f" * 40}}))
+        data = s.dashboard.snapshot(self.root, self.cfg)
+        self.assertEqual(data["active"], 0)
+        self.assertEqual(data["holds"], [])
+        self.assertEqual(len(data["history"]), 12)
+        self.assertEqual({row["stage"] for row in data["blocked"]},
+                         {"Incomplete review", "Worker interrupted", "Unconfirmed citations"})
+        self.assertIn("Needs attention · 3", s.dashboard.waybar(data)["tooltip"])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_poll_outage_keeps_attention_until_next_success(self):
+        self.cfg["repos"] = {"app": "demo"}
+        pr = dict(number=1, headRefOid="a" * 40, baseRefOid="b" * 40)
+        with patch.object(s, "ROOT", self.root), patch.object(
+            s, "prs", side_effect=[[pr], OSError("offline"), []]
+        ):
+            s.discover(self.cfg)
+            path = s.jobfile("app", pr)
+            s.record(path, s.load(path), "incomplete")
+            s.discover(self.cfg)
+            data = s.dashboard.snapshot(self.root, self.cfg)
+            self.assertEqual(data["status"], "poll error")
+            self.assertEqual(len(data["blocked"]), 1)
+            s.discover(self.cfg)
+            self.assertFalse(s.dashboard.snapshot(self.root, self.cfg)["blocked"])

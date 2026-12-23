@@ -27,7 +27,7 @@ struct Snapshot: Decodable, Sendable {
     let paused: Bool
     let rows: [Row]
     let recent: [Job]
-    let jobs, holds, history: [Job]?
+    let jobs, holds, blocked, history: [Job]?
 }
 
 actor Supervisor {
@@ -101,7 +101,7 @@ private struct JobCard: View {
     var compact = false
 
     var tint: Color {
-        if job.isHeld || job.status == "incomplete" { return .orange }
+        if job.isHeld || job.status == "incomplete" || job.status == "interrupted" { return .orange }
         if job.isRunning { return .teal }
         if job.status == "clear" { return .green }
         return .secondary
@@ -248,10 +248,10 @@ struct Panel: View {
             if let data = model.snapshot {
                 let running = (data.jobs ?? []).filter(\.isRunning)
                 let waiting = (data.jobs ?? []).filter { !$0.isRunning }
-                let holds = data.holds ?? []
+                let attention = (data.holds ?? []) + (data.blocked ?? [])
                 Picker("View", selection: $showJobs) {
                     Text("Overview").tag(false)
-                    Text("Jobs (\(data.active))").tag(true)
+                    Text("Jobs (\(data.active + attention.count))").tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
                 HStack(spacing: 6) {
                     Circle().fill(data.paused ? Color.orange :
@@ -268,21 +268,21 @@ struct Panel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if showJobs {
-                            if data.active == 0 {
+                            if data.active == 0 && attention.isEmpty {
                                 Label("Queue empty", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                             }
                             JobGroup(title: "Running", jobs: running)
                             JobGroup(title: "Pending", jobs: waiting)
-                            JobGroup(title: "Needs attention", jobs: holds)
+                            JobGroup(title: "Needs attention", jobs: attention)
                             JobGroup(title: "Recent", jobs: data.history ?? data.recent)
                         } else {
                             JobGroup(title: "Running", jobs: running, compact: true)
-                            if !waiting.isEmpty || !holds.isEmpty {
+                            if !waiting.isEmpty || !attention.isEmpty {
                                 Button { showJobs = true } label: {
                                     HStack {
                                         if !waiting.isEmpty { Text("\(waiting.count) pending") }
-                                        if !holds.isEmpty {
-                                            Label("\(holds.count) on hold", systemImage: "shield")
+                                        if !attention.isEmpty {
+                                            Label("Needs attention · \(attention.count)", systemImage: "exclamationmark.circle")
                                                 .foregroundStyle(.orange)
                                         }
                                         Spacer()
