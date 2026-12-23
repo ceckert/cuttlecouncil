@@ -1052,6 +1052,7 @@ def main():
             "approve-source",
             "show",
             "providers",
+            "feedback",
             "doctor",
             "quota",
         ],
@@ -1125,6 +1126,9 @@ def main():
         if len(args.values) != 3 or args.values[-1] != "confirm":
             p.error("retry-current JOB_ID UPDATED confirm")
         print(retry_current(config, *args.values[:2]))
+    elif action == "feedback":
+        import judgments
+        print(json.dumps(judgments.command(ROOT, args.values), indent=2))
     elif action == "service":
         services.install(ROOT)
     elif action in ("posting", "receipts", "ci-wait", "incremental"):
