@@ -175,6 +175,14 @@ Provider health appears once per model, below its quota windows. The last succes
 
 A recheck time is the earliest time a provider can qualify again. The worker still checks sign-in, reserve and availability before dispatch. Expired holds ask for a refresh, and a stale balance shows the age of the last measured minimum across quota windows. Stale balances are for display only. Refreshing quotas never starts a review.
 
+### Reading the menu bar
+
+**Overview** puts running PRs and their timers above subscription quotas. **Jobs** lists all running and pending revisions, holds and the 12 most recent other results. Click a card to open its PR. The app remembers your tab. The top refresh button reads local jobs. Refresh quotas separately to probe provider CLIs.
+
+Active clocks show elapsed time in the current phase. Completed clocks include queue and review time. Segments show the current planned pass, including the role and chunk in Jobs. CI grace waits for a later successful poll and a free slot. The six-job batch limit still applies. Publishing, quota waits and GitHub poll waits have separate labels.
+
+The panel reads a local snapshot every five seconds while open. It omits prompts, findings, scanner matches and filenames. Quitting the app leaves the supervisor running.
+
 ## Provider cooldowns
 
 Run `cuttlecouncil quota` to see when an adapter can retry. A failed review shows its elapsed time and a short reason in the terminal and desktop views. For a timeout, check the patch size and CLI responsiveness. Claude timeouts say whether the model was mid-response (a slow answer) or had not responded (a hung or retrying call), and whether output stopped entirely (stalled). “Usage limit reported” means the provider itself rejected the call. “Provider service error” means a transient failure unrelated to your plan. For a malformed response or a rejected finding, check your CLI version and model selection. For an I/O error, check that the service can run the CLI. A CLI rejection can also mean sign-in or plan access needs attention.

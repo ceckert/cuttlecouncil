@@ -163,6 +163,73 @@ def progress(job, now):
     )
 
 
+def job_row(job, slug, now):
+    status = job["status"]
+    current = phase(job)
+    running = status == "running"
+    live = job.get("live", {}) if running else {}
+    plan = job.get("plan", {})
+    timing = job.get("seconds", {})
+    elapsed = sum(
+        timing.get(k, 0)
+        for k in ("queue", "ci", "poll", "review", "publish", "provider")
+    )
+    updated = job.get("updated", now)
+    phase_age = max(0, int(now - updated)) if current else 0
+    elapsed += phase_age
+    stage = {
+        "review": live.get("stage", "Planning review"),
+        "ci": "CI grace",
+        "queue": "Awaiting worker",
+        "poll": "Awaiting GitHub poll",
+        "publish": "Publishing",
+        "provider": "Quota or login",
+    }.get(current, status.replace("_", " ").capitalize())
+    if status == "posted":
+        count = len(job.get("findings", []))
+        stage = f"{count} finding" + ("" if count == 1 else "s")
+    delay = job.get("retry_after", 0) - now
+    detail = []
+    if delay > 0:
+        detail.append(f"Retry in {duration(delay)}")
+    if live.get("provider") and live.get("since"):
+        detail.append(f"Call {int(max(0, now-live['since']))}s")
+    if live.get("total"):
+        detail.append(f"Pass {live['step']}/{live['total']} · {live['role']}")
+        if job.get("chunks", 1) > 1:
+            detail.append(f"Chunk {live['chunk']}/{job['chunks']}")
+    if job.get("scope", {}).get("mode") == "incremental":
+        detail.append("Follow-up")
+    if not current:
+        detail.extend([pass_summary(job), progress(job, now)])
+    elif elapsed > phase_age:
+        detail.append(f"Total {duration(elapsed)}")
+    if plan.get("depth"):
+        detail.append(plan["depth"] + " effort")
+    if live.get("provider"):
+        detail.insert(0, live["provider"].replace(":", " · "))
+    elif job.get("reviewers"):
+        detail.append(
+            ", ".join(dict.fromkeys(p.partition(":")[0] for p in job["reviewers"]))
+        )
+    if status in ("security_hold", "inspection_required"):
+        detail.append("Inspect locally · no automatic retry")
+    return dict(
+        label=f"{job['repo']} #{job['number']}",
+        status=status,
+        stage=stage,
+        head=job.get("head", "")[:8],
+        detail=" · ".join(filter(None, detail)),
+        age=phase_age if current else int(elapsed),
+        step=live.get("step"),
+        total=live.get("total"),
+        provider=live.get("provider"),
+        started=updated if current else None,
+        updated=updated,
+        url=f"https://github.com/{slug}/pull/{job['number']}",
+    )
+
+
 def snapshot(root, config):
     now = time.time()
     health = read(root / "health.json")
@@ -172,6 +239,10 @@ def snapshot(root, config):
         (root / "jobs").glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True
     )
     recent = []
+    work = []
+    history = []
+    holds = []
+    latest = set()
     active = 0
     for path in jobs:
         job = read(path)
@@ -180,6 +251,24 @@ def snapshot(root, config):
             continue
         active += status in ("queued", "running", "pending-post", "waiting")
         slug = config["slugs"].get(job["repo"])
+        if slug:
+            key = (job["repo"], job["number"])
+            live = phase(job) is not None
+            held = status in ("security_hold", "inspection_required")
+            if (
+                live
+                or len(recent) < 5
+                or (held and key not in latest)
+                or len(history) < 12
+            ):
+                row = job_row(job, slug, now)
+                if live:
+                    work.append(row)
+                elif held and key not in latest:
+                    holds.append(row)
+                elif len(history) < 12:
+                    history.append(row)
+            latest.add(key)
         if slug and len(recent) < 5:
             plan = job.get("plan", {})
             recent.append(
@@ -216,6 +305,9 @@ def snapshot(root, config):
                     url=f"https://github.com/{slug}/pull/{job['number']}",
                 )
             )
+    work.sort(
+        key=lambda row: (row["status"] != "running", row["updated"], row["label"])
+    )
     paused = (root / "paused").exists()
     poll = health.get("time", 0)
     failed = sum(type(v) is not int for v in health.get("eligible", {}).values())
@@ -259,6 +351,9 @@ def snapshot(root, config):
         ),
         rows=rows,
         recent=recent,
+        jobs=work,
+        holds=holds,
+        history=history,
     )
 
 

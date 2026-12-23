@@ -14,6 +14,12 @@ struct Snapshot: Decodable, Sendable {
     struct Job: Decodable, Sendable {
         let label, status, detail: String
         let url: URL
+        let head, stage, provider: String?
+        let age, step, total: Int?
+        let started: Double?
+        var identity: String { label + (head ?? "") }
+        var isRunning: Bool { status == "running" }
+        var isHeld: Bool { status == "security_hold" || status == "inspection_required" }
     }
     let status, subtitle, poll, quota_age: String
     let reserve: Double?
@@ -21,6 +27,7 @@ struct Snapshot: Decodable, Sendable {
     let paused: Bool
     let rows: [Row]
     let recent: [Job]
+    let jobs, holds, history: [Job]?
 }
 
 actor Supervisor {
@@ -89,95 +96,225 @@ private struct ProviderHealth: View {
     }
 }
 
+private struct JobCard: View {
+    let job: Snapshot.Job
+    var compact = false
+
+    var tint: Color {
+        if job.isHeld || job.status == "incomplete" { return .orange }
+        if job.isRunning { return .teal }
+        if job.status == "clear" { return .green }
+        return .secondary
+    }
+
+    func clock(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        return s >= 3600
+            ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+            : String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    var body: some View {
+        Link(destination: job.url) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Image(systemName: job.isHeld ? "shield.lefthalf.filled" :
+                          job.isRunning ? "waveform" : job.started != nil ? "clock" : "circle.fill")
+                        .font(.caption).foregroundStyle(tint)
+                    Text(job.label).fontWeight(.semibold).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let start = job.started {
+                        TimelineView(.periodic(from: .now, by: 1)) { tick in
+                            Text(clock(Int(tick.date.timeIntervalSince1970 - start)))
+                                .monospacedDigit().foregroundStyle(.primary)
+                        }.help("Time in this phase")
+                    } else if let seconds = job.age {
+                        Text(clock(seconds)).monospacedDigit().foregroundStyle(.secondary)
+                            .help("Total elapsed time")
+                    }
+                    Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text(job.stage ?? job.status).foregroundStyle(tint).fontWeight(.medium)
+                    if compact, let provider = job.provider {
+                        Text(provider.components(separatedBy: ":")[0]).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !compact, let head = job.head {
+                        Text(head).monospaced().foregroundStyle(.secondary)
+                    }
+                    if compact, let step = job.step, let total = job.total {
+                        Text("Pass \(step)/\(total)").monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }.font(.caption)
+                if !compact && !job.detail.isEmpty {
+                    Text(job.detail).font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                if let step = job.step, let total = job.total, total > 1 {
+                    HStack(spacing: 3) {
+                        ForEach(1...total, id: \.self) { n in
+                            Capsule().fill(Color.teal.opacity(n < step ? 1 : n == step ? 0.55 : 0.14))
+                                .frame(height: 3)
+                        }
+                    }.accessibilityLabel("Pass \(step) of \(total)")
+                }
+            }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Open \(job.label) on GitHub")
+    }
+}
+
+private struct JobGroup: View {
+    let title: String
+    let jobs: [Snapshot.Job]
+    var compact = false
+
+    var body: some View {
+        if !jobs.isEmpty {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("\(title) · \(jobs.count)").font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ForEach(jobs, id: \.identity) { job in
+                    JobCard(job: job, compact: compact)
+                }
+            }
+        }
+    }
+}
+
+private struct Quotas: View {
+    let data: Snapshot
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(data.quota_age).font(.caption).foregroundStyle(.secondary)
+            ForEach(Array(data.rows.enumerated()), id: \.offset) { index, row in
+                VStack(alignment: .leading, spacing: 4) {
+                    if index == 0 || data.rows[index - 1].label != row.label {
+                        if index > 0 { Divider().padding(.bottom, 4) }
+                        Text(row.label).fontWeight(.semibold)
+                    }
+                    HStack {
+                        Text(row.window).foregroundStyle(.secondary)
+                        Spacer()
+                        if let value = row.remaining {
+                            Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                            Text("left")
+                        }
+                    }.font(.caption)
+                    if let value = row.remaining {
+                        ProgressView(value: value).tint(value <= (data.reserve ?? 0.1) ? .orange : .teal)
+                    }
+                    let note = [row.reason == "ready" ? "" : row.reason, row.hint]
+                        .filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
+                    if let health = row.health { ProviderHealth(health: health) }
+                }
+            }
+        }
+    }
+}
+
 struct Panel: View {
     @ObservedObject var model: StateModel
+    @AppStorage("showJobs") private var showJobs = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 9) {
                 if let url = Bundle.main.url(forResource: "quill", withExtension: "png"),
                    let image = NSImage(contentsOf: url) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(width: 46, height: 46)
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: 42, height: 42)
                 }
-                VStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("CuttleCouncil").font(.headline)
-                    Text(model.snapshot?.subtitle ?? "Local PR supervisor").font(.caption).foregroundStyle(.secondary)
+                    Text(model.snapshot?.subtitle ?? "Local PR supervisor")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
+                Button { Task { await model.update() } } label: {
+                    Image(systemName: "arrow.clockwise")
+                }.buttonStyle(.borderless).disabled(model.busy)
+                    .accessibilityLabel("Refresh jobs").help("Refresh jobs now")
             }
             if model.error {
-                Text("Couldn’t read the service. Check cuttlecouncil status in Terminal.")
-                    .foregroundStyle(.orange)
+                Text("Couldn’t read the service. Displayed data may be stale.").foregroundStyle(.orange)
+            }
+            if model.snapshot == nil && model.error {
+                Button("Quit") { NSApplication.shared.terminate(nil) }
             }
             if let data = model.snapshot {
-                HStack {
-                    Circle().fill(data.paused ? Color.orange : data.status == "idle" || data.status == "busy" ? .mint : .red).frame(width: 8)
-                    Text("\(data.status.capitalized) · \(data.active) pending")
+                let running = (data.jobs ?? []).filter(\.isRunning)
+                let waiting = (data.jobs ?? []).filter { !$0.isRunning }
+                let holds = data.holds ?? []
+                Picker("View", selection: $showJobs) {
+                    Text("Overview").tag(false)
+                    Text("Jobs (\(data.active))").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                HStack(spacing: 6) {
+                    Circle().fill(data.paused ? Color.orange :
+                        ["idle", "busy"].contains(data.status) ? .teal : .red).frame(width: 7, height: 7)
+                    if data.paused || !["idle", "busy"].contains(data.status) {
+                        Text(data.status.capitalized)
+                    }
+                    Text("\(running.count) running · \(waiting.count) pending")
+                        .fontWeight(.medium).monospacedDigit()
                     Spacer()
                     Text(data.poll).foregroundStyle(.secondary)
                 }.font(.caption)
                 Divider()
-                Text(data.quota_age).font(.caption).foregroundStyle(.secondary)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(data.rows.enumerated()), id: \.offset) { index, row in
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    if index == 0 || data.rows[index - 1].label != row.label {
-                                        Text(row.label).fontWeight(.medium).lineLimit(2)
-                                    }
-                                    Text(row.window).foregroundStyle(.secondary)
-                                    Spacer()
-                                    if let value = row.remaining {
-                                        Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                                        Text("left")
-                                    }
-                                }
-                                if let value = row.remaining {
-                                    ProgressView(value: value).tint(value <= (data.reserve ?? 0.1) ? .orange : .teal)
-                                }
-                                let note = [row.reason == "ready" ? "" : row.reason, row.hint]
-                                    .filter { !$0.isEmpty }.joined(separator: " · ")
-                                if !note.isEmpty {
-                                    Text(note).foregroundStyle(.secondary).font(.caption)
-                                }
-                                if let health = row.health {
-                                    ProviderHealth(health: health)
-                                }
+                    VStack(alignment: .leading, spacing: 14) {
+                        if showJobs {
+                            if data.active == 0 {
+                                Label("Queue empty", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                             }
-                        }
-                        Divider()
-                        ForEach(Array(data.recent.enumerated()), id: \.offset) { _, job in
-                            Link(destination: job.url) {
-                                VStack(alignment: .leading) {
+                            JobGroup(title: "Running", jobs: running)
+                            JobGroup(title: "Pending", jobs: waiting)
+                            JobGroup(title: "Needs attention", jobs: holds)
+                            JobGroup(title: "Recent", jobs: data.history ?? data.recent)
+                        } else {
+                            JobGroup(title: "Running", jobs: running, compact: true)
+                            if !waiting.isEmpty || !holds.isEmpty {
+                                Button { showJobs = true } label: {
                                     HStack {
-                                        Text(job.label).fontWeight(.medium)
+                                        if !waiting.isEmpty { Text("\(waiting.count) pending") }
+                                        if !holds.isEmpty {
+                                            Label("\(holds.count) on hold", systemImage: "shield")
+                                                .foregroundStyle(.orange)
+                                        }
                                         Spacer()
-                                        Text(job.status)
-                                        Image(systemName: "arrow.up.right")
-                                    }
-                                    if !job.detail.isEmpty {
-                                        Text(job.detail).lineLimit(2).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }.buttonStyle(.plain)
+                                        Text("View jobs")
+                                        Image(systemName: "chevron.right")
+                                    }.font(.caption.weight(.medium)).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            }
+                            Quotas(data: data)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 420)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
+                }.frame(height: min(410, (NSScreen.main?.visibleFrame.height ?? 800) - 234))
+                    .id(showJobs)
                 Divider()
                 HStack {
                     Button(data.paused ? "Resume" : "Pause") {
                         Task { await model.update(data.paused ? "resume" : "pause") }
                     }
-                    Button("Refresh quotas") { Task { await model.update("quota") } }
-                }.disabled(model.busy)
+                    .disabled(model.busy)
+                    Button("Refresh quotas") { Task { await model.update("quota") } }.disabled(model.busy)
+                    Spacer()
+                    Button("Quit") { NSApplication.shared.terminate(nil) }
+                        .help("Quitting leaves the supervisor running")
+                }
             }
-            HStack {
-                Text("Quitting leaves reviews running.").foregroundStyle(.secondary).font(.caption)
-                Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }
+        }.padding(15).frame(width: 398)
+        .task {
+            while !Task.isCancelled {
+                await model.update()
+                do { try await Task.sleep(for: .seconds(5)) } catch { break }
             }
-        }.padding(16).frame(width: 360)
+        }
     }
 }
 
