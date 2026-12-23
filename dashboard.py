@@ -122,6 +122,8 @@ def provider_rows(name, entry, signal, stamp, now):
 
 
 def phase(job):
+    if job["status"] == "queued" and job.get("fetch_pending"):
+        return "fetch"
     if job["status"] == "queued" and job.get("poll_deferred"):
         return "poll"
     if job["status"] == "queued" and job.get("ci_deferred") and not job.get("chunks"):
@@ -138,6 +140,7 @@ def progress(job, now):
     current = phase(job)
     if current:
         reason = {
+            "fetch": "Git fetch retry on next poll",
             "ci": "CI grace",
             "poll": "Waiting for GitHub poll",
             "queue": "Awaiting worker",
@@ -154,6 +157,7 @@ def progress(job, now):
         f"{label} {duration(seconds[key])}"
         for key, label in (
             ("queue", "Queue"),
+            ("fetch", "Git"),
             ("ci", "CI"),
             ("model", "CLI"),
             ("provider", "Hold"),
@@ -172,12 +176,13 @@ def job_row(job, slug, now):
     timing = job.get("seconds", {})
     elapsed = sum(
         timing.get(k, 0)
-        for k in ("queue", "ci", "poll", "review", "publish", "provider")
+        for k in ("queue", "fetch", "ci", "poll", "review", "publish", "provider")
     )
     updated = job.get("updated", now)
     phase_age = max(0, int(now - updated)) if current else 0
     elapsed += phase_age
     stage = {
+        "fetch": "Git fetch retry on next poll",
         "review": live.get("stage", "Planning review"),
         "ci": "CI grace",
         "queue": "Awaiting worker",

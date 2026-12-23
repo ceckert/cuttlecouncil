@@ -111,6 +111,10 @@ def origin(directory):
     return slug
 
 
+class CommitFetchFailed(r.Failure):
+    """Only the object fetch before planning is eligible for a second try."""
+
+
 def ensure_commits(repo, base, head, directory):
     if origin(directory) != repo:
         raise r.Failure("unexpected origin")
@@ -119,21 +123,24 @@ def ensure_commits(repo, base, head, directory):
         r.rev(base, cwd=directory)
     except r.Failure:
         # Fetch objects only. Do not check out a branch or change local tracking refs.
-        r.run(
-            [
-                "git",
-                "fetch",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-recurse-submodules",
-                "--no-auto-maintenance",
-                "origin",
-                base,
-                head,
-            ],
-            cwd=directory,
-            env=dict(r.environment(), GIT_TERMINAL_PROMPT="0"),
-        )
+        try:
+            r.run(
+                [
+                    "git",
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--no-recurse-submodules",
+                    "--no-auto-maintenance",
+                    "origin",
+                    base,
+                    head,
+                ],
+                cwd=directory,
+                env=dict(r.environment(), GIT_TERMINAL_PROMPT="0"),
+            )
+        except r.Failure as exc:
+            raise CommitFetchFailed("Git fetch failed") from exc
     return r.git("merge-base", base, head, cwd=directory).decode().strip()
 
 
@@ -372,6 +379,7 @@ def execute(path, config, guard=None):
     if not publishing:
         record(path, job, "running")
         job.pop("poll_deferred", None)
+        job.pop("fetch_pending", None)
     try:
         if publishing:
             status = job.get("review_result", "findings")
@@ -402,6 +410,13 @@ def execute(path, config, guard=None):
                 job["url"] = url
         job.pop("error", None)
         job.pop("retry_after", None)
+    except CommitFetchFailed as exc:
+        if not job.get("fetch_deferred") and not job.get("chunks"):
+            job.update(fetch_deferred=True, fetch_pending=True)
+            record(path, job, "queued")
+            return "fetch_deferred"
+        job["error"] = str(exc)
+        status = "incomplete"
     except r.SecurityHold as exc:
         status = (
             "inspection_required"
@@ -554,7 +569,7 @@ def tick(config, seed=False):
 
 
 def run_batch(paths, config, latest):
-    """Refill free workers in arrival order. Recheck CI grace only on a later poll."""
+    """Refill free workers in arrival order. Recheck deferrals on a later poll."""
     width = max(1, len({p.partition(":")[0] for p in config.get("providers", [])}))
     snapshot = latest.snapshot
     pending = iter(paths)
@@ -564,7 +579,7 @@ def run_batch(paths, config, latest):
     seen = set()
     deferred_on = {}
     # Reserve before submission so concurrent workers cannot overrun the cap.
-    # Only a fresh CI deferral returns a slot.
+    # Only pre-review deferrals return a slot.
     remaining = 6
     # Drain periodically so service upgrades and source approvals can obtain
     # the supervisor lock even with a continuous stream of new revisions.
@@ -613,7 +628,7 @@ def run_batch(paths, config, latest):
             for future in done:
                 path = active.pop(future)
                 outcome = future.result()
-                if outcome == "ci_deferred":
+                if outcome in ("ci_deferred", "fetch_deferred"):
                     deferred_on[path] = latest.snapshot
                     remaining += 1
                 elif outcome == "waiting":

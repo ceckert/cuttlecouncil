@@ -113,6 +113,58 @@ class Discovery(unittest.TestCase):
         poll.assert_not_called()
         self.assertEqual(s.load(s.jobfile("widget", self.first))["status"], "baseline")
 
+    def test_fetch_retry_requires_a_new_successful_poll_and_is_bounded(self):
+        path = s.jobfile("widget", self.first)
+        with patch.object(s, "origin", return_value="example/widget"), patch.object(
+            s.r, "rev", side_effect=s.r.Failure("missing")
+        ), patch.object(
+            s.r, "run", side_effect=s.r.Failure("git exited 128")
+        ) as fetch, patch.object(s.planner, "plan") as plan:
+            s.tick(self.config)
+            job = s.load(path)
+            self.assertEqual(job["status"], "queued")
+            self.assertIn("Git fetch", s.dashboard.progress(job, job["updated"]))
+            self.fetch.side_effect = OSError("offline")
+            s.tick(self.config)
+            self.assertEqual(fetch.call_count, 1)
+            self.fetch.side_effect = None
+            s.tick(self.config)
+            s.tick(self.config)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(s.load(path)["status"], "incomplete")
+            self.assertEqual(s.load(path)["error"], "Git fetch failed")
+            plan.assert_not_called()
+
+    def test_fetch_retry_rechecks_head_and_preserves_ci_grace(self):
+        path = s.jobfile("widget", self.first)
+        with patch.object(s, "handle_pr", side_effect=[
+            s.CommitFetchFailed(), "ci_deferred", "clear"
+        ]) as handle:
+            for expected in ("queued", "queued", "clear"):
+                s.tick(self.config)
+                self.assertEqual(s.load(path)["status"], expected)
+            self.assertEqual(handle.call_count, 3)
+            self.assertNotIn("fetch_pending", s.load(path))
+            self.assertIn("fetch", s.load(path)["seconds"])
+
+    def test_fetch_deferral_expires_with_head(self):
+        with patch.object(s, "handle_pr", side_effect=s.CommitFetchFailed) as handle:
+            s.tick(self.config)
+            self.fetch.return_value = []
+            s.tick(self.config)
+            handle.assert_called_once()
+            path = s.jobfile("widget", self.first)
+            self.assertEqual(s.load(path)["status"], "superseded")
+
+    def test_wrong_origin_never_retries(self):
+        with patch.object(s, "origin", return_value="other/widget"), patch.object(
+            s.r, "run"
+        ) as fetch:
+            s.tick(self.config)
+            path = s.jobfile("widget", self.first)
+            self.assertEqual(s.load(path)["status"], "incomplete")
+            fetch.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
