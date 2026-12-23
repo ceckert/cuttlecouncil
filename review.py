@@ -702,7 +702,7 @@ def read_patch(base, head, *, repo=None, approved=None):
         head,
         cwd=repo,
     )
-    if not diff or len(diff) > 4 * LIMIT or b"Binary files " in diff:
+    if not diff or len(diff) > 4 * LIMIT or re.search(rb"^Binary files ", diff, re.M):
         raise Failure("empty, oversized or binary patch")
     if any(p.split("/")[-1] == "go.sum" for p in paths):
         with tempfile.TemporaryDirectory() as cwd:
