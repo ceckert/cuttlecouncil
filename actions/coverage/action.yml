@@ -1,0 +1,27 @@
+name: Collect changed-line coverage
+description: Run affected Go packages and related Vitest tests on a disposable Ubuntu runner
+inputs:
+  smoke-file:
+    description: Tracked Go source with tests to measure when the workflow itself changes
+    required: true
+  vitest-workspaces:
+    description: Space-separated workspace roots with Vitest and the locked V8 provider
+    default: ''
+    required: false
+runs:
+  using: composite
+  steps:
+    - id: collect
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        SMOKE_FILE: ${{ inputs.smoke-file }}
+        VITEST_WORKSPACES: ${{ inputs.vitest-workspaces }}
+      run: python3 -IB "$ACTION_DIR/collect.py"
+    - if: steps.collect.outputs.measured == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: council-lines
+        path: ${{ runner.temp }}/lcov.info
+        retention-days: 3
+        if-no-files-found: error
