@@ -109,6 +109,52 @@ class Evidence(unittest.TestCase):
         self.assertEqual(len(job["findings"]), 1)
         post.assert_called_once()
 
+    def full_panel(self, replacement):
+        together = threading.Barrier(3, timeout=5)
+        roles = ("correctness", "regression", "resilience")
+        calls = []
+        active = set()
+        lock = threading.Lock()
+
+        def answer(provider, model, prompt, cwd, *args):
+            with lock:
+                self.assertNotIn(provider, active)
+                active.add(provider)
+                calls.append((provider, prompt))
+                first_wave = len(calls) <= 3
+            try:
+                if not first_wave:
+                    return replacement
+                together.wait()
+                return self.bad_quote() if "correctness" in prompt else []
+            finally:
+                with lock:
+                    active.remove(provider)
+
+        job, post = self.run_review(answer, roles=roles)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len({c[0] for c in calls[:3]}), 3)
+        first = next(c for c in calls[:3] if "correctness" in c[1])
+        self.assertNotEqual(first[0], calls[-1][0])
+        self.assertEqual(first[1], calls[-1][1])
+        return job, post
+
+    def test_full_panel_can_independently_recover_a_citation(self):
+        job, post = self.full_panel([self.finding])
+        self.assertEqual(job["status"], "posted")
+        self.assertEqual(job["evidence_retry"], "verified")
+        self.assertEqual(len(job["reviewers"]), 3)
+        self.assertEqual(len(set(job["reviewers"])), 2)
+        self.assertEqual(len(job["findings"]), 1)
+        self.assertTrue(job["complete"])
+        post.assert_called_once()
+
+    def test_full_panel_cannot_recover_with_a_clean_answer(self):
+        job, post = self.full_panel([])
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(job["evidence_retry"], "unconfirmed")
+        post.assert_not_called()
+
     def test_simultaneous_bad_evidence_stays_incomplete(self):
         together = threading.Barrier(2, timeout=5)
 
