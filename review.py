@@ -209,14 +209,14 @@ def environment():
     }
 
 
-def auth(provider, cwd, *, report_timeout=False):
+def auth(provider, cwd, *, report_timeout=False, timeout=15):
     commands = {
         "codex": ["codex", "login", "status"],
         "claude": ["claude", "--restricted", "auth", "status", "--json"],
         "agy": ["agy", "login", "--status"],
     }
     try:
-        out, err = run(commands[provider], env=environment(), cwd=cwd, timeout=15)
+        out, err = run(commands[provider], env=environment(), cwd=cwd, timeout=timeout)
         if provider == "codex":
             return b"Logged in using ChatGPT" in (out + err).splitlines()
         if provider == "claude":
@@ -240,6 +240,25 @@ def auth(provider, cwd, *, report_timeout=False):
         return False
     except (Failure, OSError, ValueError, AttributeError):
         return False
+
+
+def agy_args(schema, timeout):
+    return [
+        "agy",
+        "--no-server",
+        "--sandbox",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--disable-slash-commands",
+        "--print-timeout",
+        f"{timeout}s",
+        "--json-schema",
+        schema,
+        "--settings",
+        '{"toolPermission":"strict","useG1Credits":false}',
+    ]
 
 
 def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium"):
@@ -292,22 +311,7 @@ def invoke(provider, model, prompt, cwd, on_event, metadata=None, effort="medium
             # Progress lines during thinking tell a slow answer from a hung call.
             "--include-partial-messages",
         ],
-        "agy": [
-            "agy",
-            "--no-server",
-            "--sandbox",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--disable-slash-commands",
-            "--print-timeout",
-            f"{AGY_PRINT_TIMEOUT}s",
-            "--json-schema",
-            REVIEW_SCHEMA,
-            "--settings",
-            '{"toolPermission":"strict","useG1Credits":false}',
-        ],
+        "agy": agy_args(REVIEW_SCHEMA, AGY_PRINT_TIMEOUT),
     }[provider]
     if provider == "codex":
         args[-1:-1] = ["-c", f'model_reasoning_effort="{effort}"']
@@ -424,7 +428,7 @@ def _raise_agy_failure(result, stream_error, agy_error):
     raise Failure("agy returned no successful review")
 
 
-def _parse_agy_output(out, err, metadata):
+def _parse_agy_output(out, err, metadata, *, field="findings"):
     result = None
     stream_error = None
     bad_json = False
@@ -451,10 +455,14 @@ def _parse_agy_output(out, err, metadata):
             elif isinstance(detail, dict):
                 stream_error = detail.get("message") or detail.get("error")
         elif kind == "result":
+            if field != "findings" and result is not None:
+                raise InvalidReview("multiple classifier results")
             payload = event.get("result")
             if isinstance(payload, dict):
                 result = payload
     agy_error = _parse_agy_error(err)
+    if field != "findings" and (agy_error or stream_error is not None or bad_json):
+        raise InvalidReview("invalid classifier stream")
     if result is None:
         if agy_error or stream_error:
             _raise_agy_failure(None, stream_error, agy_error)
@@ -466,7 +474,7 @@ def _parse_agy_output(out, err, metadata):
         _raise_agy_failure(result, stream_error, agy_error)
     structured = result.get("structured_output")
     if structured is not None:
-        if not isinstance(structured, dict) or "findings" not in structured:
+        if not isinstance(structured, dict) or field not in structured:
             raise InvalidReview("invalid structured review format")
         return structured, None
     answer = result.get("response")
@@ -972,7 +980,7 @@ def number_patch(diff):
     return parts
 
 
-def scan(text, cwd, *, paths=(), **details):
+def scan(text, cwd, *, paths=(), timeout=30, **details):
     try:
         code, report = run(
             [
@@ -988,7 +996,7 @@ def scan(text, cwd, *, paths=(), **details):
             data=text.encode(),
             cwd=cwd,
             env=environment(),
-            timeout=30,
+            timeout=timeout,
             with_status=True,
         )
     except (OSError, Failure):

@@ -26,6 +26,7 @@ RUNTIME = (
     "planner.py",
     "context_index.py",
     "services.py",
+    "shadow.py",
     "dashboard.py",
     "updates.py",
 )

@@ -84,8 +84,8 @@ def codex_usage(cwd):
                 proc.kill()
 
 
-def agy_usage(cwd):
-    raw, _ = r.run(["agy", "usage", "--json"], cwd=cwd, env=r.environment(), timeout=20)
+def agy_usage(cwd, *, timeout=20):
+    raw, _ = r.run(["agy", "usage", "--json"], cwd=cwd, env=r.environment(), timeout=timeout)
     response = json.loads(raw)
     if (
         response.get("status") != "SUCCESS"
@@ -343,6 +343,25 @@ def apply_signals(state, signals, digest, notify):
 # is still eligible later, so wait for it before dropping an optional role.
 _changed = threading.Condition()
 _running = {}  # provider family -> review digest
+
+
+def try_shadow():
+    """Never wait for a production slot. The caller also owns supervisor.lock."""
+    if not _changed.acquire(blocking=False):
+        return False
+    try:
+        if _running:
+            return False
+        _running["agy"] = "shadow"
+        return True
+    finally:
+        _changed.release()
+
+
+def end_shadow():
+    with _changed:
+        del _running["agy"]
+        _changed.notify_all()
 
 
 def read_state(file):
