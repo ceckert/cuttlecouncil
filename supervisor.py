@@ -172,12 +172,17 @@ def handle_pr(repo, job, config, guard=None, report=None):
     findings = {}
     job.update(policy=followup.policy(config, repo), complete=False)
 
-    def claim_evidence_retry():
-        # One budget for this head, shared by every chunk and role.
-        if job.get("evidence_retry"):
-            return False
-        job["evidence_retry"] = "unconfirmed"
-        return True
+    lock = threading.Lock()
+    retry_owner = None
+
+    def claim_evidence_retry(step):
+        nonlocal retry_owner
+        with lock:
+            if job.get("evidence_retry"):
+                return False
+            retry_owner = step
+            job["evidence_retry"] = "unconfirmed"
+            return True
 
     def select(paths, raw):
         job["scope"], selected = followup.select(ROOT, config, job, paths, raw)
@@ -195,44 +200,84 @@ def handle_pr(repo, job, config, guard=None, report=None):
         )
         job["chunks"] = len(parts)
         for index, (prompt, anchors) in enumerate(parts, 1):
-            used = set()
-            for position, seat in enumerate(plan["seats"], 1):
-                activity = dict(
-                    chunk=index,
-                    role=seat["role"],
-                    step=(index - 1) * len(plan["seats"]) + position,
-                    total=len(parts) * len(plan["seats"]),
-                )
-                try:
-                    if guard:
-                        guard()
-                    review = routing.dispatch(
+            seats = plan["seats"]
+            claimed = set()
+            timings = [{} for _ in seats]
+
+            def run_seat(position, seat):
+                step = (index - 1) * len(seats) + position
+
+                def progress(**fields):
+                    if report:
+                        with lock:
+                            report(
+                                chunk=index,
+                                role=seat["role"],
+                                step=step,
+                                total=len(parts) * len(seats),
+                                **fields,
+                            )
+
+                if guard:
+                    guard()
+                with tempfile.TemporaryDirectory() as private:
+                    result = routing.dispatch(
                         config,
                         ROOT,
                         planner.instruction(plan, seat) + prompt,
-                        cwd,
+                        private,
                         save,
                         guard=guard,
-                        claim_evidence_retry=claim_evidence_retry,
-                        activity=partial(report, **activity) if report else None,
-                        timing=job.setdefault("seconds", {}),
+                        claim_evidence_retry=partial(claim_evidence_retry, step),
+                        activity=progress,
+                        timing=timings[position - 1],
                         effort=plan["depth"],
                         preferred=seat["preferred"],
-                        excluded=used,
+                        claimed=claimed,
                         anchors=anchors,
                         scope=config["slugs"][repo],
                         notify=lambda message: notify(config, message),
                     )
-                except PollUnavailable:
-                    if job.get("evidence_retry") == "unconfirmed":
-                        # A later ordinary dispatch could lose the evidence requirement.
-                        raise publish.UnverifiedEvidence(
-                            "GitHub poll unavailable during evidence retry"
+                with lock:
+                    if retry_owner == step:
+                        job["evidence_retry"] = "verified"
+                return result
+
+            # Never skip the correctness pass. Collect every exception before
+            # deciding whether a quota deferral is recoverable.
+            capacity = config.get("pass_capacity", lambda: len(config["providers"]))()
+            width = max(1, min(capacity, len(seats), 3))
+            results = []
+            with futures.ThreadPoolExecutor(max_workers=width) as pool:
+                for offset in range(0, len(seats), width):
+                    wave = [
+                        pool.submit(run_seat, i + 1, seats[i])
+                        for i in range(offset, min(offset + width, len(seats)))
+                    ]
+                    errors = [f.exception() for f in wave]
+                    for i in range(offset, offset + len(wave)):
+                        timing = job.setdefault("seconds", {})
+                        timing["model"] = timing.get("model", 0) + timings[i].get(
+                            "model", 0
                         )
-                    raise
-                except routing.Deferred:
-                    if not used:
-                        raise
+                    for error in errors:
+                        if error and not isinstance(
+                            error, (routing.Deferred, PollUnavailable)
+                        ):
+                            raise error
+                    if retry_owner and job.get("evidence_retry") == "unconfirmed":
+                        raise publish.UnverifiedEvidence(
+                            "evidence retry did not complete"
+                        )
+                    for i, future in enumerate(wave, offset):
+                        try:
+                            results.append(future.result())
+                        except routing.Deferred:
+                            if i == 0:
+                                raise
+                            results.append(None)
+            for seat, review in zip(seats, results):
+                if review is None:
                     job["skipped"].append(
                         dict(
                             chunk=index,
@@ -241,9 +286,6 @@ def handle_pr(repo, job, config, guard=None, report=None):
                         )
                     )
                     continue
-                if job.get("evidence_retry") == "unconfirmed":
-                    job["evidence_retry"] = "verified"
-                used.add(review["provider"].split(":")[0])
                 job["reviewers"].append(review["provider"])
                 job["models"].append(
                     dict(review.get("metadata", {}), chunk=index, role=seat["role"])
@@ -517,6 +559,8 @@ def run_batch(paths, config, latest):
     snapshot = latest.snapshot
     pending = iter(paths)
     active = {}
+    # Offer spare capacity only to a lone revision. Re-evaluate each chunk.
+    config = dict(config, pass_capacity=lambda: width if len(active) <= 1 else 1)
     seen = set()
     deferred_on = {}
     # Reserve before submission so concurrent workers cannot overrun the cap.

@@ -339,23 +339,31 @@ def favor_speed(state, signals, bucket):
         )
 
 
-def reserve(config, root, pool, cwd, save, digest, preferred, anchors, notify, bucket):
+def reserve(
+    config, root, pool, cwd, save, digest, preferred, anchors, notify, bucket, claimed
+):
     file = root / "routing.json"
     cache = root / (digest + ".review.json")
     with _changed:
         while not (root / "paused").exists():
+            # Reserve a family for the entire chunk, including cache hits.
+            # Failures release their claim before another provider is tried.
+            eligible = [p for p in pool if p.partition(":")[0] not in claimed]
+            if not eligible:
+                raise Deferred("no distinct provider available")
             if cache.exists():
                 cached = read_state(cache)
                 # A verified cache entry is bound to the full prompt and scope.
-                if cached["provider"] in pool and (
+                if cached["provider"] in eligible and (
                     not isinstance(anchors, dict)
                     or cached.get("evidence_checked") is True
                 ):
                     if anchors is not None:
                         publish.validate(cached["findings"], anchors)
+                    claimed.add(cached["provider"].partition(":")[0])
                     return None, cached
 
-            free = [p for p in pool if p.partition(":")[0] not in _running]
+            free = [p for p in eligible if p.partition(":")[0] not in _running]
             if not free or digest in _running.values():
                 _changed.wait()
                 continue
@@ -375,9 +383,10 @@ def reserve(config, root, pool, cwd, save, digest, preferred, anchors, notify, b
             if (root / "paused").exists():
                 break
             if selected is not None:
+                claimed.add(selected.partition(":")[0])
                 _running[selected.partition(":")[0]] = digest
                 return selected, None
-            if len(free) == len(pool):
+            if len(free) == len(eligible):
                 break
             # Re-read state and probe again after a busy provider finishes.
             _changed.wait()
@@ -394,6 +403,7 @@ def dispatch(
     effort="medium",
     preferred=None,
     excluded=(),
+    claimed=None,
     anchors=None,
     scope="",
     notify=None,
@@ -409,6 +419,8 @@ def dispatch(
         (scope + "\0" + effort + "\0" + prompt).encode()
     ).hexdigest()
     recovery = None
+    if claimed is None:
+        claimed = set()
     while pool:
         if activity:
             activity(stage="Selecting provider")
@@ -424,6 +436,7 @@ def dispatch(
                 anchors,
                 notify,
                 latency_bucket(effort, len(prompt.encode())),
+                claimed,
             )
         except Deferred:
             if recovery:
@@ -434,6 +447,7 @@ def dispatch(
                 recovery.check_replacement(cached["findings"])
             return cached
         provider = selected.partition(":")[0]
+        response = None
         try:
             # A provider wait or failover may span a background GitHub poll.
             if guard:
@@ -472,6 +486,8 @@ def dispatch(
             raise
         finally:
             with _changed:
+                if response is None:
+                    claimed.discard(provider)
                 del _running[provider]
                 _changed.notify_all()
         pool = [key for key in pool if key.partition(":")[0] != provider]
