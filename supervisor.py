@@ -709,6 +709,115 @@ def setup(paths):
     print(launcher, CONFIG)
 
 
+def matches_revision(pr, slug, author, number, sha):
+    return (
+        bool(author)
+        and pr["state"] == "open"
+        and pr["draft"] is False
+        and pr["number"] == number
+        and pr["user"]["login"] == author
+        and pr["base"]["repo"]["full_name"] == slug
+        and pr["head"]["repo"]["full_name"] == slug
+        and pr["head"]["sha"] == sha
+        and re.fullmatch("[0-9a-f]{40}", pr["base"]["sha"])
+    )
+
+
+def diagnose(config, number, sha):
+    """Bounded, read-only evidence for a copied handoff. No provider or job writes."""
+    if not re.fullmatch("[1-9][0-9]{0,11}", number) or not re.fullmatch(
+        "[0-9a-f]{40}", sha
+    ):
+        return dict(action="stop", reason="Invalid revision")
+    number = int(number)
+    matches = [
+        (repo, path)
+        for repo in config["repos"]
+        if (path := jobfile(repo, dict(number=number, headRefOid=sha))).is_file()
+    ]
+    if len(matches) != 1:
+        return dict(action="stop", reason="Missing or ambiguous job")
+    repo, path = matches[0]
+    job = load(path)
+    if (
+        job.get("kind") != "review"
+        or job.get("repo") != repo
+        or job.get("number") != number
+        or job.get("head") != sha
+    ):
+        return dict(action="stop", reason="Job identity mismatch")
+    slug = config["slugs"][repo]
+    endpoint = f"repos/{slug}/pulls/{number}"
+    author = publish.api("user")["login"]
+    pr = publish.api(endpoint)
+    if not matches_revision(pr, slug, author, number, sha):
+        return dict(action="stop", reason="PR changed or no longer eligible")
+    status = job["status"]
+    if status not in (
+        "inspection_required",
+        "security_hold",
+        "interrupted",
+        "incomplete",
+        "posted",
+    ):
+        return dict(action="stop", reason="Refresh the job in CuttleCouncil")
+    data = dict(action="stop", number=number, head=sha, status=status)
+    if status == "inspection_required":
+        directory = config["repos"][repo]
+        if pr["base"]["sha"] != job["base"] or origin(directory) != slug:
+            return dict(action="stop", reason="Base or origin changed")
+        base = r.git("merge-base", job["base"], sha, cwd=directory).decode().strip()
+        if base != job["merge_base"]:
+            return dict(action="stop", reason="Merge base changed")
+        try:
+            r.read_patch(base, sha, repo=directory)
+        except r.InspectionRequired as hold:
+            # Raised only after both sides where present and the patch pass.
+            if hold.details["paths"] != job["security"]["paths"]:
+                return dict(action="stop", reason="Flagged paths changed")
+            data.update(
+                action="human_inspection",
+                flagged_paths=len(hold.details["paths"]),
+                scan="Committed versions where present and patch passed Gitleaks",
+                reason="Sensitive source filename. Inspect locally before release.",
+            )
+        except r.SecurityHold:
+            data.update(reason="Source checks blocked. Keep withheld.")
+        else:
+            data.update(reason="Could not reproduce the hold. Keep withheld.")
+    elif status == "security_hold":
+        data.update(reason="Hard hold. Keep withheld and inspect locally.")
+    elif status in ("incomplete", "interrupted"):
+        data.update(
+            reason=dashboard.failure_label(job), retry_option=dashboard.can_retry(job)
+        )
+    pages = publish.api(endpoint + "/reviews?per_page=100", paginate=True)
+    receipt = publish.receipt(pages, author, sha)
+    data["receipt"] = bool(receipt)
+    if receipt:
+        if (
+            status == "posted"
+            and job.get("findings")
+            and job.get("url")
+            and receipt.get("html_url") == job["url"]
+            and type(receipt.get("id")) is int
+            and "security" not in job
+        ):
+            data.update(action="repair", repository=slug, review_id=receipt["id"])
+        else:
+            return dict(action="stop", reason="Receipt already present")
+    elif status == "posted":
+        return dict(action="stop", reason="No matching submitted review")
+    current = publish.api(endpoint)
+    if (
+        not matches_revision(current, slug, author, number, sha)
+        or current["base"]["sha"] != pr["base"]["sha"]
+        or load(path) != job
+    ):
+        return dict(action="stop", reason="Revision or job changed during diagnosis")
+    return data
+
+
 def retry_current(config, job_id, updated):
     """One explicit retry of an unfinished, still-eligible revision."""
     with (ROOT / "supervisor.lock").open("a") as lock:
@@ -742,16 +851,7 @@ def retry_current(config, job_id, updated):
         if publish.receipt(pages, author, sha):
             return "Receipt already posted for this commit."
         pr = publish.api(endpoint)
-        if not (
-            pr["state"] == "open"
-            and pr["draft"] is False
-            and pr["number"] == number
-            and pr["user"]["login"] == author
-            and pr["base"]["repo"]["full_name"] == slug
-            and pr["head"]["repo"]["full_name"] == slug
-            and pr["head"]["sha"] == sha
-            and re.fullmatch("[0-9a-f]{40}", pr["base"]["sha"])
-        ):
+        if not matches_revision(pr, slug, author, number, sha):
             return "This PR is no longer eligible at that commit."
         if (ROOT / "paused").exists() or load(path) != job or load(CONFIG) != config:
             return "State changed. Refresh before retrying."
@@ -791,6 +891,7 @@ def main():
             "latest",
             "retry",
             "retry-current",
+            "diagnose",
             "inspect",
             "approve-source",
             "show",
@@ -842,6 +943,15 @@ def main():
             if action == "dashboard"
             else json.dumps(dashboard.waybar(data) if action == "waybar" else data)
         )
+    elif action == "diagnose":
+        if len(args.values) != 2:
+            p.error("diagnose PR_NUMBER FULL_HEAD_SHA")
+        os.environ["GIT_NO_LAZY_FETCH"] = "1"
+        try:
+            report = diagnose(config, *args.values)
+        except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+            report = dict(action="stop", reason="GitHub or local checks unavailable")
+        print(json.dumps(report, indent=2))
     elif action == "retry-current":
         if len(args.values) != 3 or args.values[-1] != "confirm":
             p.error("retry-current JOB_ID UPDATED confirm")
