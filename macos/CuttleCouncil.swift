@@ -11,7 +11,13 @@ struct Snapshot: Decodable, Sendable {
         let label, window, reason, hint: String
         let remaining: Double?
     }
+    struct Intervention: Decodable, Sendable {
+        let id, revision, advice, handoff: String
+        let retry: Bool
+    }
     struct Job: Decodable, Sendable {
+        let updated: Int?
+        let action: Intervention?
         let label, status, detail: String
         let url: URL
         let head, stage, provider: String?
@@ -28,14 +34,15 @@ struct Snapshot: Decodable, Sendable {
     let rows: [Row]
     let recent: [Job]
     let jobs, holds, blocked, history: [Job]?
+    var needsAttention: Bool { !(holds ?? []).isEmpty || !(blocked ?? []).isEmpty }
 }
 
 actor Supervisor {
-    func run(_ command: String) throws -> Data {
+    func run(_ command: String, _ arguments: [String] = []) throws -> Data {
         let process = Process()
         process.executableURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/bin/cuttlecouncil")
-        process.arguments = [command]
+        process.arguments = [command] + arguments
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -52,7 +59,22 @@ final class StateModel: ObservableObject {
     @Published var snapshot: Snapshot?
     @Published var error = false
     @Published var busy = false
+    @Published var notice: String?
     private let service = Supervisor()
+
+    func retry(_ action: Snapshot.Intervention, updated: Int) async {
+        guard !busy else { notice = "Refresh in progress. Try again."; return }
+        busy = true
+        notice = "Checking the current head and receipts…"
+        do {
+            let result = try await service.run("retry-current", [action.id, String(updated), "confirm"])
+            notice = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            notice = "Could not verify retry. Refresh jobs before trying again."
+        }
+        busy = false
+        await update()
+    }
 
     init() {
         Task {
@@ -166,6 +188,99 @@ private struct JobCard: View {
     }
 }
 
+private struct InterventionTools: View {
+    struct Inspection: Decodable {
+        struct Security: Decodable {
+            let paths: [String]?
+            let path, rule: String?
+            let input_line: Int?
+        }
+        let head, status: String
+        let security: Security?
+    }
+
+    @EnvironmentObject var model: StateModel
+    let job: Snapshot.Job
+    let action: Snapshot.Intervention
+    let updated: Int
+    @State private var expanded = false
+    @State private var preview = false
+    @State private var confirming = false
+    @State private var inspection = ""
+    @State private var copied = false
+
+    private func inspect() async {
+        do {
+            let data = try await Supervisor().run("inspect", [action.id])
+            let item = try JSONDecoder().decode(Inspection.self, from: data)
+            guard item.head == action.revision, item.status == job.status else {
+                inspection = "Job changed. Refresh the queue."
+                return
+            }
+            let metadata = item.security
+            var lines = [String]()
+            if let rule = metadata?.rule { lines.append("Rule · " + rule) }
+            if let line = metadata?.input_line { lines.append("Scanner input line \(line)") }
+            let paths = metadata?.paths ?? metadata?.path.map { [$0] } ?? []
+            // Quote filenames as data. Never interpret them as links or shell input.
+            for path in paths.prefix(5) { lines.append(String(reflecting: String(path.prefix(180)))) }
+            if paths.count > 5 { lines.append("More paths in local inspection") }
+            inspection = lines.isEmpty ? "No additional scanner metadata." : lines.joined(separator: "\n")
+        } catch {
+            inspection = "Unable to read local metadata."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Button(expanded ? "Hide" : "Inspect") {
+                    expanded.toggle()
+                    if !expanded { confirming = false; preview = false; inspection = "" }
+                }
+                if expanded {
+                    Button(preview ? "Hide handoff" : "Agent handoff") { preview.toggle() }
+                    if action.retry {
+                        Button("Retry…") { confirming = true }
+                            .disabled(model.busy || model.error || model.snapshot?.paused != false)
+                    }
+                }
+            }
+            if expanded {
+                Text(action.advice)
+                Text(action.revision).font(.caption2.monospaced()).textSelection(.enabled)
+                if job.isHeld {
+                    Button("Reveal local scanner details") { Task { await inspect() } }
+                    if !inspection.isEmpty {
+                        Text(verbatim: inspection).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                }
+                if preview {
+                    Text(verbatim: action.handoff).textSelection(.enabled)
+                    Button(copied ? "Copied" : "Copy handoff") {
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(action.handoff, forType: .string)
+                    }
+                    Text("Paste in a trusted CLI. Sending it uses your account.").foregroundStyle(.secondary)
+                }
+                if confirming {
+                    Text("Retry \(job.label) at \(action.revision.prefix(8)) once? A fresh review may use multiple subscription calls and post to GitHub.")
+                    HStack {
+                        Button("Cancel") { confirming = false }
+                        Button("Queue once") {
+                            confirming = false
+                            Task { await model.retry(action, updated: updated) }
+                        }.disabled(model.busy || model.error || model.snapshot?.paused != false)
+                    }
+                }
+            }
+        }
+        .controlSize(.small).font(.caption).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 9)
+        .onDisappear { expanded = false; preview = false; confirming = false; inspection = ""; copied = false }
+    }
+}
+
 private struct JobGroup: View {
     let title: String
     let jobs: [Snapshot.Job]
@@ -178,6 +293,10 @@ private struct JobGroup: View {
                     .foregroundStyle(.secondary)
                 ForEach(jobs, id: \.identity) { job in
                     JobCard(job: job, compact: compact)
+                    if let action = job.action, let updated = job.updated {
+                        InterventionTools(job: job, action: action, updated: updated)
+                            .id(action.id + String(updated))
+                    }
                 }
             }
         }
@@ -238,6 +357,13 @@ struct Panel: View {
                     Image(systemName: "arrow.clockwise")
                 }.buttonStyle(.borderless).disabled(model.busy)
                     .accessibilityLabel("Refresh jobs").help("Refresh jobs now")
+            }
+            if let notice = model.notice {
+                HStack {
+                    Text(notice).font(.caption)
+                    Spacer()
+                    Button("Dismiss") { model.notice = nil }.controlSize(.small)
+                }
             }
             if model.error {
                 Text("Couldn’t read the service. Displayed data may be stale.").foregroundStyle(.orange)
@@ -323,10 +449,11 @@ struct CuttleCouncil: App {
     @StateObject private var model = StateModel()
     var body: some Scene {
         MenuBarExtra {
-            Panel(model: model)
+            Panel(model: model).environmentObject(model)
         } label: {
             Image(systemName: model.error ? "exclamationmark.circle" :
-                    model.snapshot?.paused == true ? "pause.circle" : "eyes")
+                    model.snapshot?.paused == true ? "pause.circle" :
+                    model.snapshot?.needsAttention == true ? "exclamationmark.bubble" : "eyes")
             if let count = model.snapshot?.active, count > 0 { Text("\(count)") }
         }.menuBarExtraStyle(.window)
     }

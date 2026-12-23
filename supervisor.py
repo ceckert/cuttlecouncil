@@ -719,6 +719,60 @@ def setup(paths):
     print(launcher, CONFIG)
 
 
+def retry_current(config, job_id, updated):
+    """One explicit retry of an unfinished, still-eligible revision."""
+    with (ROOT / "supervisor.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return "Busy reviewing. Try again after this batch."
+        path = next(
+            (p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None
+        )
+        if not path or (ROOT / "paused").exists():
+            return "Job unavailable or service paused."
+        job = load(path)
+        repo, number, sha = job["repo"], job["number"], job["head"]
+        if (
+            repo not in config["repos"]
+            or type(number) is not int
+            or not re.fullmatch("[0-9a-f]{40}", sha)
+            or job_id != f"{repo}-{number}-{sha}"
+            or job.get("kind") != "review"
+            or str(job["updated"]) != updated
+            or not dashboard.can_retry(job)
+        ):
+            return "This job changed or cannot be retried here."
+        slug = config["slugs"][repo]
+        endpoint = f"repos/{slug}/pulls/{number}"
+        author = publish.api("user")["login"]
+        if not author:
+            return "Could not verify author."
+        pages = publish.api(endpoint + "/reviews?per_page=100", paginate=True)
+        if publish.receipt(pages, author, sha):
+            return "Receipt already posted for this commit."
+        pr = publish.api(endpoint)
+        if not (
+            pr["state"] == "open"
+            and pr["draft"] is False
+            and pr["number"] == number
+            and pr["user"]["login"] == author
+            and pr["base"]["repo"]["full_name"] == slug
+            and pr["head"]["repo"]["full_name"] == slug
+            and pr["head"]["sha"] == sha
+            and re.fullmatch("[0-9a-f]{40}", pr["base"]["sha"])
+        ):
+            return "This PR is no longer eligible at that commit."
+        if (ROOT / "paused").exists() or load(path) != job or load(CONFIG) != config:
+            return "State changed. Refresh before retrying."
+        # Keep per-head budgets, including any spent evidence retry.
+        job.update(operator_retry=True, base=pr["base"]["sha"])
+        for field in ("live", "error", "retry_after", "poll_deferred"):
+            job.pop(field, None)
+        record(path, job, "queued")
+        return "Queued once for the next eligible poll."
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
@@ -743,6 +797,7 @@ def main():
             "status",
             "latest",
             "retry",
+            "retry-current",
             "inspect",
             "approve-source",
             "show",
@@ -783,6 +838,10 @@ def main():
             if action == "dashboard"
             else json.dumps(dashboard.waybar(data) if action == "waybar" else data)
         )
+    elif action == "retry-current":
+        if len(args.values) != 3 or args.values[-1] != "confirm":
+            p.error("retry-current JOB_ID UPDATED confirm")
+        print(retry_current(config, *args.values[:2]))
     elif action == "service":
         services.install(ROOT)
     elif action in ("posting", "receipts", "ci-wait", "incremental"):
