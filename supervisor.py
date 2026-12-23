@@ -144,7 +144,7 @@ def inspect_pr(repo, job, config):
     return base, planner.plan(base, job["head"], slug, repo=directory)
 
 
-def handle_pr(repo, job, config, guard=None):
+def handle_pr(repo, job, config, guard=None, report=None):
     head = job["head"]
     base, plan = inspect_pr(repo, job, config)
     ci = plan["ci"]
@@ -167,6 +167,8 @@ def handle_pr(repo, job, config, guard=None):
     focus = (
         ("Pay particular attention to " + ", ".join(topics) + ".\n") if topics else ""
     )
+    if report:
+        report(stage="Scanning patch")
     findings = {}
     job.update(policy=followup.policy(config, repo), complete=False)
 
@@ -186,7 +188,13 @@ def handle_pr(repo, job, config, guard=None):
         job["chunks"] = len(parts)
         for index, (prompt, anchors) in enumerate(parts, 1):
             used = set()
-            for seat in plan["seats"]:
+            for position, seat in enumerate(plan["seats"], 1):
+                activity = dict(
+                    chunk=index,
+                    role=seat["role"],
+                    step=(index - 1) * len(plan["seats"]) + position,
+                    total=len(parts) * len(plan["seats"]),
+                )
                 try:
                     if guard:
                         guard()
@@ -198,6 +206,7 @@ def handle_pr(repo, job, config, guard=None):
                         save,
                         guard=guard,
                         claim_evidence_retry=claim_evidence_retry,
+                        activity=partial(report, **activity) if report else None,
                         timing=job.setdefault("seconds", {}),
                         effort=plan["depth"],
                         preferred=seat["preferred"],
@@ -301,6 +310,13 @@ class PollUnavailable(Exception):
 def execute(path, config, guard=None):
     job = load(path)
     repo = job["repo"]
+
+    def report(**fields):
+        # Preserve phase start time while exposing live state to local readers.
+        job["live"] = dict(since=int(time.time()), **fields)
+        save(path, job)
+
+    job.pop("live", None)
     publishing = job["status"] == "pending-post"
     if not publishing:
         record(path, job, "running")
@@ -311,7 +327,10 @@ def execute(path, config, guard=None):
         else:
             if guard:
                 guard()
-            status = handle_pr(repo, job, config, guard)
+            try:
+                status = handle_pr(repo, job, config, guard, report=report)
+            finally:
+                job.pop("live", None)
         if status == "ci_deferred":
             record(path, job, "queued")
             return status

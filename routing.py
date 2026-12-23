@@ -372,6 +372,7 @@ def dispatch(
     guard=None,
     timing=None,
     claim_evidence_retry=None,
+    activity=None,
 ):
     pool = [p for p in config["providers"] if p.split(":")[0] not in excluded]
     if not pool:
@@ -381,6 +382,8 @@ def dispatch(
     ).hexdigest()
     recovery = None
     while pool:
+        if activity:
+            activity(stage="Selecting provider")
         try:
             selected, cached = reserve(
                 config, root, pool, cwd, save, digest, preferred, anchors, notify
@@ -398,6 +401,11 @@ def dispatch(
             # A provider wait or failover may span a background GitHub poll.
             if guard:
                 guard()
+            if activity:
+                activity(
+                    stage="Evidence retry" if recovery else "Reviewing",
+                    provider=selected,
+                )
             response = attempt(
                 config,
                 root,

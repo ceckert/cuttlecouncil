@@ -41,7 +41,7 @@ class Discovery(unittest.TestCase):
 
         observed = []
 
-        def slow_review(repo, job, config, guard):
+        def slow_review(repo, job, config, guard, report=None):
             if job["head"] == self.new["headRefOid"]:
                 return "clear"
             self.fetch.return_value = [self.new]
