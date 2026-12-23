@@ -229,8 +229,11 @@ def main():
     modules, workspaces = select()
     data = b""
     if modules or workspaces:
-        with tempfile.TemporaryDirectory(dir="/tmp", ignore_cleanup_errors=True) as d:
-            reports = collect(Path(d), modules, workspaces)
+        # The disposable tree has two owners. Remove test-owned contents as
+        # their owner before the runner removes its own private parent.
+        tmp = Path(tempfile.mkdtemp(dir="/tmp"))
+        try:
+            reports = collect(tmp, modules, workspaces)
             data = encode(reports)
             print(
                 f"Measured {sum(map(len, reports.values()))} lines across {len(reports)} sources"
@@ -239,6 +242,26 @@ def main():
                 "diff", "--name-only", "-z", "origin/main...HEAD"
             ).split("\0") and not reports.get(os.environ["SMOKE_FILE"]):
                 raise ValueError("smoke test reported no lines")
+        finally:
+            # Python 3.12 TemporaryDirectory may attempt chmod on another
+            # user's directories even with ignore_cleanup_errors=True.
+            sp.run(
+                [
+                    "sudo",
+                    "-n",
+                    "-u",
+                    "nobody",
+                    "/usr/bin/find",
+                    tmp / "home",
+                    "-mindepth",
+                    "1",
+                    "-delete",
+                ],
+                cwd=tmp,
+                check=False,
+                stderr=sp.DEVNULL,
+            )
+            shutil.rmtree(tmp, ignore_errors=True)
     if data:
         path = Path(os.environ["RUNNER_TEMP"]) / "lcov.info"
         with path.open("xb") as stream:
