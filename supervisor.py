@@ -332,8 +332,9 @@ def result(config, repo, number):
         status="unseen",
     )
     if path.exists():
-        job = load(path)
+        job = dashboard.project_retry(ROOT, path, load(path), config)
         data.update(
+            retry_pending=job.get("retry_pending", False),
             job_id=path.stem,
             status=job["status"],
             updated=job["updated"],
@@ -352,6 +353,7 @@ def result(config, repo, number):
             scope=job.get("scope"),
             complete=job.get("complete", False),
             waiting_for_ci=job["status"] == "queued"
+            and not job.get("retry_pending")
             and job.get("ci_deferred", False)
             and "review_result" not in job,
         )
@@ -568,6 +570,7 @@ def tick(config, seed=False):
         latest = LatestPoll(discover(config, seed))
         if seed:
             return
+        admit_retries(config, latest.snapshot)
         todo = ready(latest.snapshot, set(), recover=True)
         if todo:
             with poll_while_busy(config, latest):
@@ -818,49 +821,110 @@ def diagnose(config, number, sha):
     return data
 
 
+def retry_target(config, job_id, updated):
+    path = next((p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None)
+    if not path or (ROOT / "paused").exists():
+        return None
+    job = load(path)
+    repo, number, sha = job["repo"], job["number"], job["head"]
+    if (
+        repo not in config["repos"]
+        or type(number) is not int
+        or not re.fullmatch("[0-9a-f]{40}", sha)
+        or job_id != f"{repo}-{number}-{sha}"
+        or job.get("kind") != "review"
+        or str(job["updated"]) != updated
+        or not dashboard.can_retry(job)
+    ):
+        return None
+    return path, job
+
+
+def save_retry(config, job_id, updated):
+    # Never wait for the batch lock or modify a worker's job. Only local writers
+    # contend for this short lock, with no CLI or network activity inside it.
+    with (ROOT / "retry.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        target = retry_target(config, job_id, updated)
+        if not target:
+            return "Job changed, unavailable or paused."
+        path, job = target
+        request = ROOT / "retry-requests" / path.name
+        request.parent.mkdir(mode=0o700, exist_ok=True)
+        if request.exists():
+            return "Retry already requested. No need to retry again."
+        save(
+            request,
+            dict(
+                requested=int(time.time()),
+                updated=updated,
+                fingerprint=dashboard.retry_fingerprint(job, config),
+            ),
+        )
+        return "Retry saved. Eligibility and receipts will be checked after this batch."
+
+
+def admit_retries(config, snapshot):
+    """Only the batch owner admits requests, following fresh discovery."""
+    valid, health = snapshot
+    for request in sorted((ROOT / "retry-requests").glob("*.json")):
+        if (ROOT / "paused").exists():
+            break
+        try:
+            pending = load(request)
+            target = retry_target(config, request.stem, pending["updated"])
+            if target:
+                path, job = target
+                if type(health.get(job["repo"])) is not int:
+                    continue
+                if path in valid and pending[
+                    "fingerprint"
+                ] == dashboard.retry_fingerprint(job, config):
+                    message = verify_retry(config, path, job)
+                    print(request.stem, message, flush=True)
+            if not (ROOT / "paused").exists():
+                request.unlink(missing_ok=True)
+        except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+            # One unavailable check must not block unrelated work.
+            print("Retry verification deferred", flush=True)
+
+
 def retry_current(config, job_id, updated):
-    """One explicit retry of an unfinished, still-eligible revision."""
+    """Use the fast path when idle and a durable request while busy."""
     with (ROOT / "supervisor.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return "Busy reviewing. Try again after this batch."
-        path = next(
-            (p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None
-        )
-        if not path or (ROOT / "paused").exists():
-            return "Job unavailable or service paused."
-        job = load(path)
-        repo, number, sha = job["repo"], job["number"], job["head"]
-        if (
-            repo not in config["repos"]
-            or type(number) is not int
-            or not re.fullmatch("[0-9a-f]{40}", sha)
-            or job_id != f"{repo}-{number}-{sha}"
-            or job.get("kind") != "review"
-            or str(job["updated"]) != updated
-            or not dashboard.can_retry(job)
-        ):
-            return "This job changed or cannot be retried here."
-        slug = config["slugs"][repo]
-        endpoint = f"repos/{slug}/pulls/{number}"
-        author = publish.api("user")["login"]
-        if not author:
-            return "Could not verify author."
-        pages = publish.api(endpoint + "/reviews?per_page=100", paginate=True)
-        if publish.receipt(pages, author, sha):
-            return "Receipt already posted for this commit."
-        pr = publish.api(endpoint)
-        if not matches_revision(pr, slug, author, number, sha):
-            return "This PR is no longer eligible at that commit."
-        if (ROOT / "paused").exists() or load(path) != job or load(CONFIG) != config:
-            return "State changed. Refresh before retrying."
-        # Keep per-head budgets, including any spent evidence retry.
-        job.update(operator_retry=True, base=pr["base"]["sha"])
-        for field in ("live", "error", "retry_after", "poll_deferred"):
-            job.pop(field, None)
-        record(path, job, "queued")
-        return "Queued once for the next eligible poll."
+            return save_retry(config, job_id, updated)
+        target = retry_target(config, job_id, updated)
+        if not target:
+            return "Job changed, unavailable or paused."
+        if (ROOT / "retry-requests" / target[0].name).exists():
+            return "Retry already requested. No need to retry again."
+        return verify_retry(config, *target)
+
+
+def verify_retry(config, path, job):
+    repo, number, sha = job["repo"], job["number"], job["head"]
+    slug = config["slugs"][repo]
+    endpoint = f"repos/{slug}/pulls/{number}"
+    author = publish.api("user")["login"]
+    if not author:
+        return "Could not verify author."
+    pages = publish.api(endpoint + "/reviews?per_page=100", paginate=True)
+    if publish.receipt(pages, author, sha):
+        return "Receipt already posted for this commit."
+    pr = publish.api(endpoint)
+    if not matches_revision(pr, slug, author, number, sha):
+        return "This PR is no longer eligible at that commit."
+    if (ROOT / "paused").exists() or load(path) != job or load(CONFIG) != config:
+        return "State changed. Refresh before retrying."
+    # Keep per-head budgets, including any spent evidence retry.
+    job.update(operator_retry=True, base=pr["base"]["sha"])
+    for field in ("live", "error", "retry_after", "poll_deferred"):
+        job.pop(field, None)
+    record(path, job, "queued")
+    return "Queued once for the next eligible poll."
 
 
 def main():
@@ -1068,7 +1132,7 @@ def main():
                 len(ledger.read_text().splitlines()) if ledger.exists() else 0,
             )
             for path in jobs[:30]:
-                print(load(path)["status"], path.stem)
+                print(dashboard.project_retry(ROOT, path, load(path), config)["status"], path.stem)
             return
         if action != "latest":
             jobs = [j for j in jobs if args.values and j.stem == args.values[0]]

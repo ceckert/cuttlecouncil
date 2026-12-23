@@ -89,16 +89,13 @@ class Intervention(unittest.TestCase):
             self.assertIn("no longer eligible", self.retry())
         self.assertEqual(s.load(self.path), self.job)
 
-    def test_no_actions_on_stale_cards_holds_busy_or_pause(self):
+    def test_no_actions_on_stale_cards_holds_or_pause(self):
         for change in (dict(updated=99), dict(status="security_hold"),
                        dict(status="inspection_required"), dict(status="posted"),
                        dict(post_attempts=4), dict(source_approval=["a", "b"])):
             s.save(self.path, self.job | change)
             self.assertNotIn("Queued once", self.retry())
         s.save(self.path, self.job)
-        with (self.root / "supervisor.lock").open("a") as lock:
-            s.fcntl.flock(lock, s.fcntl.LOCK_EX)
-            self.assertIn("Busy", self.retry())
         (self.root / "paused").touch()
         self.assertIn("paused", self.retry())
         self.api.assert_not_called()
@@ -197,3 +194,82 @@ class Intervention(unittest.TestCase):
         s.save(self.path.with_name("other-12-" + self.sha + ".json"), self.job)
         self.assertEqual(self.diagnose()["action"], "stop")
         self.api.assert_not_called()
+
+    def busy_request(self):
+        with (self.root / "supervisor.lock").open("a") as lock:
+            s.fcntl.flock(lock, s.fcntl.LOCK_EX)
+            self.assertIn("Retry saved", self.retry())
+            self.assertIn("already requested", self.retry())
+        self.api.assert_not_called()
+        self.assertEqual(s.load(self.path), self.job)
+        requests = list((self.root / "retry-requests").glob("*.json"))
+        self.assertEqual(len(requests), 1)
+        self.assertNotIn("PRIVATE", requests[0].read_text())
+        return requests[0]
+
+    def test_saved_request_survives_busy_batch_and_drains_once(self):
+        request = self.busy_request()
+        self.assertIn("already requested", self.retry())
+        ui = s.dashboard.snapshot(self.root, self.config)
+        self.assertEqual(ui["active"], 1)
+        self.assertEqual(ui["jobs"][0]["stage"], "Retry queued for verification")
+        self.assertFalse(ui["blocked"])
+        result = s.result(self.config, "reef", 12)
+        self.assertTrue(result["retry_pending"])
+        self.assertEqual(result["status"], "queued")
+        pr = dict(number=12, headRefOid=self.sha, baseRefOid="b" * 40)
+        with patch.object(s, "prs", return_value=[pr]), patch.object(
+            s, "handle_pr", return_value="clear"
+        ) as run:
+            s.tick(self.config)
+            s.tick(self.config)
+            run.assert_called_once()
+        self.assertFalse(request.exists())
+        job = s.load(self.path)
+        self.assertTrue(job["operator_retry"])
+        self.assertEqual(job["evidence_retry"], "unconfirmed")
+        self.assertEqual(job["status"], "clear")
+
+    def test_pending_request_rechecks_receipts_and_survives_outage(self):
+        request = self.busy_request()
+        snapshot = ({self.path}, {"reef": 1})
+        pause = self.root / "paused"
+        pause.touch()
+        s.admit_retries(self.config, snapshot)
+        pause.unlink()
+        s.admit_retries(self.config, (set(), {"reef": "offline"}))
+        self.api.assert_not_called()
+        self.api.side_effect = s.r.Failure("offline")
+        s.admit_retries(self.config, snapshot)
+        self.assertTrue(request.exists())
+        self.api.side_effect = self.fake
+        self.reviews[1].append(
+            dict(
+                state="COMMENTED",
+                user=dict(login="owner"),
+                commit_id=self.sha,
+                body=f"<!-- pr-supervisor:v1:{self.sha} -->",
+            )
+        )
+        s.admit_retries(self.config, snapshot)
+        self.assertFalse(request.exists())
+        self.assertEqual(s.load(self.path), self.job)
+
+    def test_stale_requests_are_discarded_without_spending(self):
+        for mode in ("settings", "hold", "superseded", "new job"):
+            s.save(self.path, self.job)
+            request = self.busy_request()
+            config = self.config
+            valid = {self.path}
+            if mode == "settings":
+                config = dict(config, post_findings=True)
+            if mode == "hold":
+                s.save(self.path, dict(self.job, status="security_hold"))
+            if mode == "superseded":
+                valid.clear()
+            if mode == "new job":
+                s.save(self.path, dict(self.job, error="other"))
+            s.admit_retries(config, (valid, {"reef": len(valid)}))
+            self.assertFalse(request.exists())
+            self.assertNotEqual(s.load(self.path)["status"], "queued")
+            self.api.assert_not_called()
