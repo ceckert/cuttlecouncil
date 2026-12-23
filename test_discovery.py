@@ -1,4 +1,4 @@
-"""Exercise long jobs without a provider or a real two-minute wait."""
+"""Exercise long jobs without a provider or a real timer wait."""
 
 import contextlib
 from pathlib import Path
@@ -27,6 +27,16 @@ class Discovery(unittest.TestCase):
         self.fetch = ctx.enter_context(
             patch.object(s, "prs", return_value=[self.first])
         )
+
+    def test_long_reviews_refresh_pending_ci_after_45_seconds(self):
+        stop = threading.Event()
+        with patch.object(s, "threading", wraps=threading) as threads, patch.object(
+            stop, "wait", return_value=True
+        ) as wait:
+            threads.Event.return_value = stop
+            with s.poll_while_busy(self.config, s.LatestPoll((set(), {}))):
+                pass
+        wait.assert_any_call(45)
 
     def test_during_review_new_head_is_queued_and_running_job_survives(self):
         first = s.jobfile("widget", self.first)

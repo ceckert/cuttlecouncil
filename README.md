@@ -55,7 +55,7 @@ cuttlecouncil quota
 cuttlecouncil plan my-app 42       # use your open PR number, no model call
 ~~~
 
-Choose how to start. **seed** skips existing revisions. **tick** reviews eligible revisions including the backlog. Running **service** starts a user timer on macOS or systemd Linux. The timer checks roughly every two minutes while your session is running.
+Choose how to start. **seed** skips existing revisions. **tick** reviews eligible revisions including the backlog. Running **service** starts a user timer on macOS or systemd Linux. The timer checks roughly every 45 seconds while your session is running.
 
 ~~~sh
 cuttlecouncil seed

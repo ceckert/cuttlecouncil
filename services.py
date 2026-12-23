@@ -8,6 +8,7 @@ import sys
 
 import review as r
 
+POLL_INTERVAL = 45
 LABEL = "local.pr-supervisor"
 UNIT = "cuttlecouncil"
 LAUNCHER = Path.home() / ".local/bin/cuttlecouncil"
@@ -30,12 +31,12 @@ Type=oneshot
 ExecStart="{path}" tick
 UMask=0077
 """,
-        "timer": """[Unit]
+        "timer": f"""[Unit]
 Description=Poll GitHub for CuttleCouncil
 
 [Timer]
 OnStartupSec=20s
-OnUnitInactiveSec=120s
+OnUnitInactiveSec={POLL_INTERVAL}s
 AccuracySec=10s
 
 [Install]
@@ -50,7 +51,7 @@ def install(root):
             Label=LABEL,
             ProgramArguments=[str(LAUNCHER), "tick"],
             RunAtLoad=True,
-            StartInterval=120,
+            StartInterval=POLL_INTERVAL,
             StandardOutPath=str(root / "service.log"),
             StandardErrorPath=str(root / "service.err"),
         )

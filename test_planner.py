@@ -118,7 +118,7 @@ class Interfaces(unittest.TestCase):
             services.install(Path(tmp))
             directory = Path(tmp) / ".config/systemd/user"
             self.assertIn(
-                "OnUnitInactiveSec=120s",
+                "OnUnitInactiveSec=45s",
                 (directory / "cuttlecouncil.timer").read_text(),
             )
             self.assertIn('" tick', (directory / "cuttlecouncil.service").read_text())
@@ -140,6 +140,7 @@ class Interfaces(unittest.TestCase):
                 next(Path(tmp).rglob("*.plist")).read_bytes()
             )
             self.assertEqual(plist["ProgramArguments"][-1], "tick")
+            self.assertEqual(plist["StartInterval"], 45)
 
     def test_ui_omits_finding_content(self):
         with tempfile.TemporaryDirectory() as tmp:
