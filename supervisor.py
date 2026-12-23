@@ -1026,6 +1026,7 @@ def main():
         choices=[
             "setup",
             "version",
+            "policy",
             "update-check",
             "update-install",
             "service",
@@ -1068,6 +1069,13 @@ def main():
         return
     if action == "version":
         print(updates.VERSION)
+        return
+    if action == "policy":
+        import comparison
+
+        if not CONFIG.is_file():
+            p.error("set up a local installation first")
+        print(json.dumps(comparison.command(ROOT, args.values), indent=2))
         return
     if action == "update-check":
         print(json.dumps(updates.latest()))
