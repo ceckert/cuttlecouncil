@@ -6,6 +6,7 @@ import contextlib
 import concurrent.futures as futures
 import fcntl
 from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -152,6 +153,41 @@ def inspect_pr(repo, job, config):
     return base, planner.plan(base, job["head"], slug, repo=directory)
 
 
+def pass_record(review, trace, chunk, role, depth, context):
+    """Link a successful observation to its original answer, even on replay."""
+
+    def key(*fields):
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+    metadata = review.get("metadata", {})
+    # Legacy cache answers have no attempt ID. Bind the synthetic reference
+    # to the answer itself and mark it as cached, never as a new trial.
+    origin = review.get("attempt_id") or key("legacy", trace.get("digest"), review)
+    observations = [
+        dict(
+            id=key(origin, i, item),
+            index=i,
+            evidence=key(context, item["path"], item["line"]),
+            severity=item["severity"],
+        )
+        for i, item in enumerate(review["findings"])
+    ]
+    return dict(
+        id=origin,
+        provider=review["provider"],
+        model=metadata.get("model"),
+        effort=metadata.get("reasoning effort", depth),
+        role=role,
+        chunk=chunk,
+        digest=trace.get("digest"),
+        context=context,
+        cached=trace.get("cached", True),
+        seconds=review.get("seconds"),
+        verified=review.get("evidence_checked", False),
+        observations=observations,
+    )
+
+
 def handle_pr(repo, job, config, guard=None, report=None):
     head = job["head"]
     base, plan = inspect_pr(repo, job, config)
@@ -170,7 +206,13 @@ def handle_pr(repo, job, config, guard=None, report=None):
     directory = config["repos"][repo]
     topics = r.plan(base, head, repo=directory)
     job.update(
-        plan=plan, focus=topics, merge_base=base, reviewers=[], models=[], skipped=[]
+        plan=plan,
+        focus=topics,
+        merge_base=base,
+        reviewers=[],
+        models=[],
+        skipped=[],
+        passes=[],
     )
     focus = (
         ("Pay particular attention to " + ", ".join(topics) + ".\n") if topics else ""
@@ -209,8 +251,13 @@ def handle_pr(repo, job, config, guard=None, report=None):
         job["chunks"] = len(parts)
         for index, (prompt, anchors) in enumerate(parts, 1):
             seats = plan["seats"]
+            context = hashlib.sha256(
+                (config["slugs"][repo] + "\0" + prompt).encode()
+            ).hexdigest()
             claimed = set()
             timings = [{} for _ in seats]
+            traces = [{} for _ in seats]
+            admitted = threading.Event()
 
             def run_seat(position, seat):
                 step = (index - 1) * len(seats) + position
@@ -239,6 +286,8 @@ def handle_pr(repo, job, config, guard=None, report=None):
                         claim_evidence_retry=partial(claim_evidence_retry, step),
                         activity=progress,
                         timing=timings[position - 1],
+                        trace=traces[position - 1],
+                        admitted=admitted.set if position == 1 else None,
                         effort=plan["depth"],
                         preferred=seat["preferred"],
                         claimed=claimed,
@@ -258,16 +307,36 @@ def handle_pr(repo, job, config, guard=None, report=None):
             results = []
             with futures.ThreadPoolExecutor(max_workers=width) as pool:
                 for offset in range(0, len(seats), width):
-                    wave = [
-                        pool.submit(run_seat, i + 1, seats[i])
-                        for i in range(offset, min(offset + width, len(seats)))
-                    ]
+                    wave = []
+                    for i in range(offset, min(offset + width, len(seats))):
+                        future = pool.submit(run_seat, i + 1, seats[i])
+                        wave.append(future)
+                        if i == 0 and width > 1:
+                            # Wait only for the mandatory provider claim, not
+                            # inference. A cache hit or early failure also
+                            # wakes us, so no optional worker can be stranded.
+                            future.add_done_callback(lambda _: admitted.set())
+                            admitted.wait()
+                            if future.done() and future.exception() is not None:
+                                break
                     errors = [f.exception() for f in wave]
                     for i in range(offset, offset + len(wave)):
                         timing = job.setdefault("seconds", {})
                         timing["model"] = timing.get("model", 0) + timings[i].get(
                             "model", 0
                         )
+                    for i, future in enumerate(wave, offset):
+                        if future.exception() is None:
+                            job["passes"].append(
+                                pass_record(
+                                    future.result(),
+                                    traces[i],
+                                    index,
+                                    seats[i]["role"],
+                                    plan["depth"],
+                                    context,
+                                )
+                            )
                     for error in errors:
                         if error and not isinstance(
                             error, (routing.Deferred, PollUnavailable)
@@ -298,8 +367,14 @@ def handle_pr(repo, job, config, guard=None, report=None):
                 job["models"].append(
                     dict(review.get("metadata", {}), chunk=index, role=seat["role"])
                 )
+                seen = set()
                 for finding in review["findings"]:
                     loc = (finding["path"], finding["line"])
+                    # Keep publication semantics: first claim per anchor
+                    # within a response, then highest severity across roles.
+                    if loc in seen:
+                        continue
+                    seen.add(loc)
                     if (
                         loc not in findings
                         or findings[loc]["severity"] > finding["severity"]

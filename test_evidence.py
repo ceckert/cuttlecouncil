@@ -109,6 +109,113 @@ class Evidence(unittest.TestCase):
         self.assertEqual(len(job["findings"]), 1)
         post.assert_called_once()
 
+    def test_correctness_reserves_the_only_ready_family_before_optional_roles(self):
+        dispatch = s.routing.dispatch
+        optional_entered = threading.Event()
+
+        def lagging_worker(*args, **kwargs):
+            if "correctness" in args[2]:
+                # Reproduce a slow worker before it can even ask for admission.
+                optional_entered.wait(0.2)
+            else:
+                optional_entered.set()
+            return dispatch(*args, **kwargs)
+
+        with patch.object(
+            s.routing, "dispatch", side_effect=lagging_worker
+        ), patch.object(
+            s.routing,
+            "snapshot",
+            side_effect=lambda key, *args: dict(
+                weight=0.1 if key == "claude:opus" else 0, reason="probe"
+            ),
+        ):
+            job, post = self.run_review(
+                [[]], roles=("correctness", "regression", "resilience")
+            )
+        self.assertEqual(job["status"], "clear")
+        self.invoke.assert_called_once()
+        self.assertIn("correctness", self.invoke.call_args.args[2])
+        self.assertEqual(len(job["skipped"]), 2)
+        post.assert_called_once()
+
+    def test_failed_primary_admission_does_not_fund_optional_work(self):
+        with patch.object(s.routing, "snapshot", return_value=dict(weight=0)):
+            with patch.object(s.routing, "dispatch", wraps=s.routing.dispatch) as route:
+                job, post = self.run_review([], roles=("correctness", "regression"))
+        self.assertEqual(job["status"], "waiting")
+        route.assert_called_once()
+        self.invoke.assert_not_called()
+        post.assert_not_called()
+
+    def test_preserve_independent_claims_and_cache_lineage_before_merging(self):
+        def respond(provider, model, prompt, cwd, event, metadata, effort):
+            metadata["model"] = provider + "-resolved"
+            if "regression" in prompt:
+                return [self.finding | dict(severity="P1")]
+            return [
+                self.finding,
+                self.finding
+                | dict(detail="Another distinct failure at the same anchor."),
+            ]
+
+        roles = ("correctness", "regression")
+        job, post = self.run_review(respond, roles=roles)
+        a, b = job["passes"]
+        self.assertEqual([a["role"], b["role"]], list(roles))
+        self.assertEqual(a["context"], b["context"])
+        self.assertNotEqual(a["digest"], b["digest"])
+        outcomes = [
+            json.loads(row)
+            for path in self.root.glob("*.outcomes")
+            for row in path.read_text().splitlines()
+        ]
+        self.assertCountEqual([a["id"], b["id"]], [o["attempt_id"] for o in outcomes])
+        for entry in (a, b):
+            self.assertEqual(
+                entry["model"], entry["provider"].split(":")[0] + "-resolved"
+            )
+            self.assertEqual(entry["chunk"], 1)
+            self.assertFalse(entry["cached"])
+        claims = a["observations"] + b["observations"]
+        self.assertEqual(len({item["id"] for item in claims}), 3)
+        self.assertEqual(len({item["evidence"] for item in claims}), 1)
+        self.assertEqual([x["severity"] for x in claims], ["P2", "P2", "P1"])
+        self.assertNotIn(self.quote, json.dumps(claims))
+        self.assertNotIn(self.finding["detail"], json.dumps(claims))
+        self.assertEqual(len(job["findings"]), 1)
+        self.assertEqual(job["findings"][0]["severity"], "P1")
+        post.assert_called_once()
+        replay, _ = self.run_review(respond, roles=roles)
+        self.assertEqual(self.invoke.call_count, 2)
+        self.assertEqual(replay["passes"], [dict(x, cached=True) for x in (a, b)])
+
+    def test_cache_without_origin_does_not_manufacture_new_trials(self):
+        self.run_review([[self.finding]])
+        path = next(self.root.glob("*.review.json"))
+        old = s.load(path)
+        old.pop("attempt_id")
+        old.pop("seconds")
+        s.save(path, old)
+        first, _ = self.run_review([])
+        second, _ = self.run_review([])
+        self.invoke.assert_called_once()
+        entry = first["passes"][0]
+        self.assertTrue(entry["cached"])
+        self.assertIsNone(entry["seconds"])
+        self.assertEqual(entry, second["passes"][0])
+
+    def test_clean_and_failed_calls_are_not_conflated(self):
+        job, _ = self.run_review([self.bad_quote(), [self.finding]])
+        self.assertEqual(len(job["passes"]), 1)
+        self.assertEqual(job["passes"][0]["provider"], job["reviewers"][0])
+        self.assertEqual(len(job["passes"][0]["observations"]), 1)
+        for cache in self.root.glob("*.review.json"):
+            cache.unlink()
+        clean, _ = self.run_review([[]])
+        self.assertNotEqual(clean["passes"][0]["id"], job["passes"][0]["id"])
+        self.assertEqual(clean["passes"][0]["observations"], [])
+
     def full_panel(self, replacement):
         together = threading.Barrier(3, timeout=5)
         roles = ("correctness", "regression", "resilience")

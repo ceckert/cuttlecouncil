@@ -26,7 +26,7 @@ During a batch, a background thread polls GitHub at 45-second intervals. The mac
 
 Scores below 4 request one pass. Zero points with up to 30 lines and two files requests low effort. Other single passes request medium effort. Scores of 4–7 add a second pass. At 8 or more, all three roles are requested. Multi-pass reviews request high effort. Documentation-only changes cap at two points.
 
-Correctness goes first. The second pass targets regression cases when tests look thin, otherwise resilience. The third covers the remaining role. Codex and Claude get explicit effort flags. Gemini keeps the selected model preset. Read `show JOB_ID` for actual reviewer selections, returned model metadata, and any skipped roles.
+Within a chunk the supervisor reserves the correctness provider before launching optional roles. As soon as the claim succeeds, independent roles can run alongside it. A verified cache hit also satisfies admission. If the first reservation fails, no optional role starts for that chunk and the ordinary deferral policy applies. The second pass targets regression cases when tests look thin, otherwise resilience. The third covers the remaining role. Codex and Claude get explicit effort flags. Gemini keeps the selected model preset. Read `show JOB_ID` for actual reviewer selections, returned model metadata, and any skipped roles.
 
 Test detection is heuristic. A file name or assertion does not prove behavior is exercised. Coverage uses the lowest explicit “patch coverage” or “diff coverage” percentage found in check names, titles or summaries for the head at planning time. A green check, pending job or overall project metric alone gives no patch coverage. Later CI changes do not trigger another model run.
 
@@ -79,6 +79,14 @@ If evidence is missing or mismatched on valid added lines, the supervisor can sp
 - If Git fails to fetch missing objects before the first review, the worker releases its slot. The next successful poll can try once more for that same eligible head. A second failure leaves the job incomplete. Origin mismatches, later Git errors, scanner holds and evidence failures never trigger this retry.
 - Failed publication retries use backoff and a revision marker to avoid duplicate posts. A race is still possible between independent hosts or a PR update and the GitHub API call.
 - The queue, cache, attempt ledger and configuration live under `~/.local/share/pr-supervisor`. Run `status` to list recent IDs, `show JOB_ID` for evidence, `retry JOB_ID` to requeue. History is retained until you remove it.
+
+### Pass attribution
+
+Local job records contain a `passes` list in plan order. Each successful pass points to the original `attempt_id` in the daily outcomes log and review cache. The pass includes the provider, returned model when available, effort, role, chunk, context digest shared across roles, role-specific prompt digest, original duration and cache status. A cached replay keeps the same pass and observation IDs. Count each original ID only once. Older cached responses get stable derived references and unknown durations. Older jobs without these records cannot establish individual accuracy.
+
+Each pass retains all verified observations before merging, even when several claims cite one line. An observation contains a stable ID, a zero-based index into that original cache answer, severity and an opaque anchor reference. Always match the original attempt ID before resolving a cache index because a new answer may replace the file. Shared anchors alone cannot establish that two reports identify the same bug. A clean pass has an empty list. Failed attempts remain in the outcomes log and skipped roles stay explicit on the job.
+
+Only the existing combined findings go to GitHub. As before, the first valid finding at each anchor within an answer competes with other roles by severity. Raw quotes and prompts are excluded from the attribution records. Keep local caches private, as they contain normalized finding text.
 
 ### Admission and latency
 
