@@ -179,7 +179,7 @@ A recheck time is the earliest time a provider can qualify again. The worker sti
 
 **Overview** puts running PRs and their timers above subscription quotas. **Jobs** lists all running and pending revisions, holds and the 12 most recent other results. Click a card to open its PR. The app remembers your tab. The top refresh button reads local jobs. Refresh quotas separately to probe provider CLIs.
 
-Active clocks show elapsed time in the current phase. Completed clocks include queue and review time. Segments show the current planned pass, including the role and chunk in Jobs. CI grace waits for a later successful poll and a free slot. The six-job batch limit still applies. Publishing, quota waits and GitHub poll waits have separate labels.
+Active clocks show elapsed time in the current phase. Completed clocks include queue and review time. Segments show the current planned pass, including the role and chunk in Jobs. CI grace waits for a later successful poll and a free slot. Each healthy discovery poll refreshes the six-job budget, counting active workers. After eight refreshes the batch drains before the next timer invocation. Publishing, quota waits and GitHub poll waits have separate labels.
 
 The panel reads a local snapshot every five seconds while open. It omits prompts, findings, scanner matches and filenames. Quitting the app leaves the supervisor running.
 
