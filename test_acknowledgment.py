@@ -1,0 +1,166 @@
+"""Synthetic GitHub writer opinions and local inbox actions."""
+
+import contextlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import supervisor as s
+
+
+class Acknowledgment(unittest.TestCase):
+    def setUp(self):
+        ctx = contextlib.ExitStack()
+        self.addCleanup(ctx.close)
+        self.root = Path(ctx.enter_context(tempfile.TemporaryDirectory()))
+        (self.root / "jobs").mkdir()
+        ctx.enter_context(patch.object(s, "ROOT", self.root))
+        ctx.enter_context(patch.object(s, "CONFIG", self.root / "settings.json"))
+        self.cfg = dict(repos={"reef": "/demo"}, slugs={"reef": "demo/reef"},
+                        providers=["codex"])
+        s.save(s.CONFIG, self.cfg)
+        self.head = "a" * 40
+        self.pr = dict(number=7, headRefOid=self.head, baseRefOid="b" * 40)
+        self.path = s.jobfile("reef", self.pr)
+        self.job = dict(repo="reef", number=7, head=self.head, kind="review",
+                        status="incomplete", updated=100, complete=False,
+                        error="retry did not confirm all cited lines")
+        s.save(self.path, self.job)
+        self.list_prs = ctx.enter_context(patch.object(s, "prs", return_value=[self.pr]))
+        self.review = dict(state="APPROVED", author=dict(login="reviewer", __typename="User"),
+                           commit=dict(oid=self.head))
+        self.panel = dict(state="OPEN", isDraft=False, headRefOid=self.head,
+                          author=dict(login="owner"), latestOpinionatedReviews=dict(
+                              pageInfo=dict(hasNextPage=False), nodes=[self.review]))
+        self.live = dict(state="open", number=7, draft=False, user=dict(login="owner"),
+                         head=dict(repo=dict(full_name="demo/reef"), sha=self.head),
+                         base=dict(repo=dict(full_name="demo/reef"), sha="b" * 40))
+        self.api = ctx.enter_context(patch.object(s.publish, "api", side_effect=self.fake))
+        for obj, name in [(s.publish, "post"), (s.routing, "dispatch")]:
+            ctx.enter_context(patch.object(obj, name, side_effect=AssertionError(name)))
+
+    def fake(self, endpoint, body=None, **kwargs):
+        if endpoint == "user":
+            return dict(login="owner")
+        if endpoint == "graphql":
+            self.assertIn("writersOnly:true", body["query"])
+            self.assertIn("latestOpinionatedReviews", body["query"])
+            self.assertTrue(body["query"].startswith("query("))
+            self.assertNotIn("body", body["query"])
+            self.assertEqual(body["variables"], dict(owner="demo", name="reef"))
+            return dict(data=dict(repository=dict(p7=self.panel)))
+        self.assertEqual(endpoint, "repos/demo/reef/pulls/7")
+        return self.live
+
+    def snapshot(self):
+        return s.dashboard.snapshot(self.root, self.cfg)
+
+    def poll(self):
+        valid, health = s.discover(self.cfg)
+        self.assertEqual(health, {"reef": 1})
+        self.assertFalse(s.ready((valid, health), set()))
+        return self.snapshot()
+
+    def local(self, **kwargs):
+        return s.acknowledge(self.cfg, self.path.stem, "100", **kwargs)
+
+    def test_writer_approval_changes_only_the_inbox_and_is_rechecked(self):
+        data = self.poll()
+        self.assertFalse(data["blocked"])
+        row = data["history"][0]
+        self.assertEqual(row["acknowledgment"], "github")
+        self.assertEqual(row["status"], "incomplete")
+        self.assertIn("Unconfirmed citations", row["detail"])
+        self.assertTrue(row["action"]["retry"])
+        self.assertIn("Human approved", s.dashboard.render(data))
+        self.assertNotIn("reviewer", json.dumps(data))
+        self.assertEqual(s.load(self.path), self.job)
+        result = s.result(self.cfg, "reef", 7)
+        self.assertEqual(result["status"], "incomplete")
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["url"])
+        self.review["state"] = "DISMISSED"
+        self.assertEqual(len(self.poll()["blocked"]), 1)
+
+    def test_only_a_current_independent_human_opinion_counts(self):
+        for change in (
+            dict(state="COMMENTED"), dict(state="CHANGES_REQUESTED"),
+            dict(state="DISMISSED"), dict(author=None),
+            dict(author=dict(login="owner", __typename="User")),
+            dict(author=dict(login="Helper", __typename="Bot")),
+            dict(author=dict(login="app[bot]", __typename="User")),
+            dict(commit=None), dict(commit=dict(oid=self.head[:8] + "c" * 32)),
+        ):
+            with self.subTest(change=change):
+                self.panel["latestOpinionatedReviews"]["nodes"] = [self.review | change]
+                self.assertEqual(len(self.poll()["blocked"]), 1)
+        self.panel["latestOpinionatedReviews"]["nodes"] = [
+            self.review, dict(state="CHANGES_REQUESTED")
+        ]
+        self.assertEqual(len(self.poll()["blocked"]), 1)
+        self.panel["latestOpinionatedReviews"]["nodes"] = [self.review]
+        self.panel["headRefOid"] = "c" * 40
+        self.assertEqual(len(self.poll()["blocked"]), 1)
+        self.panel["headRefOid"] = self.head
+        self.panel["latestOpinionatedReviews"]["pageInfo"]["hasNextPage"] = True
+        self.assertEqual(len(self.poll()["blocked"]), 1)
+
+    def test_offline_or_stale_approval_data_cannot_hide_an_alert(self):
+        self.assertFalse(self.poll()["blocked"])
+        with patch.object(s.dashboard.time, "time", return_value=time.time()+200):
+            self.assertEqual(len(self.snapshot()["blocked"]), 1)
+        self.api.side_effect = OSError("offline")
+        self.assertEqual(len(self.poll()["blocked"]), 1)
+        self.api.side_effect = self.fake
+        self.assertFalse(self.poll()["blocked"])
+        self.list_prs.side_effect = OSError("offline")
+        s.discover(self.cfg)
+        self.assertEqual(len(self.snapshot()["blocked"]), 1)
+
+    def test_local_acknowledgment_and_undo_leave_job_unchanged(self):
+        self.review["state"] = "COMMENTED"
+        row = self.poll()["blocked"][0]
+        self.assertTrue(row["action"]["acknowledge"])
+        self.assertIn("Acknowledged locally", self.local())
+        self.assertFalse(self.poll()["blocked"])
+        row = self.snapshot()["history"][0]
+        self.assertEqual(row["acknowledgment"], "local")
+        self.assertIn("Acknowledged", s.dashboard.waybar(self.snapshot())["tooltip"])
+        self.assertIn("removed", self.local(restore=True))
+        self.assertEqual(len(self.snapshot()["blocked"]), 1)
+        self.assertEqual(s.load(self.path), self.job)
+        self.assertFalse((self.root / "retry-requests").exists())
+
+    def test_new_revision_and_later_failure_do_not_inherit_local_ack(self):
+        self.review["state"] = "COMMENTED"
+        self.local()
+        self.assertFalse(self.poll()["blocked"])
+        s.save(self.path, dict(self.job, status="interrupted", updated=101))
+        self.assertEqual(len(self.poll()["blocked"]), 1)
+        self.assertNotIn("Acknowledged locally", self.local())
+        self.pr["headRefOid"] = self.head[:8] + "b" * 32
+        s.save(s.jobfile("reef", self.pr), dict(self.job, head=self.pr["headRefOid"]))
+        self.assertEqual(len(self.poll()["blocked"]), 1)
+
+    def test_stale_menu_and_queued_retry_are_rejected(self):
+        for change in (dict(draft=True), dict(state="closed"),
+                       dict(user=dict(login="other")), dict(head=dict(
+                           repo=dict(full_name="demo/reef"), sha="c"*40))):
+            self.api.side_effect = [dict(login="owner"), self.live | change]
+            self.assertNotIn("Acknowledged locally", self.local())
+        self.api.side_effect = self.fake
+        s.save_retry(self.cfg, self.path.stem, "100")
+        self.assertNotIn("Acknowledged locally", self.local())
+        self.assertFalse((self.root / "acknowledgments").exists())
+
+    def test_holds_never_offer_acknowledgment_or_trigger_a_query(self):
+        for status in ("security_hold", "inspection_required"):
+            s.save(self.path, dict(self.job, status=status, security=dict(paths=["PRIVATE"])))
+            self.assertFalse(self.poll()["holds"][0]["action"]["acknowledge"])
+            self.assertNotIn("Acknowledged locally", self.local())
+        self.api.assert_not_called()

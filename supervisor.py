@@ -472,18 +472,87 @@ def notify(config, message):
             )
 
 
+def approved_by_human(pr, sha):
+    """Only current independent writer opinions count, never an aggregate decision."""
+    if (
+        pr["state"] != "OPEN"
+        or pr["isDraft"] is not False
+        or pr["headRefOid"] != sha
+        or not pr["author"]["login"]
+    ):
+        return False
+    opinions = pr["latestOpinionatedReviews"]
+    if opinions["pageInfo"]["hasNextPage"] is not False:
+        return False
+    approved = False
+    for review in opinions["nodes"]:
+        if review["state"] == "CHANGES_REQUESTED":
+            return False
+        user = review.get("author") or {}
+        login = user.get("login")
+        if (
+            review["state"] == "APPROVED"
+            and (review.get("commit") or {}).get("oid") == sha
+            and user.get("__typename") == "User"
+            and login
+            and not login.lower().endswith("[bot]")
+            and login.lower() != pr["author"]["login"].lower()
+        ):
+            approved = True
+    return approved
+
+
+def approval_snapshot(slug, candidates):
+    """One bounded metadata query per affected repo. Never affect job admission."""
+    if not candidates:
+        return {}
+    fields = """
+        state isDraft headRefOid author { login }
+        latestOpinionatedReviews(first:100, writersOnly:true) {
+          pageInfo { hasNextPage }
+          nodes { state author { __typename login } commit { oid } }
+        }
+    """
+    selections = " ".join(
+        f"p{n}:pullRequest(number:{n}) {{ {fields} }}" for n in candidates
+    )
+    owner, name = slug.split("/")
+    query = (
+        "query($owner:String!, $name:String!){repository(owner:$owner,name:$name){"
+        + selections + "}}"
+    )
+    try:
+        result = publish.api(
+            "graphql", body=dict(query=query, variables=dict(owner=owner, name=name)),
+            timeout=10,
+        )
+        if result.get("errors"):
+            return {}
+        repo = result["data"]["repository"]
+        return {
+            path.stem: dashboard.job_fingerprint(job, slug)
+            for n, (path, job) in candidates.items()
+            if approved_by_human(repo[f"p{n}"], job["head"])
+        }
+    except (r.Failure, OSError, ValueError, KeyError, TypeError, AttributeError):
+        # An unavailable approval check leaves the original alert visible.
+        return {}
+
+
 def discover(config, seed=False):
     """Only create missing jobs. Each existing job belongs to one worker."""
     valid = set()
     health = {}
     # Keep the last successful poll per repo if a later poll fails.
     health_path = ROOT / "health.json"
+    approvals = {}
     previous = dashboard.read(health_path).get("heads", {})
     heads = {repo: previous[repo] for repo in config["repos"] if repo in previous}
     for repo in config["repos"]:
         try:
             found = prs(config["slugs"][repo])
             health[repo] = len(found)
+            candidates = {}
             for pr in found:
                 path = jobfile(repo, pr)
                 valid.add(path)
@@ -496,10 +565,23 @@ def discover(config, seed=False):
                         base=pr["baseRefOid"],
                     )
                     record(path, job, "baseline" if seed else "queued")
+                elif not seed:
+                    job = dashboard.project_retry(ROOT, path, load(path), config)
+                    if (
+                        dashboard.can_acknowledge(job)
+                        and job["head"] == pr["headRefOid"]
+                        and job["number"] == pr["number"]
+                        and job["repo"] == repo
+                    ):
+                        candidates[pr["number"]] = (path, job)
             heads[repo] = {str(pr["number"]): pr["headRefOid"] for pr in found}
+            approvals.update(approval_snapshot(config["slugs"][repo], candidates))
         except Exception as exc:
             health[repo] = str(exc)
-    save(health_path, dict(time=int(time.time()), eligible=health, heads=heads))
+    save(
+        health_path,
+        dict(time=int(time.time()), eligible=health, heads=heads, approvals=approvals),
+    )
     print(health, flush=True)
     return valid, health
 
@@ -821,6 +903,38 @@ def diagnose(config, number, sha):
     return data
 
 
+def acknowledge(config, job_id, updated, *, restore=False):
+    """A local, reversible inbox action. Do not mutate the job or receipt state."""
+    path = next((p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None)
+    if not path:
+        return "Unknown job."
+    job = dashboard.project_retry(ROOT, path, load(path), config)
+    repo = job["repo"]
+    if (
+        not dashboard.can_acknowledge(job)
+        or repo not in config["repos"]
+        or job_id != f"{repo}-{job['number']}-{job['head']}"
+        or str(job["updated"]) != updated
+    ):
+        return "Job changed or unavailable."
+    slug = config["slugs"][repo]
+    target = ROOT / "acknowledgments" / path.name
+    if restore:
+        target.unlink(missing_ok=True)
+        return "Local acknowledgment removed."
+    author = publish.api("user")["login"]
+    pr = publish.api(f"repos/{slug}/pulls/{job['number']}")
+    if (
+        not matches_revision(pr, slug, author, job["number"], job["head"])
+        or dashboard.project_retry(ROOT, path, load(path), config) != job
+        or load(CONFIG) != config
+    ):
+        return "Revision or job changed. Refresh before acknowledging."
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    save(target, dict(fingerprint=dashboard.job_fingerprint(job, slug)))
+    return "Acknowledged locally. Council review remains incomplete."
+
+
 def retry_target(config, job_id, updated):
     path = next((p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None)
     if not path or (ROOT / "paused").exists():
@@ -858,7 +972,7 @@ def save_retry(config, job_id, updated):
             dict(
                 requested=int(time.time()),
                 updated=updated,
-                fingerprint=dashboard.retry_fingerprint(job, config),
+                fingerprint=dashboard.job_fingerprint(job, config),
             ),
         )
         return "Retry saved. Eligibility and receipts will be checked after this batch."
@@ -879,7 +993,7 @@ def admit_retries(config, snapshot):
                     continue
                 if path in valid and pending[
                     "fingerprint"
-                ] == dashboard.retry_fingerprint(job, config):
+                ] == dashboard.job_fingerprint(job, config):
                     message = verify_retry(config, path, job)
                     print(request.stem, message, flush=True)
             if not (ROOT / "paused").exists():
@@ -955,6 +1069,8 @@ def main():
             "latest",
             "retry",
             "retry-current",
+            "acknowledge",
+            "restore-attention",
             "diagnose",
             "inspect",
             "approve-source",
@@ -1016,6 +1132,10 @@ def main():
         except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
             report = dict(action="stop", reason="GitHub or local checks unavailable")
         print(json.dumps(report, indent=2))
+    elif action in ("acknowledge", "restore-attention"):
+        if len(args.values) != 3 or args.values[-1] != "confirm":
+            p.error(f"{action} JOB_ID UPDATED confirm")
+        print(acknowledge(config, *args.values[:2], restore=action == "restore-attention"))
     elif action == "retry-current":
         if len(args.values) != 3 or args.values[-1] != "confirm":
             p.error("retry-current JOB_ID UPDATED confirm")

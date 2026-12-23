@@ -119,7 +119,9 @@ class Discovery(unittest.TestCase):
             s.r, "rev", side_effect=s.r.Failure("missing")
         ), patch.object(
             s.r, "run", side_effect=s.r.Failure("git exited 128")
-        ) as fetch, patch.object(s.planner, "plan") as plan:
+        ) as fetch, patch.object(s.planner, "plan") as plan, patch.object(
+            s.publish, "api", return_value={"errors": [{"message": "offline"}]}
+        ) as opinions:
             s.tick(self.config)
             job = s.load(path)
             self.assertEqual(job["status"], "queued")
@@ -131,6 +133,8 @@ class Discovery(unittest.TestCase):
             s.tick(self.config)
             s.tick(self.config)
             self.assertEqual(fetch.call_count, 2)
+            opinions.assert_called_once()
+            self.assertEqual(opinions.call_args.args, ("graphql",))
             self.assertEqual(s.load(path)["status"], "incomplete")
             self.assertEqual(s.load(path)["error"], "Git fetch failed")
             plan.assert_not_called()
