@@ -97,7 +97,7 @@ cuttlecouncil service
 cuttlecouncil status
 ~~~
 
-On macOS this registers a per-login LaunchAgent. On Linux it enables a systemd user timer. The first run can start immediately. Sleep and logout can delay work. Polling needs no inbound webhook or Git hook.
+On macOS this registers a per-login LaunchAgent. On Linux it enables a systemd user timer. The first run can start immediately. Sleep and logout can delay work. When upgrading from the two-minute timer, wait for active reviews to finish before running `cuttlecouncil service` again. On Linux also run `systemctl --user restart cuttlecouncil.timer` to apply the new schedule. Polling needs no inbound webhook or Git hook.
 
 ~~~sh
 # macOS
@@ -124,7 +124,7 @@ For optional local agent discovery, copy the [skill folder](../skills/cuttlecoun
 
 By default the supervisor reviews immediately. Run `cuttlecouncil ci-wait on` to give pending checks one extra poll to report a failure or patch coverage before choosing review depth. Turn it off with `cuttlecouncil ci-wait off`.
 
-When checks are pending and neither signal is available, the job stays queued without submitting a prompt. `result` reports `waiting_for_ci: true`. Other PRs can still run. On its next eligible tick the worker refreshes the plan and proceeds even if checks are still pending. With a timer this normally adds one interval. Manual users can run `tick` again. A new head supersedes the waiting job.
+When checks are pending and neither signal is available, the job stays queued without submitting a prompt. `result` reports `waiting_for_ci: true`. Other PRs can still run. On its next eligible tick the worker refreshes the plan and proceeds even if checks are still pending. The service aims for a 45-second grace period. This is one poll, so discovery time, a busy worker, sleep or a delayed timer can extend it. More frequent polls use more GitHub API requests. They do not submit a second review of the same head. Manual users can run `tick` again. A new head supersedes the waiting job.
 
 No wait applies when check data is unavailable, a check already failed, or patch coverage is reported. Later CI changes never trigger a second review of a completed head.
 

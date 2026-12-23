@@ -29,7 +29,7 @@ import followup
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
-POLL_INTERVAL = 120
+POLL_INTERVAL = services.POLL_INTERVAL
 PUBLISH_LOCK = threading.Lock()
 FIELDS = "number,isDraft,isCrossRepository,headRefOid,baseRefOid,headRepository"
 DEFAULTS = ["codex", "claude:opus", "agy:gemini-helium-medium"]
