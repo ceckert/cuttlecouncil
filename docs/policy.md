@@ -2,6 +2,10 @@
 
 There is **no switch for live learned routing**. Promotion changes the model used as a baseline in subsequent local benchmark evaluations. It cannot affect a reviewer selection, shadow classifier, disclosure rule, quota, job, receipt or GitHub check.
 
+## Compare similar work
+
+Run `cuttlecouncil policy cohorts` to see reviewer scores by language, risk, actual model and role. Check independent PR counts and confidence intervals alongside the number of revisions. Language and risk are revision-level descriptors. Changes spanning several categories are marked mixed. Do not infer performance on one file from a whole-PR outcome. Missing evidence produces unknown metrics.
+
 ## Weekly owner review
 
 1. Inspect `cuttlecouncil classifier report` and `cuttlecouncil policy evidence`. The latter joins saved predictions to the same completed revision and owner grades. It counts confirmed observations whose role the classifier omitted from **every** group. Review these cases before interpreting speed gains. A role present in one group does not prove it covered every group. Audited misses and repeated pushes need separate investigation. These associations alone cannot authorize promotion.

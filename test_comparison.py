@@ -171,3 +171,49 @@ class Policy(unittest.TestCase):
         path.write_text(json.dumps(cases))
         self.assertFalse(run()["result"]["eligible"])
         self.assertEqual(policy.command(self.root, [])["active"], "rules")
+
+    def test_real_observation_and_owner_feedback(self):
+        import supervisor as s
+        import judgments
+
+        claim = dict(path="reef.go", line=2, detail="Private example", severity="P2")
+        response = dict(
+            provider="codex",
+            attempt_id="a" * 64,
+            metadata=dict(model="codex-example"),
+            findings=[claim],
+        )
+        digest = "b" * 64
+        run = s.pass_record(
+            response,
+            dict(cached=False, digest=digest),
+            1,
+            "correctness",
+            "high",
+            "private",
+        )
+        key = run["observations"][0]["id"]
+        job = dict(
+            status="posted",
+            repo="reef",
+            number=7,
+            head="1" * 40,
+            base="2" * 40,
+            passes=[run],
+            updated=1,
+            plan=dict(reasons=["concurrency"]),
+            context=dict(groups=[dict(language="go")]),
+        )
+        (self.root / "jobs").mkdir()
+        s.save(self.root / "jobs" / "one.json", job)
+        s.save(self.root / (digest + ".review.json"), response)
+        self.assertEqual(judgments.inspect(self.root, key), claim)
+        judgments.command(self.root, ["suggest", key, "incorrect"])
+        self.assertIsNone(policy.cohorts(self.root)[0]["scores"][0]["precision"])
+        judgments.command(self.root, ["grade", key, "confirmed", "0", "confirm"])
+        groups = policy.command(self.root, ["cohorts"])
+        self.assertEqual(
+            (groups[0]["language"], groups[0]["risk"]), ("go", "concurrency")
+        )
+        self.assertEqual(groups[0]["scores"][0]["precision"], 1)
+        self.assertNotIn("Private example", json.dumps(groups))

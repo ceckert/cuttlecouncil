@@ -224,7 +224,54 @@ def evidence(root, labels):
     )
 
 
+def cohorts(root):
+    """Score independent passes by revision characteristics, never by private paths."""
+    import evaluation
+    import judgments
+
+    groups = defaultdict(list)
+    events = judgments.history(root)
+    for job in judgments.records(root):
+        if job.get("status") not in evaluation.DELIVERED or not job.get("passes"):
+            continue
+        # Roles and chunks have no exact group mapping yet. Mixed revisions
+        # get their own bucket instead of crediting every component.
+        languages = {
+            g.get("language") for g in job.get("context", {}).get("groups", [])
+        }
+        languages &= {"go", "terraform", "typescript", "other"}
+        lang = (
+            next(iter(languages))
+            if len(languages) == 1
+            else ("mixed" if languages else "unknown")
+        )
+        risk = set(job.get("plan", {}).get("reasons", [])) & {
+            "access control",
+            "persistent state",
+            "concurrency",
+            "delivery",
+        }
+        risk = (
+            next(iter(risk))
+            if len(risk) == 1
+            else ("mixed" if risk else "unclassified")
+        )
+        groups[lang, risk].append(job)
+    return [
+        dict(
+            language=lang,
+            risk=risk,
+            revisions=len(jobs),
+            prs=len({(j["repo"], j["number"]) for j in jobs}),
+            scores=evaluation.report(root, jobs, events)["rows"],
+        )
+        for (lang, risk), jobs in sorted(groups.items())
+    ]
+
+
 def command(root, args):
+    if args == ["cohorts"]:
+        return cohorts(root)
     if args == ["evidence"]:
         import judgments
 
