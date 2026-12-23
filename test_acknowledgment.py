@@ -158,6 +158,12 @@ class Acknowledgment(unittest.TestCase):
         self.assertNotIn("Acknowledged locally", self.local())
         self.assertFalse((self.root / "acknowledgments").exists())
 
+    def test_inconsistent_record_with_a_posted_url_is_not_dismissed(self):
+        s.save(self.path, dict(self.job, url="https://example.test/review"))
+        self.assertFalse(self.poll()["blocked"][0]["action"]["acknowledge"])
+        self.assertNotIn("Acknowledged locally", self.local())
+        self.api.assert_not_called()
+
     def test_holds_never_offer_acknowledgment_or_trigger_a_query(self):
         for status in ("security_hold", "inspection_required"):
             s.save(self.path, dict(self.job, status=status, security=dict(paths=["PRIVATE"])))

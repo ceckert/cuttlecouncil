@@ -212,6 +212,7 @@ def can_acknowledge(job):
         job.get("kind") == "review"
         and job.get("status") in ("incomplete", "interrupted")
         and "security" not in job
+        and "url" not in job
         and type(job.get("number")) is int
         and type(job.get("updated")) is int
         and re.fullmatch("[0-9a-f]{40}", job.get("head", "")) is not None
