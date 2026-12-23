@@ -1,5 +1,6 @@
 """Explicit source updates for the paired macOS app and local runtime."""
 
+import ast
 import fcntl
 import os
 from pathlib import Path
@@ -12,16 +13,18 @@ import tempfile
 import publish
 import review as r
 
-VERSION = "0.2.4"
+VERSION = "0.3.1"
 REPO = "ceckert/cuttlecouncil"
 APP = "CuttleCouncil.app"
 RUNTIME = (
+    "comparison.py",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "review.py",
     "followup.py",
     "supervisor.py",
     "publish.py",
+    "evaluation.py",
     "routing.py",
     "planner.py",
     "context_index.py",
@@ -105,28 +108,89 @@ def build(source, tag, sha):
     check_app(source / "build" / APP, tag[1:])
 
 
+def target_runtime(source):
+    """Read the new release's literal manifest without importing its updater."""
+    path = source / "updates.py"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 256_000:
+        raise r.Failure("invalid release manifest")
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise r.Failure("invalid release manifest") from exc
+    assignments = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "RUNTIME"
+    ]
+    # Reject top-level aliases and mutations, including += and .append(...).
+    references = [
+        node
+        for statement in tree.body
+        if not isinstance(
+            statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        )
+        for node in ast.walk(statement)
+        if isinstance(node, ast.Name) and node.id == "RUNTIME"
+    ]
+    if len(assignments) != 1 or len(references) != 1:
+        raise r.Failure("expected one runtime manifest")
+    value = assignments[0].value
+    if not isinstance(value, (ast.Tuple, ast.List)) or len(value.elts) > 128:
+        raise r.Failure("expected a bounded literal runtime manifest")
+    names = []
+    for entry in value.elts:
+        if not isinstance(entry, ast.Constant) or not isinstance(entry.value, str):
+            raise r.Failure("expected literal runtime filenames")
+        name = entry.value
+        if name not in RUNTIME and not re.fullmatch(r"[a-z][a-z_0-9]{0,63}\.py", name):
+            raise r.Failure("unsafe runtime filename")
+        if (
+            name in names
+            or (source / name).is_symlink()
+            or not (source / name).is_file()
+        ):
+            raise r.Failure("expected distinct regular runtime files")
+        names.append(name)
+    # Module removals require a migration, never guess which local files to delete.
+    if not set(RUNTIME).issubset(names):
+        raise r.Failure("manual upgrade required for runtime removals")
+    return tuple(names)
+
+
 def activate(root, target, source, tag):
     """Keep backups under the runtime. Settings, launcher and job files stay put."""
     check_app(target, VERSION)
     if root.stat().st_dev != target.stat().st_dev:
         raise r.Failure("manual upgrade required across volumes")
+    names = target_runtime(source)
+    for name in names:
+        current = root / name
+        if current.is_symlink() or (name in RUNTIME and not current.is_file()):
+            raise r.Failure("unexpected installed runtime file")
+        if name not in RUNTIME and current.exists():
+            raise r.Failure("new runtime file would overwrite a local file")
     backups = root / "backups"
+    if backups.is_symlink():
+        raise r.Failure("unexpected backup symlink")
     backups.mkdir(mode=0o700, exist_ok=True)
     backup = Path(tempfile.mkdtemp(prefix="before-" + tag + "-", dir=backups))
     for name in RUNTIME:
-        if (source / name).is_symlink() or (root / name).is_symlink():
-            raise r.Failure("unexpected runtime symlink")
         shutil.copy2(root / name, backup / name)
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp)
-        for name in RUNTIME:
+        for name in names:
             shutil.copy2(source / name, stage / name)
         shutil.copytree(source / "build" / APP, stage / APP)
         check_app(stage / APP, tag[1:])
+        installed_files = []
         target.rename(backup / APP)
         try:
-            for name in RUNTIME:
+            for name in names:
                 (stage / name).replace(root / name)
+                installed_files.append(name)
             (stage / APP).rename(target)
             check_app(target, tag[1:])
             run([sys.executable, "-IB", str(root / "supervisor.py"), "snapshot"], root)
@@ -139,8 +203,11 @@ def activate(root, target, source, tag):
             if target.exists():
                 target.rename(stage / APP)
             (backup / APP).rename(target)
-            for name in RUNTIME:
-                (backup / name).replace(root / name)
+            for name in reversed(installed_files):
+                if name in RUNTIME:
+                    (backup / name).replace(root / name)
+                else:
+                    (root / name).unlink(missing_ok=True)
             raise
     return backup
 

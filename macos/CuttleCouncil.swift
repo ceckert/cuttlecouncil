@@ -1,6 +1,34 @@
 import SwiftUI
 
 struct Snapshot: Decodable, Sendable {
+    struct Performance: Decodable, Sendable {
+        struct Score: Decodable, Sendable {
+            let model, role, precision, recall, latency: String
+            let passes, graded, positives: Int
+        }
+        let jobs, planned, completed, skipped, cache_hits, failures: Int
+        let scores: [Score]
+    }
+    struct Learning: Decodable, Sendable {
+        struct Item: Decodable, Sendable, Identifiable {
+            let id, kind, head, role, label: String
+            let revision, number, chunk: Int
+            let followup: Bool
+            let suggestion: String?
+            var choices: [String] {
+                kind == "finding" ? ["confirmed", "incorrect", "duplicate", "deferred", "unknown"]
+                    : ["caught", "missed", "clean", "false-alert", "unknown"]
+            }
+            var validID: Bool {
+                id.count == 64 && id.allSatisfy { "0123456789abcdef".contains($0) }
+            }
+        }
+        let shadow: Bool
+        let totals: [String: Int]
+        let finding, audit, graded: [Item]
+    }
+    let performance: Performance?
+    let learning: Learning?
     struct Health: Decodable, Sendable {
         let eligibility: String
         let blocked: Bool
@@ -22,7 +50,7 @@ struct Snapshot: Decodable, Sendable {
         let action: Intervention?
         let label, status, detail: String
         let url: URL
-        let head, stage, provider, acknowledgment: String?
+        let head, stage, provider, decision, acknowledgment: String?
         let age, step, total: Int?
         let started: Double?
         var identity: String { label + (head ?? "") }
@@ -74,6 +102,21 @@ final class StateModel: ObservableObject {
             notice = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             notice = "Couldn’t update the acknowledgment. Refresh the queue and try again."
+        }
+        busy = false
+        await update()
+    }
+
+    func grade(_ item: Snapshot.Learning.Item, as label: String) async {
+        guard !busy, !error, item.validID, item.choices.contains(label) else { return }
+        busy = true
+        do {
+            _ = try await service.run("feedback", [
+                "grade", item.id, label, String(item.revision), "confirm"
+            ])
+            notice = "Grade saved locally. No review was requested."
+        } catch {
+            notice = "Couldn’t save the grade. Check the latest decision and try again."
         }
         busy = false
         await update()
@@ -189,6 +232,10 @@ private struct JobCard: View {
                 }.font(.caption)
                 if !compact && !job.detail.isEmpty {
                     Text(job.detail).font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                if !compact, let decision = job.decision {
+                    Text("Plan · " + decision).font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }
                 if let step = job.step, let total = job.total, total > 1 {
@@ -506,11 +553,180 @@ private struct AboutPanel: View {
     }
 }
 
+private struct PerformanceView: View {
+    let data: Snapshot.Performance
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Recent performance · \(data.jobs) jobs").font(.headline)
+            if data.planned > 0 {
+                ProgressView(value: Double(data.completed), total: Double(data.planned)).tint(.teal)
+                Text("\(data.completed) of \(data.planned) passes · \(data.skipped) skipped · \(data.cache_hits) cached")
+                    .monospacedDigit()
+            }
+            Text("\(data.failures) incomplete or interrupted jobs").foregroundStyle(.secondary)
+        }.font(.caption)
+        if data.scores.isEmpty {
+            Label("No attributed passes yet", systemImage: "chart.bar")
+            Text("New reviews record each model and role. Older receipts have no individual grades.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("Precision uses graded findings. Recall uses independently audited defects. Ranges show 95% intervals. A dash means no evidence.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(Array(data.scores.enumerated()), id: \.offset) { _, row in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(row.model).fontWeight(.semibold)
+                    HStack {
+                        Text(row.role.capitalized).foregroundStyle(.teal)
+                        Spacer()
+                        Text("\(row.passes) passes · p90 \(row.latency)")
+                    }
+                    Divider()
+                    HStack {
+                        Text("Precision · \(row.graded) graded")
+                        Spacer()
+                        Text(row.precision).fontWeight(.medium)
+                    }
+                    HStack {
+                        Text("Recall · \(row.positives) defects")
+                        Spacer()
+                        Text(row.recall).fontWeight(.medium)
+                    }
+                }
+                .font(.caption).monospacedDigit()
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+}
+
+private struct GradeCard: View {
+    @EnvironmentObject var model: StateModel
+    let item: Snapshot.Learning.Item
+    @State private var proposal: String?
+    @State private var copied = false
+
+    private func title(_ value: String) -> String {
+        switch value {
+        case "deferred": "Valid but deferred"
+        case "unknown": "Unsure"
+        case "false-alert": "False alert"
+        default: value.capitalized
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("PR #\(item.number) · \(item.head)").fontWeight(.semibold)
+                Spacer()
+                Text("\(item.kind.capitalized) \(item.id.prefix(8))").monospaced()
+            }
+            Text("\(item.role.capitalized) · chunk \(item.chunk)" + (item.followup ? " · later revision reviewed" : ""))
+                .foregroundStyle(.secondary)
+            if item.revision > 0 {
+                Text("Saved · \(title(item.label))")
+            } else if let suggestion = item.suggestion {
+                Text("Unverified suggestion · \(title(suggestion))").foregroundStyle(.orange)
+            }
+            if let proposal {
+                Text("Save “\(title(proposal))” for this \(item.kind) on your Mac? This updates your local evaluation only.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Cancel") { self.proposal = nil }
+                    Button("Save grade") {
+                        self.proposal = nil
+                        Task { await model.grade(item, as: proposal) }
+                    }.disabled(model.error || model.busy)
+                }
+            } else {
+                HStack {
+                    Button(copied ? "Copied" : item.kind == "finding" ? "Copy inspect command" : "Copy audit ID") {
+                        let value = item.kind == "finding"
+                            ? "~/.local/bin/cuttlecouncil feedback inspect \(item.id)" : item.id
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(value, forType: .string)
+                    }.disabled(!item.validID)
+                    Spacer()
+                    Menu(item.revision > 0 ? "Revise…" : "Grade…") {
+                        ForEach(item.choices, id: \.self) { value in
+                            Button(title(value)) { proposal = value }
+                        }
+                    }.fixedSize().disabled(!item.validID || model.error || model.busy)
+                }
+            }
+        }
+        .controlSize(.small).font(.caption)
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        .onDisappear { proposal = nil; copied = false }
+    }
+}
+
+private struct LearningView: View {
+    let data: Snapshot.Learning
+    @State private var section = "finding"
+    @State private var comparing = false
+    @State private var comparison: String?
+
+    private func compare() async {
+        struct Report: Decodable {
+            let compared, different: Int
+            let outcomes: [String: Int]
+        }
+        comparing = true
+        defer { comparing = false }
+        do {
+            let result = try await Supervisor().run("classifier", ["report"])
+            let report = try JSONDecoder().decode(Report.self, from: result)
+            let abstained = report.outcomes["abstain"] ?? 0
+            let timeout = report.outcomes["timeout"] ?? 0
+            comparison = "\(report.different) of \(report.compared) compared plans differed · \(abstained) abstentions · \(timeout) timeouts. Differences do not establish accuracy."
+        } catch {
+            comparison = "Comparison history unavailable."
+        }
+    }
+
+
+    var body: some View {
+        let rows = section == "finding" ? data.finding : section == "audit" ? data.audit : data.graded
+        VStack(alignment: .leading, spacing: 7) {
+            Label(data.shadow ? "Classifier in shadow mode" : "Classifier off", systemImage: "eye")
+                .font(.headline)
+            Text("Grades stay local. Production routing remains unchanged.")
+            Button(comparing ? "Reading comparisons…" : "Compare all shadow plans") {
+                Task { await compare() }
+            }.controlSize(.small).disabled(comparing)
+            if let comparison { Text(comparison).foregroundStyle(.secondary) }
+            Picker("Evidence", selection: $section) {
+                Text("Findings").tag("finding")
+                Text("Audits").tag("audit")
+                Text("Graded").tag("graded")
+            }.pickerStyle(.segmented).labelsHidden()
+            Text("Showing \(rows.count) of \(data.totals[section] ?? 0) · last 100 jobs")
+                .foregroundStyle(.secondary).monospacedDigit()
+            if !rows.isEmpty {
+                Text(section == "audit"
+                     ? "Find this audit ID in feedback list. Check the pass against a known defect or clean control before grading."
+                     : "Verify the evidence in a private terminal. Copied commands and IDs can sync across devices.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.font(.caption)
+        if rows.isEmpty {
+            Label("No items in this section", systemImage: "tray").foregroundStyle(.secondary)
+        }
+        ForEach(rows) { item in
+            GradeCard(item: item).id(item.id + "-" + String(item.revision))
+        }
+    }
+}
+
 struct Panel: View {
     @ObservedObject private var releases = ReleaseModel.shared
     @State private var about = false
     @ObservedObject var model: StateModel
-    @AppStorage("showJobs") private var showJobs = false
+    @AppStorage("councilTab") private var tab = UserDefaults.standard.bool(forKey: "showJobs") ? "jobs" : "overview"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -556,9 +772,11 @@ struct Panel: View {
                 let running = (data.jobs ?? []).filter(\.isRunning)
                 let waiting = (data.jobs ?? []).filter { !$0.isRunning }
                 let attention = (data.holds ?? []) + (data.blocked ?? [])
-                Picker("View", selection: $showJobs) {
-                    Text("Overview").tag(false)
-                    Text("Jobs (\(data.active + attention.count))").tag(true)
+                Picker("View", selection: $tab) {
+                    Text("Overview").tag("overview")
+                    Text("Jobs (\(data.active + attention.count))").tag("jobs")
+                    Text("Performance").tag("performance")
+                    Text("Learning").tag("learning")
                 }.pickerStyle(.segmented).labelsHidden()
                 HStack(spacing: 6) {
                     Circle().fill(data.paused ? Color.orange :
@@ -574,7 +792,19 @@ struct Panel: View {
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if showJobs {
+                        if tab == "performance" {
+                            if let stats = data.performance {
+                                PerformanceView(data: stats)
+                            } else {
+                                Text("Performance unavailable. Check the local runtime and grade history.")
+                            }
+                        } else if tab == "learning" {
+                            if let learning = data.learning {
+                                LearningView(data: learning)
+                            } else {
+                                Text("Learning unavailable. Check the local runtime and grade history.")
+                            }
+                        } else if tab == "jobs" {
                             if data.active == 0 && attention.isEmpty {
                                 Label("Queue empty", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                             }
@@ -585,7 +815,7 @@ struct Panel: View {
                         } else {
                             JobGroup(title: "Running", jobs: running, compact: true)
                             if !waiting.isEmpty || !attention.isEmpty {
-                                Button { showJobs = true } label: {
+                                Button { tab = "jobs" } label: {
                                     HStack {
                                         if !waiting.isEmpty { Text("\(waiting.count) pending") }
                                         if !attention.isEmpty {
@@ -602,7 +832,7 @@ struct Panel: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
                 }.frame(height: min(410, (NSScreen.main?.visibleFrame.height ?? 800) - 234))
-                    .id(showJobs)
+                    .id(tab)
                 Divider()
                 HStack {
                     Button(data.paused ? "Resume" : "Pause") {
@@ -615,7 +845,7 @@ struct Panel: View {
                         .help("Quitting leaves the supervisor running")
                 }
             }
-        }.padding(15).frame(width: 398)
+        }.padding(15).frame(width: 424)
         .task {
             while !Task.isCancelled {
                 await model.update()
