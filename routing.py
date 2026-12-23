@@ -84,8 +84,8 @@ def codex_usage(cwd):
                 proc.kill()
 
 
-def agy_usage(cwd):
-    raw, _ = r.run(["agy", "usage", "--json"], cwd=cwd, env=r.environment(), timeout=20)
+def agy_usage(cwd, *, timeout=20):
+    raw, _ = r.run(["agy", "usage", "--json"], cwd=cwd, env=r.environment(), timeout=timeout)
     response = json.loads(raw)
     if (
         response.get("status") != "SUCCESS"
@@ -345,6 +345,25 @@ _changed = threading.Condition()
 _running = {}  # provider family -> review digest
 
 
+def try_shadow():
+    """Never wait for a production slot. The caller also owns supervisor.lock."""
+    if not _changed.acquire(blocking=False):
+        return False
+    try:
+        if _running:
+            return False
+        _running["agy"] = "shadow"
+        return True
+    finally:
+        _changed.release()
+
+
+def end_shadow():
+    with _changed:
+        del _running["agy"]
+        _changed.notify_all()
+
+
 def read_state(file):
     return json.loads(file.read_text()) if file.exists() else {}
 
@@ -475,6 +494,8 @@ def dispatch(
     timing=None,
     claim_evidence_retry=None,
     activity=None,
+    admitted=None,
+    trace=None,
 ):
     pool = [p for p in config["providers"] if p.split(":")[0] not in excluded]
     if not pool:
@@ -515,6 +536,8 @@ def dispatch(
                 raise recovery
             raise
         if cached is not None:
+            if trace is not None:
+                trace.update(digest=digest, cached=True)
             if recovery:
                 recovery.check_replacement(cached["findings"])
             return cached
@@ -524,6 +547,8 @@ def dispatch(
             # A provider wait or failover may span a background GitHub poll.
             if guard:
                 guard()
+            if admitted:
+                admitted()
             if activity:
                 activity(
                     stage="Evidence retry" if recovery else "Reviewing",
@@ -543,6 +568,8 @@ def dispatch(
                 recovery,
             )
             if response is not None:
+                if trace is not None:
+                    trace.update(digest=digest, cached=False)
                 return response
             if recovery:
                 raise recovery
@@ -596,6 +623,7 @@ def attempt(
             claude_event(state[selected], info, config["reserve"])
             save(file, state)
 
+    attempt_id = os.urandom(32).hex()
     started = time.monotonic()
     validating = False
     metadata = {}
@@ -606,7 +634,9 @@ def attempt(
             validating = True
             if isinstance(anchors, dict):
                 publish.verify_evidence(result, anchors)
-            result = publish.validate(result, anchors)
+            # Retain independently validated observations before collapsing
+            # multiple comments on one line for GitHub.
+            result = publish.validate(result, anchors, unique=False)
             if recovery:
                 recovery.check_replacement(result)
     except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -632,13 +662,20 @@ def attempt(
             )
             history.append([round(time.time()), max(1, duration)])
             del history[:-9]
-            response = dict(provider=selected, findings=result, metadata=metadata)
+            response = dict(
+                provider=selected,
+                findings=result,
+                metadata=metadata,
+                attempt_id=attempt_id,
+                seconds=duration,
+            )
             if isinstance(anchors, dict):
                 response["evidence_checked"] = True
             save(root / (digest + ".review.json"), response)
             label = "reviewed"
         save(file, state)
         row = dict(
+            attempt_id=attempt_id,
             time=round(time.time()),
             provider=selected,
             digest=digest,

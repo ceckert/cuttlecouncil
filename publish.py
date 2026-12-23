@@ -69,7 +69,7 @@ def verify_evidence(findings, lines):
         )
 
 
-def validate(findings, anchors):
+def validate(findings, anchors, *, unique=True):
     seen = set()
     trusted = []
     for item in findings:
@@ -92,7 +92,7 @@ def validate(findings, anchors):
             )
         ):
             raise r.Failure("finding failed location or text checks")
-        if (path, line) not in seen:
+        if not unique or (path, line) not in seen:
             trusted.append(
                 dict(
                     path=path,

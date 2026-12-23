@@ -127,3 +127,7 @@ Built for solo maintainers with more PRs than spare evenings. Quill is an origin
 Did the planner pick too many reviewers or too few? [Share a synthetic example](https://github.com/ceckert/cuttlecouncil/discussions) with the file types, approximate change size and expected roles. Want to contribute code? [Try a small offline fixture](CONTRIBUTING.md#first-contribution). [MIT licensed](LICENSE).
 
 For help, visit [Discussions](https://github.com/ceckert/cuttlecouncil/discussions). Please follow the [code of conduct](CODE_OF_CONDUCT.md), [sign off your contributions](CONTRIBUTING.md#community-and-licensing) and [report vulnerabilities privately](SECURITY.md#report-a-vulnerability). See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Review intelligence roadmap
+
+Follow the [architecture](docs/specs/REVIEW-INTELLIGENCE.md), [seven issues](docs/specs/DELIVERY.md) and [Octogee agent handoff](AGENTS.md). Experimental classifiers stay in shadow mode.

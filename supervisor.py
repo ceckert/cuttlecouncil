@@ -6,6 +6,7 @@ import contextlib
 import concurrent.futures as futures
 import fcntl
 from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,9 @@ import planner
 import services
 import dashboard
 import followup
+import context_index
 import updates
+import shadow
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
@@ -61,7 +64,7 @@ def eligible(repo, pr):
     )
 
 
-def prs(repo):
+def prs(repo, *, timeout=60):
     out, _ = r.run(
         [
             "gh",
@@ -80,7 +83,7 @@ def prs(repo):
         ],
         cwd=ROOT,
         env=r.environment(),
-        timeout=60,
+        timeout=timeout,
     )
     return [pr for pr in json.loads(out) if eligible(repo, pr)]
 
@@ -152,6 +155,41 @@ def inspect_pr(repo, job, config):
     return base, planner.plan(base, job["head"], slug, repo=directory)
 
 
+def pass_record(review, trace, chunk, role, depth, context):
+    """Link a successful observation to its original answer, even on replay."""
+
+    def key(*fields):
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+    metadata = review.get("metadata", {})
+    # Legacy cache answers have no attempt ID. Bind the synthetic reference
+    # to the answer itself and mark it as cached, never as a new trial.
+    origin = review.get("attempt_id") or key("legacy", trace.get("digest"), review)
+    observations = [
+        dict(
+            id=key(origin, i, item),
+            index=i,
+            evidence=key(context, item["path"], item["line"]),
+            severity=item["severity"],
+        )
+        for i, item in enumerate(review["findings"])
+    ]
+    return dict(
+        id=origin,
+        provider=review["provider"],
+        model=metadata.get("model"),
+        effort=metadata.get("reasoning effort", depth),
+        role=role,
+        chunk=chunk,
+        digest=trace.get("digest"),
+        context=context,
+        cached=trace.get("cached", True),
+        seconds=review.get("seconds"),
+        verified=review.get("evidence_checked", False),
+        observations=observations,
+    )
+
+
 def handle_pr(repo, job, config, guard=None, report=None):
     head = job["head"]
     base, plan = inspect_pr(repo, job, config)
@@ -170,7 +208,13 @@ def handle_pr(repo, job, config, guard=None, report=None):
     directory = config["repos"][repo]
     topics = r.plan(base, head, repo=directory)
     job.update(
-        plan=plan, focus=topics, merge_base=base, reviewers=[], models=[], skipped=[]
+        plan=plan,
+        focus=topics,
+        merge_base=base,
+        reviewers=[],
+        models=[],
+        skipped=[],
+        passes=[],
     )
     focus = (
         ("Pay particular attention to " + ", ".join(topics) + ".\n") if topics else ""
@@ -192,7 +236,11 @@ def handle_pr(repo, job, config, guard=None, report=None):
             job["evidence_retry"] = "unconfirmed"
             return True
 
+    prepared = None
+
     def select(paths, raw):
+        nonlocal prepared
+        prepared = paths, raw
         job["scope"], selected = followup.select(ROOT, config, job, paths, raw)
         return selected
 
@@ -207,10 +255,21 @@ def handle_pr(repo, job, config, guard=None, report=None):
             approved=job.get("source_approval"),
         )
         job["chunks"] = len(parts)
+        slug = config["slugs"][repo]
+        trust = config.get("coverage")
+        job["context"] = context_index.build(
+            directory, slug, head, prepared, cwd,
+            trust.get(slug) if isinstance(trust, dict) else None,
+        )
         for index, (prompt, anchors) in enumerate(parts, 1):
             seats = plan["seats"]
+            context = hashlib.sha256(
+                (config["slugs"][repo] + "\0" + prompt).encode()
+            ).hexdigest()
             claimed = set()
             timings = [{} for _ in seats]
+            traces = [{} for _ in seats]
+            admitted = threading.Event()
 
             def run_seat(position, seat):
                 step = (index - 1) * len(seats) + position
@@ -239,6 +298,8 @@ def handle_pr(repo, job, config, guard=None, report=None):
                         claim_evidence_retry=partial(claim_evidence_retry, step),
                         activity=progress,
                         timing=timings[position - 1],
+                        trace=traces[position - 1],
+                        admitted=admitted.set if position == 1 else None,
                         effort=plan["depth"],
                         preferred=seat["preferred"],
                         claimed=claimed,
@@ -258,16 +319,36 @@ def handle_pr(repo, job, config, guard=None, report=None):
             results = []
             with futures.ThreadPoolExecutor(max_workers=width) as pool:
                 for offset in range(0, len(seats), width):
-                    wave = [
-                        pool.submit(run_seat, i + 1, seats[i])
-                        for i in range(offset, min(offset + width, len(seats)))
-                    ]
+                    wave = []
+                    for i in range(offset, min(offset + width, len(seats))):
+                        future = pool.submit(run_seat, i + 1, seats[i])
+                        wave.append(future)
+                        if i == 0 and width > 1:
+                            # Wait only for the mandatory provider claim, not
+                            # inference. A cache hit or early failure also
+                            # wakes us, so no optional worker can be stranded.
+                            future.add_done_callback(lambda _: admitted.set())
+                            admitted.wait()
+                            if future.done() and future.exception() is not None:
+                                break
                     errors = [f.exception() for f in wave]
                     for i in range(offset, offset + len(wave)):
                         timing = job.setdefault("seconds", {})
                         timing["model"] = timing.get("model", 0) + timings[i].get(
                             "model", 0
                         )
+                    for i, future in enumerate(wave, offset):
+                        if future.exception() is None:
+                            job["passes"].append(
+                                pass_record(
+                                    future.result(),
+                                    traces[i],
+                                    index,
+                                    seats[i]["role"],
+                                    plan["depth"],
+                                    context,
+                                )
+                            )
                     for error in errors:
                         if error and not isinstance(
                             error, (routing.Deferred, PollUnavailable)
@@ -298,8 +379,14 @@ def handle_pr(repo, job, config, guard=None, report=None):
                 job["models"].append(
                     dict(review.get("metadata", {}), chunk=index, role=seat["role"])
                 )
+                seen = set()
                 for finding in review["findings"]:
                     loc = (finding["path"], finding["line"])
+                    # Keep publication semantics: first claim per anchor
+                    # within a response, then highest severity across roles.
+                    if loc in seen:
+                        continue
+                    seen.add(loc)
                     if (
                         loc not in findings
                         or findings[loc]["severity"] > finding["severity"]
@@ -657,6 +744,10 @@ def tick(config, seed=False):
         if todo:
             with poll_while_busy(config, latest):
                 run_batch(todo, config, latest)
+        elif config.get("classifier") == "shadow":
+            # A fresh idle tick has no production work. Never run this from a
+            # review worker or hold a finished receipt for a prediction.
+            shadow.idle(ROOT, config, latest.snapshot, prs, save)
 
 
 def run_batch(paths, config, latest):
@@ -1057,6 +1148,7 @@ def main():
             "waybar",
             "posting",
             "receipts",
+            "classifier",
             "ci-wait",
             "incremental",
             "plan",
@@ -1076,6 +1168,7 @@ def main():
             "approve-source",
             "show",
             "providers",
+            "feedback",
             "doctor",
             "quota",
         ],
@@ -1123,6 +1216,19 @@ def main():
             if action == "dashboard"
             else json.dumps(dashboard.waybar(data) if action == "waybar" else data)
         )
+    elif action == "classifier":
+        if args.values == ["report"]:
+            print(json.dumps(dict(mode=config.get("classifier", "off"), **shadow.report(ROOT)), indent=2))
+            return
+        if args.values:
+            if args.values not in (["off"], ["shadow"]):
+                p.error("classifier [off|shadow|report]")
+            if args.values == ["shadow"] and not shadow.enabled_provider(config):
+                p.error("configure the Gemini AGY reviewer before shadow sampling")
+            if config.get("classifier") != args.values[0]:
+                config.update(classifier=args.values[0], classifier_since=time.time())
+                save(CONFIG, config)
+        print("Classifier", config.get("classifier", "off"))
     elif action == "diagnose":
         if len(args.values) != 2:
             p.error("diagnose PR_NUMBER FULL_HEAD_SHA")
@@ -1140,6 +1246,9 @@ def main():
         if len(args.values) != 3 or args.values[-1] != "confirm":
             p.error("retry-current JOB_ID UPDATED confirm")
         print(retry_current(config, *args.values[:2]))
+    elif action == "feedback":
+        import judgments
+        print(json.dumps(judgments.command(ROOT, args.values), indent=2))
     elif action == "service":
         services.install(ROOT)
     elif action in ("posting", "receipts", "ci-wait", "incremental"):
