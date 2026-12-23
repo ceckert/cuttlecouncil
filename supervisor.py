@@ -522,6 +522,9 @@ def run_batch(paths, config, latest):
     # Reserve before submission so concurrent workers cannot overrun the cap.
     # Only a fresh CI deferral returns a slot.
     remaining = 6
+    # Drain periodically so service upgrades and source approvals can obtain
+    # the supervisor lock even with a continuous stream of new revisions.
+    renewals = 8
     accepting = True
     with futures.ThreadPoolExecutor(
         max_workers=width, thread_name_prefix="review"
@@ -529,6 +532,11 @@ def run_batch(paths, config, latest):
         while True:
             if latest.snapshot is not snapshot:
                 snapshot = latest.snapshot
+                if renewals and any(type(v) is int for v in snapshot[1].values()):
+                    renewals -= 1
+                    # Keep in-flight reservations. Never carry idle credits
+                    # forward or rerun an already admitted revision.
+                    remaining = 6 - len(active)
                 # A poll published during inspection may predate the deferral.
                 # Only release the head on a subsequent complete snapshot.
                 for path, poll in list(deferred_on.items()):
@@ -550,7 +558,11 @@ def run_batch(paths, config, latest):
             if not active:
                 return
             # A new discovery snapshot can supply work while other jobs run.
-            timeout = 1 if accepting and len(active) < width and remaining > 0 else None
+            timeout = (
+                1
+                if accepting and len(active) < width and (remaining or renewals)
+                else None
+            )
             done, _ = futures.wait(
                 active, timeout=timeout, return_when=futures.FIRST_COMPLETED
             )

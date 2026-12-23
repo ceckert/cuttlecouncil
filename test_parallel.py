@@ -218,6 +218,41 @@ class Parallel(unittest.TestCase):
             s.run_batch(paths, self.config, s.LatestPoll((set(paths), {"app": 8})))
         self.assertEqual(calls, paths[:6])
 
+    def test_busy_worker_cannot_strand_the_next_poll_after_six_starts(self):
+        self.config["providers"] = ["codex", "claude:opus"]
+        paths = [self.root / f"job{i}" for i in range(13)]
+        for i, path in enumerate(paths):
+            s.save(path, dict(repo="app", kind="review", status="queued", updated=i))
+        latest = s.LatestPoll((set(paths), {"app": len(paths)}))
+        started = []
+        release = threading.Event()
+
+        def execute(path, config, guard):
+            guard()
+            started.append(path)
+            if path == paths[0]:
+                if not release.wait(4):
+                    raise TimeoutError("active worker stranded queued reviews")
+            elif path == paths[10]:
+                release.set()
+            s.save(path, dict(status="clear", kind="review", repo="app"))
+            return "clear"
+
+        wait = s.futures.wait
+
+        def poll(active, timeout, return_when):
+            if len(active) == 1 and len(started) == 6:
+                self.assertIsNotNone(timeout)
+                latest.snapshot = (set(paths), {"app": len(paths)})
+                return set(), active
+            return wait(active, timeout, return_when)
+
+        with patch.object(s, "execute", side_effect=execute), patch.object(
+            s.futures, "wait", side_effect=poll
+        ):
+            s.run_batch(paths, self.config, latest)
+        self.assertCountEqual(started, paths[:11])
+
     def test_changed_head_during_failover_releases_slot(self):
         path = self.root / "old"
         latest = s.LatestPoll(({path}, {"app": 1}))
