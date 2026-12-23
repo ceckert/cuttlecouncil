@@ -14,6 +14,7 @@ import threading
 import review as r
 import publish
 
+COOLDOWN_GRACE = 5
 DEFAULT_HOLD = 30 * 60
 SERVICE_BACKOFF = (300, 600, 1200, DEFAULT_HOLD)
 RESPONSE_BACKOFF = (120, 240, 480, 960, DEFAULT_HOLD)
@@ -374,11 +375,34 @@ def favor_speed(state, signals, bucket):
         )
 
 
+def wait_for_cooldown(root, state, signals, digest, eligible):
+    """Under _changed, allow one fresh probe when the nearest hold ends soon."""
+    deadlines = [
+        signal["until"]
+        for key, signal in signals.items()
+        if "until" in signal and digest not in state[key].get("blocked_reviews", {})
+    ]
+    if not deadlines:
+        return False
+    delay = min(deadlines) - time.time()
+    if delay > COOLDOWN_GRACE:
+        return False
+    # A slow sibling probe can already have consumed the entire delay.
+    if delay > 0:
+        busy = {key.partition(":")[0] for key in eligible if key not in signals}
+        _changed.wait_for(
+            lambda: (root / "paused").exists() or not busy.issubset(_running),
+            timeout=delay,
+        )
+    return True
+
+
 def reserve(
     config, root, pool, cwd, save, digest, preferred, anchors, notify, bucket, claimed
 ):
     file = root / "routing.json"
     cache = root / (digest + ".review.json")
+    rechecked = False
     with _changed:
         while not (root / "paused").exists():
             # Reserve a family for the entire chunk, including cache hits.
@@ -421,6 +445,11 @@ def reserve(
                 claimed.add(selected.partition(":")[0])
                 _running[selected.partition(":")[0]] = digest
                 return selected, None
+            if not rechecked and wait_for_cooldown(
+                root, state, signals, digest, eligible
+            ):
+                rechecked = True
+                continue
             if len(free) == len(eligible):
                 break
             # Re-read state and probe again after a busy provider finishes.
