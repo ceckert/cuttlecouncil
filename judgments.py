@@ -1,0 +1,179 @@
+"""Owner decisions and untrusted repair hints. No model, GitHub or source reads."""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+
+HEX = re.compile(r"[a-f0-9]{64}")
+LABELS = {
+    "finding": ("confirmed", "incorrect", "duplicate", "deferred", "unknown"),
+    "audit": ("caught", "missed", "clean", "false-alert", "unknown"),
+}
+
+
+def identities(jobs):
+    """One decision per original observation, including a clean-pass audit slot."""
+    for job in jobs:
+        if job.get("status") not in ("posted", "clear", "findings"):
+            continue
+        for attempt in job.get("passes", []):
+            if attempt.get("cached"):
+                continue
+            for row in [attempt, *attempt.get("observations", [])]:
+                key = row.get("id")
+                if isinstance(key, str) and HEX.fullmatch(key):
+                    yield key, (
+                        "audit" if row is attempt else "finding"
+                    ), job, attempt, row
+
+
+def records(root):
+    for path in sorted(
+        (root / "jobs").glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True
+    ):
+        yield json.loads(path.read_text())
+
+
+def history(root):
+    path = root / "judgments.json"
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text())
+    if data.get("version") != 1 or not isinstance(data.get("events"), list):
+        raise ValueError("unsupported judgment file")
+    return data["events"]
+
+
+def latest(events):
+    return {e["id"]: e for e in events if e["source"] == "owner"}
+
+
+def save(root, key, label, *, revision=None):
+    """No proposal can supersede a decision. Reject stale edits across UI and CLI."""
+    if not HEX.fullmatch(key):
+        raise ValueError("expected a full local observation or audit ID")
+    with (root / "judgments.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        target = next((t for t in identities(records(root)) if t[0] == key), None)
+        if target is None:
+            raise ValueError("unknown or reused observation")
+        kind = target[1]
+        if label not in LABELS[kind]:
+            raise ValueError("invalid label for " + kind)
+        events = history(root)
+        trusted = revision is not None
+        old = latest(events).get(key, {})
+        if trusted and str(old.get("revision", 0)) != revision:
+            raise ValueError("decision changed, refresh the inbox")
+        if not trusted and any(
+            e["id"] == key and e["source"] == "suggestion" and e["label"] == label
+            for e in events
+        ):
+            return dict(status="already suggested")
+        event = dict(
+            id=key,
+            kind=kind,
+            label=label,
+            source="owner" if trusted else "suggestion",
+            revision=len(events) + 1,
+            time=int(time.time()),
+            supersedes=old.get("revision") if trusted else None,
+        )
+        events.append(event)
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as staging:
+            json.dump(dict(version=1, events=events), staging)
+            staging.flush()
+            os.fsync(staging.fileno())
+        Path(staging.name).replace(root / "judgments.json")
+        return event
+
+
+def inbox(jobs, events, limit=40):
+    """Never expose raw finding text. Later activity is only an invitation to inspect."""
+    accepted = latest(events)
+    hints = {e["id"]: e for e in events if e["source"] == "suggestion"}
+    rows, seen, revisions = [], set(), {}
+    # Per-PR timeline for candidate follow-up evidence. No inference of causality.
+    for job in sorted(jobs, key=lambda j: j.get("updated", 0), reverse=True):
+        family = (job.get("repo"), job.get("number"))
+        head = job.get("head")
+        if job.get("status") in ("posted", "clear", "findings"):
+            revisions.setdefault(family, head)
+        for key, kind, _, attempt, row in identities([job]):
+            if key in seen:
+                continue
+            seen.add(key)
+            grade = accepted.get(key, {})
+            rows.append(
+                dict(
+                    id=key,
+                    kind=kind,
+                    role=attempt["role"],
+                    chunk=attempt["chunk"],
+                    number=job["number"],
+                    repo=job["repo"],
+                    head=head,
+                    severity=row.get("severity"),
+                    evidence=row.get("evidence"),
+                    label=grade.get("label", "unknown"),
+                    revision=grade.get("revision", 0),
+                    suggestion=hints.get(key, {}).get("label"),
+                    followup=revisions[family] != head,
+                )
+            )
+    rows.sort(
+        key=lambda r: (bool(r["revision"]), not r["suggestion"], r["kind"] == "audit")
+    )
+    return rows[:limit] if limit is not None else rows
+
+
+def inspect(root, key):
+    """Retrieve the original claim locally, only if cache lineage still matches."""
+    if not HEX.fullmatch(key):
+        raise ValueError("invalid observation ID")
+    for identity, kind, _, attempt, row in identities(records(root)):
+        if identity != key or kind != "finding":
+            continue
+        digest = attempt.get("digest")
+        if not isinstance(digest, str) or not HEX.fullmatch(digest):
+            break
+        path = root / (digest + ".review.json")
+        if not path.is_file() or path.is_symlink():
+            break
+        answer = json.loads(path.read_text())
+        idx = row.get("index")
+        if (
+            answer.get("attempt_id") != attempt["id"]
+            or type(idx) is not int
+            or not 0 <= idx < len(answer.get("findings", []))
+        ):
+            break
+        claim = answer["findings"][idx]
+        claimed = hashlib.sha256(
+            json.dumps([attempt["id"], idx, claim], sort_keys=True).encode()
+        ).hexdigest()
+        if claimed != key:
+            break
+        return {name: claim[name] for name in ("path", "line", "severity", "detail")}
+    raise ValueError("original claim unavailable or changed")
+
+
+def command(root, args):
+    if len(args) == 2 and args[0] == "inspect":
+        return inspect(root, args[1])
+    if not args or args == ["list"]:
+        return inbox(records(root), history(root), limit=None)
+    if len(args) == 2 and args[0] == "history" and HEX.fullmatch(args[1]):
+        return [e for e in history(root) if e["id"] == args[1]]
+    if len(args) == 3 and args[0] == "suggest":
+        return save(root, args[1], args[2])
+    if len(args) == 5 and args[0] == "grade" and args[4] == "confirm":
+        return save(root, args[1], args[2], revision=args[3])
+    raise ValueError(
+        "feedback list | inspect ID | history ID | suggest ID LABEL | grade ID LABEL REVISION confirm"
+    )
