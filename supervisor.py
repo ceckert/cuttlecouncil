@@ -26,6 +26,7 @@ import planner
 import services
 import dashboard
 import followup
+import context_index
 import updates
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
@@ -192,7 +193,11 @@ def handle_pr(repo, job, config, guard=None, report=None):
             job["evidence_retry"] = "unconfirmed"
             return True
 
+    prepared = None
+
     def select(paths, raw):
+        nonlocal prepared
+        prepared = paths, raw
         job["scope"], selected = followup.select(ROOT, config, job, paths, raw)
         return selected
 
@@ -207,6 +212,12 @@ def handle_pr(repo, job, config, guard=None, report=None):
             approved=job.get("source_approval"),
         )
         job["chunks"] = len(parts)
+        slug = config["slugs"][repo]
+        trust = config.get("coverage")
+        job["context"] = context_index.build(
+            directory, slug, head, prepared, cwd,
+            trust.get(slug) if isinstance(trust, dict) else None,
+        )
         for index, (prompt, anchors) in enumerate(parts, 1):
             seats = plan["seats"]
             claimed = set()
