@@ -41,6 +41,17 @@ If the third provider is unavailable, the review tells you what was skipped.
 
 > Partial review · 2/3 passes completed · skipped resilience
 
+## Learn from reviews
+
+Start in **Jobs** to see the reason for each plan. **Performance** separates completed passes from measured precision and recall. In **Learning**, inspect a claim locally, record a grade or audit a clean pass. Models with no verified evidence have no accuracy score.
+
+- [Workstation upgrade](docs/upgrade-v03.md) and [menu guide](docs/learning-menu.md)
+- [Local code context and trusted coverage](docs/context.md) and [optional shadow classifier](docs/shadow.md)
+- [Grade outcomes](docs/feedback.md), [replay paired examples](docs/evaluation.md) and [compare policies](docs/policy.md)
+- [Architecture](docs/specs/REVIEW-INTELLIGENCE.md), [delivery log](docs/specs/DELIVERY.md) and [Octogee worker handoff](AGENTS.md)
+
+The classifier defaults to off. Shadow predictions never affect production routing. Promoting a candidate changes only the private comparison baseline.
+
 ## Meet Quill
 
 Quill, the cuttlefish in the menu bar, keeps track of work while you code.
@@ -127,7 +138,3 @@ Built for solo maintainers with more PRs than spare evenings. Quill is an origin
 Did the planner pick too many reviewers or too few? [Share a synthetic example](https://github.com/ceckert/cuttlecouncil/discussions) with the file types, approximate change size and expected roles. Want to contribute code? [Try a small offline fixture](CONTRIBUTING.md#first-contribution). [MIT licensed](LICENSE).
 
 For help, visit [Discussions](https://github.com/ceckert/cuttlecouncil/discussions). Please follow the [code of conduct](CODE_OF_CONDUCT.md), [sign off your contributions](CONTRIBUTING.md#community-and-licensing) and [report vulnerabilities privately](SECURITY.md#report-a-vulnerability). See [third-party notices](THIRD_PARTY_NOTICES.md).
-
-## Review intelligence roadmap
-
-Follow the [architecture](docs/specs/REVIEW-INTELLIGENCE.md), [seven issues](docs/specs/DELIVERY.md) and [Octogee agent handoff](AGENTS.md). Experimental classifiers stay in shadow mode.
