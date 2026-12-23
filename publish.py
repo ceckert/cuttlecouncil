@@ -120,6 +120,20 @@ def pass_summary(job):
     )
 
 
+def receipt(pages, author, sha):
+    marker = f"<!-- pr-supervisor:v1:{sha} -->"
+    for page in pages:
+        for review in page:
+            if (
+                (review.get("user") or {}).get("login") == author
+                and review["commit_id"] == sha
+                and marker in (review.get("body") or "")
+                and review.get("state") == "COMMENTED"
+            ):
+                return review
+    return None
+
+
 def post(job, slug):
     number = job["number"]
     endpoint = f"repos/{slug}/pulls/{number}"
@@ -127,15 +141,8 @@ def post(job, slug):
     marker = f"<!-- pr-supervisor:v1:{sha} -->"
     author = api("user")["login"]
     pages = api(endpoint + "/reviews?per_page=100", paginate=True)
-    for page in pages:
-        for review in page:
-            if (
-                review.get("user", {}).get("login") == author
-                and review["commit_id"] == sha
-                and marker in (review.get("body") or "")
-                and review.get("state") == "COMMENTED"
-            ):
-                return review["html_url"]
+    if existing := receipt(pages, author, sha):
+        return existing["html_url"]
     providers = ", ".join(sorted({p.split(":")[0] for p in job["reviewers"]}))
     comments = []
     for item in job["findings"]:

@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 import math
+import re
 import time
 
 from publish import pass_summary
@@ -182,6 +183,49 @@ def failure_label(job):
     }.get(job.get("error"), "Incomplete review")
 
 
+def can_retry(job):
+    return (
+        job["status"] in ("incomplete", "interrupted")
+        and not any(
+            key in job for key in (
+                "security", "source_approval", "url", "review_result",
+                "post_attempts", "operator_retry",
+            )
+        )
+    )
+
+
+def intervention(job):
+    """Only fixed text and validated revision metadata leave the local inbox."""
+    status = job["status"]
+    if status == "inspection_required":
+        advice = "Inspect both committed versions and the diff locally. Only a human can decide whether to allow this exact source revision."
+    elif status == "security_hold":
+        advice = "Keep this revision withheld. Check the scanner and blocked content locally. Fix the cause before another review."
+    elif job.get("post_attempts") or job.get("review_result"):
+        advice = "Check GitHub for a matching receipt before diagnosing delivery. Avoid a duplicate review."
+    elif job.get("evidence_retry") == "unconfirmed":
+        advice = "Citation verification failed. A fresh review cannot confirm the original citations. The extra evidence attempt stays spent."
+    elif failure_label(job) in ("Git failed", "Git fetch failed"):
+        advice = "Check clone access and commit availability from the timer account."
+    else:
+        advice = "Inspect the local job and provider health. Resolve the cause before retrying."
+    if job.get("operator_retry"):
+        advice += " The one menu retry has already been used."
+    return dict(
+        id=f"{job['repo']}-{job['number']}-{job['head']}",
+        revision=job["head"],
+        advice=advice,
+        retry=can_retry(job),
+        handoff=(
+            f"Help me triage CuttleCouncil PR #{job['number']} at {job['head']}. "
+            f"State: {status}. {advice} "
+            "Suggest a short human checklist using only this summary. "
+            "Do not read files, run tools, send code, approve, retry, post or merge."
+        ),
+    )
+
+
 def job_row(job, slug, now):
     status = job["status"]
     current = phase(job)
@@ -298,6 +342,13 @@ def snapshot(root, config):
                 or len(history) < 12
             ):
                 row = job_row(job, slug, now)
+                if (
+                    (held or failed_job)
+                    and job.get("kind") == "review"
+                    and re.fullmatch("[0-9a-f]{40}", job.get("head", ""))
+                    and type(job["number"]) is int
+                ):
+                    row["action"] = intervention(job)
                 if live:
                     work.append(row)
                 elif failed_job:
