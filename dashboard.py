@@ -284,6 +284,140 @@ def intervention(job):
     )
 
 
+# Keep the menu and Waybar projection deliberately smaller than the private CLI.
+REASONS = {
+    "access control",
+    "persistent state",
+    "concurrency",
+    "delivery",
+    "broad change",
+    "multi-file or substantial edit",
+    "net assertion removal",
+    "reported patch coverage below 80%",
+    "no new assertion detected and patch coverage unknown",
+    "unsuccessful checks",
+}
+ROLES = ("correctness", "regression", "resilience")
+
+
+def decision(job):
+    plan = job.get("plan", {})
+    if not plan:
+        return None
+    reasons = [v for v in plan.get("reasons", []) if v in REASONS]
+    roles = [s["role"] for s in plan.get("seats", []) if s.get("role") in ROLES]
+    summary = [", ".join(reasons) or "Baseline plan"]
+    if roles:
+        summary.append("Requested " + ", ".join(roles))
+    pct = job.get("context", {}).get("coverage", {}).get("percent")
+    summary.append(
+        f"Measured patch coverage {pct:g}%"
+        if type(pct) in (int, float) and 0 <= pct <= 100
+        else "Measured patch coverage unknown"
+    )
+    return " · ".join(summary)
+
+
+def scorecard(row):
+    model = row["model"]
+    if not re.fullmatch(
+        r"(?:gpt|codex|claude|gemini|opus|sonnet|haiku|o[134])[a-zA-Z0-9_.:-]{0,80}",
+        model,
+    ):
+        model = "unknown"
+
+    def quality(key):
+        value = row[key]
+        if value is None:
+            return "—"
+        lo, hi = row[key + "_interval"]
+        return f"{value:.0%} ({lo:.0%}–{hi:.0%})"
+
+    latency = f'{row["p90"]:.0f}s' if row["p90"] is not None else "—"
+    return dict(
+        model=model if model != "unknown" else row["provider"] + " · model unknown",
+        role=row["role"],
+        passes=row["passes"],
+        graded=row["graded"],
+        positives=row["positives"],
+        precision=quality("precision"),
+        recall=quality("recall"),
+        latency=latency,
+    )
+
+
+def insights(root, jobs, config):
+    """Last 100 terminal jobs from the existing scan. No cache or source reads."""
+    try:
+        import evaluation
+        import judgments
+
+        events = judgments.history(root)
+        report = evaluation.report(root, jobs, events)
+        scores = sorted(report["rows"], key=lambda x: -x["passes"])
+        performance = dict(
+            jobs=len(jobs),
+            scores=[scorecard(r) for r in scores[:24]],
+            **{
+                k: report[k]
+                for k in ("completed", "planned", "skipped", "cache_hits", "failures")
+            },
+        )
+        # Keep enough room for clean-pass audits and prior decisions even under
+        # heavy finding volume. Never forward provider identity or claim text.
+        sections = {"finding": [], "audit": [], "graded": []}
+        totals = dict.fromkeys(sections, 0)
+        for item in judgments.inbox(jobs, events, limit=None):
+            kind = item["kind"]
+            labels = judgments.LABELS[kind]
+            if (
+                item["role"] not in ROLES
+                or not re.fullmatch("[0-9a-f]{40}", item["head"])
+                or not re.fullmatch("[0-9a-f]{64}", item["id"])
+                or item["label"] not in labels
+                or any(
+                    type(item[k]) is not int for k in ("chunk", "number", "revision")
+                )
+            ):
+                continue
+            section = "graded" if item["revision"] else kind
+            totals[section] += 1
+            if len(sections[section]) < 12:
+                sections[section].append(
+                    dict(
+                        id=item["id"],
+                        kind=kind,
+                        number=item["number"],
+                        head=item["head"][:8],
+                        chunk=item["chunk"],
+                        role=item["role"],
+                        label=item["label"],
+                        revision=item["revision"],
+                        followup=bool(item["followup"]),
+                        suggestion=(
+                            item["suggestion"] if item["suggestion"] in labels else None
+                        ),
+                    )
+                )
+        learning = dict(
+            shadow=config.get("classifier") == "shadow",
+            totals=totals,
+            **sections,
+        )
+        return dict(performance=performance, learning=learning)
+    except (
+        ImportError,
+        OSError,
+        TypeError,
+        KeyError,
+        ValueError,
+        AttributeError,
+        OverflowError,
+    ):
+        # Optional older modules or unreadable feedback must never hide jobs.
+        return {}
+
+
 def job_row(job, slug, now):
     status = job["status"]
     current = phase(job)
@@ -345,6 +479,7 @@ def job_row(job, slug, now):
         stage=stage,
         head=job.get("head", "")[:8],
         detail=" · ".join(filter(None, detail)),
+        decision=decision(job),
         age=phase_age if current else int(elapsed),
         step=live.get("step"),
         total=live.get("total"),
@@ -366,6 +501,7 @@ def snapshot(root, config):
     recent = []
     work = []
     history = []
+    sample = []
     holds = []
     blocked = []
     heads = health.get("heads", {})
@@ -379,6 +515,14 @@ def snapshot(root, config):
         active += status in ("queued", "running", "pending-post", "waiting")
         slug = config["slugs"].get(job["repo"])
         if slug:
+            if len(sample) < 100 and status in (
+                "clear",
+                "posted",
+                "findings",
+                "interrupted",
+                "incomplete",
+            ):
+                sample.append(job)
             key = (job["repo"], job["number"])
             live = phase(job) is not None
             known = heads.get(job["repo"])
@@ -452,7 +596,7 @@ def snapshot(root, config):
                                         for p in job.get("reviewers", [])
                                     )
                                 ),
-                                ", ".join(plan.get("reasons", [])),
+                                decision(job),
                             ],
                         )
                     ),
@@ -509,6 +653,7 @@ def snapshot(root, config):
         holds=holds,
         blocked=blocked,
         history=history,
+        **insights(root, sample, config),
     )
 
 
@@ -544,6 +689,25 @@ def render(data):
         lines.extend(f"{j['label']}  {j['head']}  {j['stage']}" for j in attention)
         lines.append("")
     lines.extend(f"{j['label']}  {j['status']}  {j['detail']}" for j in data["recent"])
+    if stats := data.get("performance"):
+        lines.extend(
+            [
+                "",
+                f"Performance · {stats['jobs']} recent jobs · {stats['completed']}/{stats['planned']} passes · {stats['skipped']} skipped",
+            ]
+        )
+        for score in stats["scores"][:4]:
+            lines.append(
+                f"{score['model']} · {score['role']} · precision {score['precision']} "
+                f"on {score['graded']} grades · recall {score['recall']} on {score['positives']} defects · p90 {score['latency']}"
+            )
+    if feedback := data.get("learning"):
+        counts = feedback["totals"]
+        mode = "shadow" if feedback["shadow"] else "off"
+        lines.append(
+            f"Learning · {counts['finding']} findings · {counts['audit']} audits pending · "
+            f"{counts['graded']} decisions · classifier {mode}"
+        )
     return "\n".join(lines).strip()
 
 

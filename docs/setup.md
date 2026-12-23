@@ -2,6 +2,10 @@
 
 Start with one trusted GitHub.com repository. Use one active workstation per repository. Two machines have separate queues and can both spend quota or race to publish a comment. To try Omarchy beside an active Mac, use a separate sample repository or run only `plan` on Linux.
 
+## Performance and Learning
+
+Read the [menu and grading guide](learning-menu.md) for score interpretation, cached passes, private inspection and owner-confirmed judgments.
+
 ## 1. Install the tools
 
 Use a normal desktop account. The runtime is Python 3.12+ with the standard library, Git, GitHub CLI, Gitleaks 8 with `stdin` support, and one or more provider CLIs. No Python packages or server port are required.
