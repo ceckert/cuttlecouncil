@@ -1043,6 +1043,7 @@ def main():
             "seed",
             "pause",
             "resume",
+            "evaluate",
             "status",
             "latest",
             "retry",
@@ -1060,6 +1061,11 @@ def main():
     p.add_argument("values", nargs="*")
     args = p.parse_args()
     action = args.action
+    if action == "evaluate":
+        import evaluation
+
+        print(json.dumps(evaluation.command(ROOT, args.values), indent=2))
+        return
     if action == "version":
         print(updates.VERSION)
         return

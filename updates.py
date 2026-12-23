@@ -22,6 +22,7 @@ RUNTIME = (
     "followup.py",
     "supervisor.py",
     "publish.py",
+    "evaluation.py",
     "routing.py",
     "planner.py",
     "context_index.py",
