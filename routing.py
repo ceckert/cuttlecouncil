@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import selectors
+import statistics
 import subprocess
 import hashlib
 import time
@@ -312,7 +313,33 @@ def read_state(file):
     return json.loads(file.read_text()) if file.exists() else {}
 
 
-def reserve(config, root, pool, cwd, save, digest, preferred, anchors, notify):
+def latency_bucket(effort, size):
+    return (
+        f"{effort}:{'small' if size < 10000 else 'medium' if size < 40000 else 'large'}"
+    )
+
+
+def favor_speed(state, signals, bucket):
+    # Compare recent successes at similar effort and input size. A zero
+    # quota weight stays zero and a new model gets its ordinary fair share.
+    cutoff = time.time() - 86400
+    typical = {}
+    for key, signal in signals.items():
+        history = state.get(key, {}).get("latency", {}).get(bucket, [])
+        seconds = [value for when, value in history if when >= cutoff and value > 0]
+        if signal["weight"] > 0 and len(seconds) >= 3:
+            typical[key] = statistics.median(seconds)
+    if len(typical) < 2:
+        return
+    reference = statistics.median(typical.values())
+    for key, seconds in typical.items():
+        signal = signals[key]
+        signals[key] = dict(
+            signal, weight=signal["weight"] * min(1.15, max(0.85, reference / seconds))
+        )
+
+
+def reserve(config, root, pool, cwd, save, digest, preferred, anchors, notify, bucket):
     file = root / "routing.json"
     cache = root / (digest + ".review.json")
     with _changed:
@@ -342,6 +369,7 @@ def reserve(config, root, pool, cwd, save, digest, preferred, anchors, notify):
             for key, signal in signals.items():
                 if key.partition(":")[0] == preferred:
                     signals[key] = dict(signal, weight=signal["weight"] * 1.75)
+            favor_speed(state, signals, bucket)
             selected = choose(state, signals)
             save(file, state)
             if (root / "paused").exists():
@@ -386,7 +414,16 @@ def dispatch(
             activity(stage="Selecting provider")
         try:
             selected, cached = reserve(
-                config, root, pool, cwd, save, digest, preferred, anchors, notify
+                config,
+                root,
+                pool,
+                cwd,
+                save,
+                digest,
+                preferred,
+                anchors,
+                notify,
+                latency_bucket(effort, len(prompt.encode())),
             )
         except Deferred:
             if recovery:
@@ -502,6 +539,11 @@ def attempt(
         else:
             entry.update(last_success=time.time(), last_duration=duration, failures=0)
             entry.pop("strikes", None)
+            history = entry.setdefault("latency", {}).setdefault(
+                latency_bucket(effort, len(prompt.encode())), []
+            )
+            history.append([round(time.time()), max(1, duration)])
+            del history[:-9]
             response = dict(provider=selected, findings=result, metadata=metadata)
             if isinstance(anchors, dict):
                 response["evidence_checked"] = True

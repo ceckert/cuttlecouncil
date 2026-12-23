@@ -75,3 +75,9 @@ If evidence is missing or mismatched on valid added lines, the supervisor can sp
 - Each timer invocation has six job slots. A worker reserves a slot before starting. A first-time CI grace deferral returns the slot immediately so the worker can pick up the next eligible revision. On the next successful poll for that repository, a free worker can replan a still-eligible head even while another review is running. This uses fresh CI evidence and consumes a slot, even if checks are still pending. A revision can take CI grace only once. A full batch leaves queued work for the next invocation. A subscription deferral stops further admissions for that batch. The menu and terminal show the current phase. The result command includes cumulative seconds for queue, CI grace, review, provider hold and publication when observed. Model seconds are part of review time and include failed CLI attempts. Cached answers add no model time.
 - Failed publication retries use backoff and a revision marker to avoid duplicate posts. A race is still possible between independent hosts or a PR update and the GitHub API call.
 - The queue, cache, attempt ledger and configuration live under `~/.local/share/pr-supervisor`. Run `status` to list recent IDs, `show JOB_ID` for evidence, `retry JOB_ID` to requeue. History is retained until you remove it.
+
+### Admission and latency
+
+The planner ignores its own receipt check only when the GitHub Actions app, check name and external ID for this head all match. Other CI results keep their usual effect.
+
+Weighted routing compares up to nine successful calls over the past day per configured model, effort and input size band. At least two eligible models need three comparable observations each. The median duration adjusts selection weights by at most 15% either way. The local history holds timestamps and durations only. Reserves, provider holds and distinct reviewers still apply.
