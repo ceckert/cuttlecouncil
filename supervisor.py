@@ -149,7 +149,7 @@ def handle_pr(repo, job, config, guard=None):
     base, plan = inspect_pr(repo, job, config)
     ci = plan["ci"]
     # One chance per head for CI evidence to arrive. Keep the worker available
-    # for other PRs and use the ordinary eligibility checks on the next tick.
+    # for other PRs and use the ordinary eligibility checks on the next poll.
     if (
         config.get("ci_wait")
         and not job.get("ci_deferred")
@@ -454,14 +454,15 @@ def tick(config, seed=False):
 
 
 def run_batch(paths, config, latest):
-    """Refill free workers in arrival order. Admit a revision once per tick."""
+    """Refill free workers in arrival order. Recheck CI grace only on a later poll."""
     width = max(1, len({p.partition(":")[0] for p in config.get("providers", [])}))
     snapshot = latest.snapshot
     pending = iter(paths)
-    active = set()
+    active = {}
     seen = set()
+    deferred_on = {}
     # Reserve before submission so concurrent workers cannot overrun the cap.
-    # Only a fresh CI deferral returns a slot. Keep that head in seen.
+    # Only a fresh CI deferral returns a slot.
     remaining = 6
     accepting = True
     with futures.ThreadPoolExecutor(
@@ -470,6 +471,12 @@ def run_batch(paths, config, latest):
         while True:
             if latest.snapshot is not snapshot:
                 snapshot = latest.snapshot
+                # A poll published during inspection may predate the deferral.
+                # Only release the head on a subsequent complete snapshot.
+                for path, poll in list(deferred_on.items()):
+                    if poll is not snapshot:
+                        seen.remove(path)
+                        del deferred_on[path]
                 pending = iter(ready(snapshot, seen))
             while accepting and len(active) < width and remaining > 0:
                 if (ROOT / "paused").exists():
@@ -481,7 +488,7 @@ def run_batch(paths, config, latest):
                 seen.add(path)
                 guard = partial(latest.check, path, load(path)["repo"])
                 remaining -= 1
-                active.add(workers.submit(execute, path, config, guard))
+                active[workers.submit(execute, path, config, guard)] = path
             if not active:
                 return
             # A new discovery snapshot can supply work while other jobs run.
@@ -490,9 +497,10 @@ def run_batch(paths, config, latest):
                 active, timeout=timeout, return_when=futures.FIRST_COMPLETED
             )
             for future in done:
-                active.remove(future)
+                path = active.pop(future)
                 outcome = future.result()
                 if outcome == "ci_deferred":
+                    deferred_on[path] = latest.snapshot
                     remaining += 1
                 elif outcome == "waiting":
                     accepting = False

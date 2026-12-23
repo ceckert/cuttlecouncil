@@ -122,35 +122,70 @@ class WaitForCI(unittest.TestCase):
         s.tick(self.config)
         self.assertEqual(self.dispatch.call_count, 12)
 
-    def test_new_poll_can_fill_returned_slot_without_retrying_deferred_heads(self):
+    def test_next_healthy_poll_replans_during_a_long_batch(self):
         self.config["providers"] = ["codex", "claude:opus"]
-        self.fetch.return_value = [self.pr | dict(number=i) for i in range(10, 16)]
+        self.fetch.return_value = [self.pr | dict(number=i) for i in range(10, 18)]
         latest = s.LatestPoll(s.discover(self.config))
-        arrived = threading.Event()
+        paths = [s.jobfile("app", pr) for pr in self.fetch.return_value]
+        refilled = threading.Event()
         wait = s.futures.wait
+        polls = []
 
         def inspect(repo, job, config):
-            if job["number"] == 10 and not arrived.wait(5):
-                raise TimeoutError("new head did not start")
-            if job["number"] == 16:
-                arrived.set()
-            return "base", plan(pending=int(10 < job["number"] < 16))
+            if job["number"] == 10:
+                if not refilled.wait(5):
+                    raise TimeoutError("worker did not refill during long review")
+                return "base", plan(pending=0)
+            if job.get("ci_deferred"):
+                if job["number"] == 16:
+                    refilled.set()
+                return "base", plan(pending=0, pct=90)
+            return "base", plan()
 
         def poll(active, timeout, return_when):
-            # The worker is idle after the last of five deferrals.
-            if len(active) == 1 and not arrived.is_set():
+            if len(active) == 1 and len(polls) < 2:
                 self.assertIsNotNone(timeout)
-                self.fetch.return_value.append(self.pr | dict(number=16))
-                latest.snapshot = s.discover(self.config)
+                self.assertEqual(self.inspect.call_count, 8)
+                self.dispatch.assert_not_called()
+                if not polls:
+                    latest.snapshot = (set(), {"app": "offline"})
+                else:
+                    # A closed head stays excluded. Six others are still valid.
+                    self.fetch.return_value.pop(1)
+                    latest.snapshot = s.discover(self.config)
+                polls.append(latest.snapshot)
                 return set(), active
             return wait(active, timeout, return_when)
 
         self.inspect.side_effect = inspect
         with patch.object(s.futures, "wait", side_effect=poll):
             s.run_batch(s.ready(latest.snapshot, set()), self.config, latest)
-        self.assertTrue(arrived.is_set())
-        self.assertEqual(self.inspect.call_count, 7)
-        self.assertEqual(self.dispatch.call_count, 2)
+        self.assertTrue(refilled.is_set())
+        self.assertEqual(self.inspect.call_count, 13)
+        self.assertEqual(self.dispatch.call_count, 6)
+        self.assertEqual(
+            [s.load(path)["status"] for path in paths],
+            ["clear", "queued"] + ["clear"] * 5 + ["queued"],
+        )
+        self.assertEqual(s.load(paths[2])["plan"]["ci"]["patch_percent"], 90)
+
+    def test_poll_during_inspection_admits_new_head_but_keeps_grace(self):
+        latest = s.LatestPoll(s.discover(self.config))
+        other = self.pr | dict(number=8)
+
+        def inspect(repo, job, config):
+            if job["number"] == 7:
+                self.fetch.return_value = [self.pr, other]
+                latest.snapshot = s.discover(self.config)
+                return "base", plan()
+            return "base", plan(pending=0)
+
+        self.inspect.side_effect = inspect
+        s.run_batch([self.path], self.config, latest)
+        self.assertEqual(self.inspect.call_count, 2)
+        self.assertEqual(s.load(self.path)["status"], "queued")
+        self.assertEqual(s.load(s.jobfile("app", other))["status"], "clear")
+        self.dispatch.assert_called_once()
 
     def test_subscription_hold_still_stops_refill_after_grace(self):
         self.fetch.return_value = [self.pr | dict(number=i) for i in (7, 8, 9)]
