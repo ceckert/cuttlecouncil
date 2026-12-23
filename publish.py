@@ -27,33 +27,46 @@ class InvalidLocation(r.Failure):
 
 
 class UnverifiedEvidence(r.Failure):
-    """Do not replace an unverifiable finding with a later clean answer."""
+    """Only a separately verified answer covering the same lines can recover."""
+
+    def __init__(self, message, locations=()):
+        super().__init__(message)
+        self.locations = frozenset(locations)
+
+    def check_replacement(self, findings):
+        if not self.locations.issubset({(f["path"], f["line"]) for f in findings}):
+            raise UnverifiedEvidence("retry did not confirm all cited lines")
 
 
 def verify_evidence(findings, lines):
     """Check all quotes before deduplication. Never persist a quote."""
+    locations = set()
+    mismatch = False
     for item in findings:
         if not isinstance(item, dict):
             raise UnverifiedEvidence("missing finding evidence")
         path, line = item.get("path"), item.get("line")
-        excerpt = item.get("evidence")
         if (
             not isinstance(path, str)
             or type(line) is not int
-            or not isinstance(excerpt, str)
+            or (path, line) not in lines
         ):
-            raise UnverifiedEvidence("missing finding evidence")
-        text = lines.get((path, line), "").strip()
-        quote = excerpt.strip()
+            raise UnverifiedEvidence("finding outside the reviewed lines")
+        locations.add((path, line))
+        text = lines[path, line].strip()
+        excerpt = item.get("evidence")
+        quote = excerpt.strip() if isinstance(excerpt, str) else ""
         if (
             not quote
             or len(quote) > 120
             or len(quote) < min(8, len(text))
             or quote not in text
         ):
-            raise UnverifiedEvidence(
-                "finding evidence does not match the reviewed line"
-            )
+            mismatch = True
+    if mismatch:
+        raise UnverifiedEvidence(
+            "finding evidence does not match the reviewed line", locations
+        )
 
 
 def validate(findings, anchors):

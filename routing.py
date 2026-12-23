@@ -371,6 +371,7 @@ def dispatch(
     notify=None,
     guard=None,
     timing=None,
+    claim_evidence_retry=None,
 ):
     pool = [p for p in config["providers"] if p.split(":")[0] not in excluded]
     if not pool:
@@ -378,11 +379,19 @@ def dispatch(
     digest = hashlib.sha256(
         (scope + "\0" + effort + "\0" + prompt).encode()
     ).hexdigest()
+    recovery = None
     while pool:
-        selected, cached = reserve(
-            config, root, pool, cwd, save, digest, preferred, anchors, notify
-        )
+        try:
+            selected, cached = reserve(
+                config, root, pool, cwd, save, digest, preferred, anchors, notify
+            )
+        except Deferred:
+            if recovery:
+                raise recovery
+            raise
         if cached is not None:
+            if recovery:
+                recovery.check_replacement(cached["findings"])
             return cached
         provider = selected.partition(":")[0]
         try:
@@ -400,19 +409,44 @@ def dispatch(
                 effort,
                 anchors,
                 timing,
+                recovery,
             )
             if response is not None:
                 return response
-            pool = [key for key in pool if key.partition(":")[0] != provider]
+            if recovery:
+                raise recovery
+        except publish.UnverifiedEvidence as exc:
+            if recovery or not exc.locations or not claim_evidence_retry:
+                raise
+            if not claim_evidence_retry():
+                raise
+            recovery = exc
+        except Deferred:
+            if recovery:
+                raise recovery
+            raise
         finally:
             with _changed:
                 del _running[provider]
                 _changed.notify_all()
+        pool = [key for key in pool if key.partition(":")[0] != provider]
+    if recovery:
+        raise recovery
     raise Deferred("no eligible subscription available")
 
 
 def attempt(
-    config, root, selected, prompt, cwd, save, digest, effort, anchors, timing=None
+    config,
+    root,
+    selected,
+    prompt,
+    cwd,
+    save,
+    digest,
+    effort,
+    anchors,
+    timing=None,
+    recovery=None,
 ):
     provider, _, model = selected.partition(":")
     file = root / "routing.json"
@@ -440,6 +474,8 @@ def attempt(
             if isinstance(anchors, dict):
                 publish.verify_evidence(result, anchors)
             result = publish.validate(result, anchors)
+            if recovery:
+                recovery.check_replacement(result)
     except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         failure = exc
     duration = round(time.monotonic() - started)

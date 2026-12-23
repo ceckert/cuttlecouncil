@@ -65,7 +65,7 @@ The comparison between heads only selects paths. The submitted patch comes from 
 
 Each provider must return a short verbatim excerpt from the cited added line in the fragment it saw. The supervisor checks every excerpt before deduplication and drops the evidence field before writing a successful result or posting. A quote from a different chunk of the same generated line does not count. This verifies the location and presence of the text. It cannot establish whether the reported behavior is a bug.
 
-Missing or mismatched evidence ends the revision as incomplete. A later provider cannot silently replace it with a clean answer. The failure is scoped to this review digest. A changed prompt separates old cached responses, and only checked entries are reusable for these prompts. No verification model or extra provider account is required.
+If evidence is missing or mismatched on valid added lines, the supervisor can spend one extra subscription call per PR head across all roles and chunks. A different eligible provider receives the same prompt without any earlier answer. The replacement must independently supply validated findings covering every originally cited line. This checks locations, not agreement about the bug. A clean answer, missing location, failed retry or lack of an eligible alternative leaves the review incomplete without a receipt. Invalid locations stop immediately. Only verified responses are cached.
 
 ## Limits and recovery
 

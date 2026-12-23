@@ -170,6 +170,13 @@ def handle_pr(repo, job, config, guard=None):
     findings = {}
     job.update(policy=followup.policy(config, repo), complete=False)
 
+    def claim_evidence_retry():
+        # One budget for this head, shared by every chunk and role.
+        if job.get("evidence_retry"):
+            return False
+        job["evidence_retry"] = "unconfirmed"
+        return True
+
     def select(paths, raw):
         job["scope"], selected = followup.select(ROOT, config, job, paths, raw)
         return selected
@@ -190,6 +197,7 @@ def handle_pr(repo, job, config, guard=None):
                         cwd,
                         save,
                         guard=guard,
+                        claim_evidence_retry=claim_evidence_retry,
                         timing=job.setdefault("seconds", {}),
                         effort=plan["depth"],
                         preferred=seat["preferred"],
@@ -198,6 +206,13 @@ def handle_pr(repo, job, config, guard=None):
                         scope=config["slugs"][repo],
                         notify=lambda message: notify(config, message),
                     )
+                except PollUnavailable:
+                    if job.get("evidence_retry") == "unconfirmed":
+                        # A later ordinary dispatch could lose the evidence requirement.
+                        raise publish.UnverifiedEvidence(
+                            "GitHub poll unavailable during evidence retry"
+                        )
+                    raise
                 except routing.Deferred:
                     if not used:
                         raise
@@ -209,6 +224,8 @@ def handle_pr(repo, job, config, guard=None):
                         )
                     )
                     continue
+                if job.get("evidence_retry") == "unconfirmed":
+                    job["evidence_retry"] = "verified"
                 used.add(review["provider"].split(":")[0])
                 job["reviewers"].append(review["provider"])
                 job["models"].append(
