@@ -87,4 +87,3 @@ Dependencies — #41, #43, #44
 - Reject insufficient evidence, critical misses, stale or regressed candidates. Preserve audit history.
 - Allow explicit promotion and rollback of the comparison baseline only. No live activation.
 - Test install, update, fallback and rollback on synthetic data. Verify classifier shadow-only after deployment.
-
