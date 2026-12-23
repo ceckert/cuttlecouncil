@@ -228,3 +228,9 @@ Remove the Waybar module if installed. After stopping the timer, you can remove 
 Run `cuttlecouncil inspect JOB_ID` for local hold metadata. The first scanner finding includes its rule, line in the scanner input and filename when available. The command omits matched text. A `security_hold` stops review or publication. Scanner errors also block review. Fix the cause before manually retrying.
 
 An `inspection_required` job changed source with a sensitive name. Inspect both committed versions and the diff locally. If appropriate, run `cuttlecouncil approve-source JOB_ID` to queue just that merge base and head. The next eligible poll repeats the checks, including full file scans, and scans each prompt. Approval never overrides Gitleaks or a blocked credential file. Neither hold retries automatically.
+
+### Parallel review passes
+
+When a single revision has several planned roles, the supervisor can run up to three independent passes on the same chunk at once. Each has a separate temporary directory. The Jobs view shows the most recent activity. CLI time adds up the calls and can exceed wall time. As more PRs become active, subsequent chunks use one pass at a time to share capacity across revisions.
+
+There is still only one live call per provider family across the batch. Each chunk requires distinct providers, including cached responses. One evidence retry is shared across the entire head. A failed validation blocks publication. Findings are combined in plan order after all passes settle.

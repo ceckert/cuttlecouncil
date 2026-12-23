@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -67,12 +68,14 @@ class Evidence(unittest.TestCase):
         self.dispatch()
         self.assertEqual(self.invoke.call_count, 2)
 
-    def run_review(self, replies, *, parts=1, guard=None):
+    def run_review(self, replies, *, parts=1, guard=None, roles=("correctness",)):
         self.invoke.side_effect = replies
         path = self.root / "job.json"
         s.record(path, dict(repo="toy", number=1, base="b", head="a"), "queued")
         plan = dict(
-            ci={}, depth="low", seats=[dict(preferred=None, role="correctness")]
+            ci={},
+            depth="low",
+            seats=[dict(preferred=None, role=role) for role in roles],
         )
         with patch.object(s, "inspect_pr", return_value=("base", plan)), patch.object(
             s.r, "plan", return_value=[]
@@ -81,7 +84,7 @@ class Evidence(unittest.TestCase):
             "prepare",
             return_value=[(f"patch {i}", self.lines) for i in range(parts)],
         ), patch.object(
-            s.planner, "instruction", return_value=""
+            s.planner, "instruction", side_effect=lambda plan, seat: seat["role"]
         ), patch.object(
             s.publish, "post"
         ) as post:
@@ -89,6 +92,36 @@ class Evidence(unittest.TestCase):
             s.execute(path, self.config, guard)
         self.assertFalse(s.routing._running)
         return s.load(path), post
+
+    def test_independent_roles_overlap_and_post_once_in_plan_order(self):
+        together = threading.Barrier(3, timeout=5)
+        roles = ("correctness", "regression", "resilience")
+
+        def answer(provider, model, prompt, cwd, *args):
+            together.wait()
+            return [self.finding] if "regression" in prompt else []
+
+        job, post = self.run_review(answer, roles=roles)
+        self.assertEqual(job["status"], "posted")
+        self.assertEqual(len(set(job["reviewers"])), 3)
+        self.assertEqual([m["role"] for m in job["models"]], list(roles))
+        self.assertEqual(len({c.args[3] for c in self.invoke.call_args_list}), 3)
+        self.assertEqual(len(job["findings"]), 1)
+        post.assert_called_once()
+
+    def test_simultaneous_bad_evidence_stays_incomplete(self):
+        together = threading.Barrier(2, timeout=5)
+
+        def answer(*args):
+            if self.invoke.call_count <= 2:
+                together.wait()
+            return self.bad_quote()
+
+        job, post = self.run_review(answer, roles=("correctness", "regression"))
+        self.assertEqual(job["status"], "incomplete")
+        self.assertLessEqual(self.invoke.call_count, 3)
+        self.assertEqual(job.get("evidence_retry"), "unconfirmed")
+        post.assert_not_called()
 
     def bad_quote(self):
         return [self.finding | dict(evidence="made-up evidence")]
