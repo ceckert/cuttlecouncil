@@ -194,6 +194,9 @@ class JevPlanner(unittest.TestCase):
         self.assertEqual(seen["features"]["modules"], 1)
         self.assertEqual(seen["features"]["max_file_churn"], 12)
         self.assertTrue(seen["features"]["has_code_without_tests"])
+        self.assertEqual(seen["features"]["prod_lines_added"], 1)
+        self.assertFalse(seen["features"]["touches_auth_or_crypto"])
+        self.assertFalse(seen["features"]["is_dependency_bump"])
 
     def test_apply_jev_falls_back_on_missing_key_or_error(self):
         base = planner.assess(

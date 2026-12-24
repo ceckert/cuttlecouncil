@@ -25,8 +25,19 @@ ALLOWED_KEYS = frozenset(
         "max_file_churn",
         "hunks",
         "has_code_without_tests",
+        "prod_lines_added",
+        "test_lines_added",
         "assertions_added",
         "assertions_removed",
+        "skipped_tests_added",
+        "error_branches_changed",
+        "touches_auth_or_crypto",
+        "touches_db_or_migration",
+        "touches_billing_or_quota",
+        "touches_concurrency_or_retry",
+        "touches_infra_or_ci",
+        "touches_public_api",
+        "is_dependency_bump",
         "risks",
         "languages",
         "patch_percent",
@@ -36,58 +47,52 @@ ALLOWED_KEYS = frozenset(
     }
 )
 DEFAULT_THRESHOLDS = {
-    "regression": 0.5,
-    "resilience": 0.5,
+    "regression": 0.55,
+    "resilience": 0.55,
+    "trivial_low": 0.80,
+    "high_blast": 1.4,
+    "high_domain": 1.2,
 }
 QUESTIONS = {
-    "depth": {
-        "type": "choice",
-        "instructions": (
-            "What review depth does this pull request warrant based strictly on "
-            "its anonymous structural metrics and CI state?"
-        ),
-        "criteria": {
-            "low": (
-                "Doc-only, config-comment, or tiny isolated edit (very few lines, "
-                "single module, no risk domains, no removed assertions, no failing checks)."
-            ),
-            "medium": (
-                "Bounded behavioral edit in one or two modules with modest churn, "
-                "tests present or small blast radius, and no critical risk domains."
-            ),
-            "high": (
-                "Any risk-sensitive domain (access control, persistent state, concurrency, "
-                "delivery), broad cross-module change, large single-file churn, removed "
-                "assertions, low patch coverage, code changed without tests, or failing CI."
-            ),
-        },
-    },
-    "needs_regression": {
-        "type": "noul",
-        "instructions": (
-            "Does this change warrant an independent regression/test-falsification pass? "
-            "Answer higher when behavioral code changes without tests or new assertions, "
-            "assertions were removed, patch coverage is below 80% or missing on substantial "
-            "code, or CI checks failed."
-        ),
-    },
-    "needs_resilience": {
-        "type": "noul",
-        "instructions": (
-            "Does this change warrant an independent resilience pass for concurrency, "
-            "isolation, ordering, retries, rollback, or failure handling? Answer higher "
-            "when risks include access control, persistent state, concurrency, or delivery, "
-            "or when changes span many modules."
-        ),
-    },
-    "risk_score": {
+    "blast_radius": {
         "type": "score",
-        "instructions": "How risky is this change based strictly on structural evidence?",
+        "instructions": "Estimate the blast radius of this change across the codebase.",
         "criteria": [
-            "Low risk: doc-only or tiny isolated edit with no risk domains or failing checks",
-            "Moderate risk: multi-file or single-module behavior change with tests and narrow blast radius",
-            "High risk: sensitive domains, broad cross-module scope, removed assertions, or weak/failing checks",
+            "Isolated: doc-only, dependency-only, or tiny single-file edit with no public API change",
+            "Module-local: contained behavioral change within one or two modules",
+            "Broad: cross-module change, large single-file churn, or public API surface change",
         ],
+    },
+    "domain_risk": {
+        "type": "score",
+        "instructions": "Estimate the domain sensitivity based strictly on the boolean risk flags.",
+        "criteria": [
+            "Low: no auth/crypto, database/migration, billing/quota, concurrency/retry, or infra/CI flags set",
+            "Moderate: one sensitive domain flag is true",
+            "Critical: multiple sensitive domain flags are true",
+        ],
+    },
+    "test_gap_risk": {
+        "type": "noul",
+        "instructions": (
+            "Did behavioral code change with missing, weak, removed, or skipped tests, "
+            "low patch coverage, or failing CI checks?"
+        ),
+    },
+    "concurrency_failure_risk": {
+        "type": "noul",
+        "instructions": (
+            "Does this change touch concurrency, retries, ordering, locking, error branches, "
+            "rollback, or state/auth failure handling?"
+        ),
+    },
+    "is_trivial_change": {
+        "type": "noul",
+        "instructions": (
+            "Is this strictly a trivial, low-risk change (doc-only, isolated typo, or clean "
+            "dependency bump with zero sensitive domain flags, zero failing checks, and no "
+            "public API or behavioral risk)?"
+        ),
     },
 }
 
@@ -132,47 +137,92 @@ def _unit_float(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
 
 
-def parse_response(data, *, regression_threshold=0.5, resilience_threshold=0.5):
-    """Validate and normalize a TypeSafe System One response."""
+def _score_float(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 2
+
+
+def parse_response(
+    data,
+    *,
+    regression_threshold=DEFAULT_THRESHOLDS["regression"],
+    resilience_threshold=DEFAULT_THRESHOLDS["resilience"],
+    trivial_low_threshold=DEFAULT_THRESHOLDS["trivial_low"],
+    high_blast_threshold=DEFAULT_THRESHOLDS["high_blast"],
+    high_domain_threshold=DEFAULT_THRESHOLDS["high_domain"],
+):
+    """Validate atomic Jev answers and derive depth/roles in code."""
     if not isinstance(data, dict):
         raise ValueError("expected JSON object response")
     answers = data.get("answers")
     if not isinstance(answers, dict):
         raise ValueError("missing answers map")
 
-    depth_ans = answers.get("depth")
-    if not isinstance(depth_ans, dict) or depth_ans.get("choice") not in DEPTHS:
-        raise ValueError("invalid depth choice")
-    depth_conf = depth_ans.get("confidence")
-    if depth_conf is not None and not _unit_float(depth_conf):
-        raise ValueError("invalid depth confidence")
+    blast_ans = answers.get("blast_radius")
+    blast = blast_ans.get("score") if isinstance(blast_ans, dict) else None
+    if not _score_float(blast):
+        raise ValueError("invalid blast_radius score")
 
-    reg_ans = answers.get("needs_regression")
-    if not isinstance(reg_ans, dict) or not _unit_float(reg_ans.get("noul")):
-        raise ValueError("invalid needs_regression probability")
+    domain_ans = answers.get("domain_risk")
+    domain = domain_ans.get("score") if isinstance(domain_ans, dict) else None
+    if not _score_float(domain):
+        raise ValueError("invalid domain_risk score")
 
-    res_ans = answers.get("needs_resilience")
-    if not isinstance(res_ans, dict) or not _unit_float(res_ans.get("noul")):
-        raise ValueError("invalid needs_resilience probability")
+    test_ans = answers.get("test_gap_risk")
+    if not isinstance(test_ans, dict) or not _unit_float(test_ans.get("noul")):
+        raise ValueError("invalid test_gap_risk probability")
 
-    score_ans = answers.get("risk_score")
-    score = score_ans.get("score") if isinstance(score_ans, dict) else None
-    if not isinstance(score, (int, float)) or isinstance(score, bool) or not (0 <= score <= 2):
-        raise ValueError("invalid risk_score")
+    conc_ans = answers.get("concurrency_failure_risk")
+    if not isinstance(conc_ans, dict) or not _unit_float(conc_ans.get("noul")):
+        raise ValueError("invalid concurrency_failure_risk probability")
+
+    triv_ans = answers.get("is_trivial_change")
+    if not isinstance(triv_ans, dict) or not _unit_float(triv_ans.get("noul")):
+        raise ValueError("invalid is_trivial_change probability")
+
+    blast = float(blast)
+    domain = float(domain)
+    test_gap = float(test_ans["noul"])
+    conc_risk = float(conc_ans["noul"])
+    trivial = float(triv_ans["noul"])
+
+    # Code owns the authority: high-confidence lows stay cheap; uncertainty stays conservative.
+    if (
+        trivial >= trivial_low_threshold
+        and domain < 0.5
+        and blast < 0.5
+        and test_gap < 0.35
+        and conc_risk < 0.35
+    ):
+        depth = "low"
+    elif (
+        domain >= high_domain_threshold
+        or blast >= high_blast_threshold
+        or test_gap >= 0.70
+        or conc_risk >= 0.70
+    ):
+        depth = "high"
+    else:
+        depth = "medium"
 
     roles = ["correctness"]
-    if reg_ans["noul"] >= regression_threshold:
+    if test_gap >= regression_threshold:
         roles.append("regression")
-    if res_ans["noul"] >= resilience_threshold:
+    if conc_risk >= resilience_threshold:
         roles.append("resilience")
+    if depth == "high" and len(roles) == 1:
+        roles.append("regression")
 
     return {
         "model": data.get("model"),
-        "depth": depth_ans["choice"],
-        "depth_confidence": depth_conf,
-        "needs_regression": float(reg_ans["noul"]),
-        "needs_resilience": float(res_ans["noul"]),
-        "risk_score": float(score),
+        "depth": depth,
+        "blast_radius": blast,
+        "domain_risk": domain,
+        "test_gap_risk": test_gap,
+        "concurrency_failure_risk": conc_risk,
+        "is_trivial_change": trivial,
+        "needs_regression": test_gap,
+        "needs_resilience": conc_risk,
+        "risk_score": round((blast + domain) / 2, 3),
         "roles": roles,
     }
 
@@ -184,8 +234,11 @@ def classify(
     model=DEFAULT_MODEL,
     endpoint=ENDPOINT,
     timeout=10,
-    regression_threshold=0.5,
-    resilience_threshold=0.5,
+    regression_threshold=DEFAULT_THRESHOLDS["regression"],
+    resilience_threshold=DEFAULT_THRESHOLDS["resilience"],
+    trivial_low_threshold=DEFAULT_THRESHOLDS["trivial_low"],
+    high_blast_threshold=DEFAULT_THRESHOLDS["high_blast"],
+    high_domain_threshold=DEFAULT_THRESHOLDS["high_domain"],
     opener=urllib.request.urlopen,
 ):
     """Send a classification request to TypeSafe System One (Jev)."""
@@ -210,6 +263,9 @@ def classify(
         raw,
         regression_threshold=regression_threshold,
         resilience_threshold=resilience_threshold,
+        trivial_low_threshold=trivial_low_threshold,
+        high_blast_threshold=high_blast_threshold,
+        high_domain_threshold=high_domain_threshold,
     )
 
 
