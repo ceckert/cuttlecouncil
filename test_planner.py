@@ -160,9 +160,11 @@ class Interfaces(unittest.TestCase):
 
 class JevPlanner(unittest.TestCase):
     def test_apply_jev_sets_depth_and_seats(self):
+        stats = "10\t2\tapp.py\0"
+        diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n+x = 1\n"
         base = planner.assess(
-            "10\t2\tapp.py\0",
-            "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n+x = 1\n",
+            stats,
+            diff,
             dict(checks=3, failed=0, pending=0, patch_percent=90.0),
         )
         seen = {}
@@ -180,7 +182,9 @@ class JevPlanner(unittest.TestCase):
                 roles=["correctness", "regression", "resilience"],
             )
 
-        out = planner.apply_jev(base, api_key="KEY", classify=fake_classify)
+        out = planner.apply_jev(
+            base, stats=stats, diff=diff, api_key="KEY", classify=fake_classify
+        )
         self.assertEqual(out["depth"], "high")
         self.assertEqual(
             [seat["role"] for seat in out["seats"]],
@@ -190,6 +194,13 @@ class JevPlanner(unittest.TestCase):
         self.assertEqual(out["classifier"]["model"], "jev-1.14.0")
         self.assertNotIn("app.py", json.dumps(seen["features"]))
         self.assertEqual(seen["features"]["patch_percent"], 90.0)
+        self.assertEqual(seen["features"]["languages"], ["python"])
+        self.assertEqual(seen["features"]["modules"], 1)
+        self.assertEqual(seen["features"]["max_file_churn"], 12)
+        self.assertTrue(seen["features"]["has_code_without_tests"])
+        self.assertEqual(seen["features"]["prod_lines_added"], 1)
+        self.assertFalse(seen["features"]["touches_auth_or_crypto"])
+        self.assertFalse(seen["features"]["is_dependency_bump"])
 
     def test_apply_jev_falls_back_on_missing_key_or_error(self):
         base = planner.assess(

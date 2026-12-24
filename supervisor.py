@@ -30,6 +30,7 @@ import followup
 import context_index
 import updates
 import shadow
+import system_one
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
@@ -152,10 +153,13 @@ def inspect_pr(repo, job, config):
     slug = config["slugs"][repo]
     directory = config["repos"][repo]
     base = ensure_commits(slug, job["base"], job["head"], directory)
-    plan = planner.plan(base, job["head"], slug, repo=directory)
     if config.get("planner") == "jev":
-        plan = planner.apply_jev(plan)
-    return base, plan
+        stats, diff = planner.read_patch(base, job["head"], repo=directory)
+        plan = planner.assess(stats, diff, planner.ci(slug, job["head"]))
+        return base, planner.apply_jev(
+            plan, stats=stats, diff=diff, thresholds=config.get("jev_thresholds")
+        )
+    return base, planner.plan(base, job["head"], slug, repo=directory)
 
 
 def pass_record(review, trace, chunk, role, depth, context):
@@ -1480,7 +1484,22 @@ def main():
         )
     elif action == "classifier":
         if args.values == ["report"]:
-            print(json.dumps(dict(mode=config.get("classifier", "off"), **shadow.report(ROOT)), indent=2))
+            limits = config.get("jev_thresholds") or {}
+            print(
+                json.dumps(
+                    dict(
+                        mode=config.get("classifier", "off"),
+                        planner=config.get("planner", "heuristic"),
+                        jev_calibration=system_one.calibration_report(
+                            ROOT,
+                            regression_threshold=float(limits.get("regression", 0.5)),
+                            resilience_threshold=float(limits.get("resilience", 0.5)),
+                        ),
+                        **shadow.report(ROOT),
+                    ),
+                    indent=2,
+                )
+            )
             return
         if args.values:
             if args.values not in (["off"], ["shadow"]):

@@ -76,6 +76,118 @@ def ci(slug, head):
         return summarize_checks([])
 
 
+LANG_MAP = {
+    ".go": "go",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".py": "python",
+    ".rs": "rust",
+    ".tf": "terraform",
+    ".tfvars": "terraform",
+    ".swift": "swift",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".sql": "sql",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+}
+
+
+AUTH_CRYPTO_RE = re.compile(
+    r"auth(?!or(?!ization))|permission|tenant|session|identity|access[_-]?control|policy|oidc|rbac|crypto|hmac|jwt|secret|token|oauth",
+    re.I,
+)
+DB_MIGRATION_RE = re.compile(
+    r"migration|schema|alter\s+table|drop\s+(?:table|column)|delete\s+from|transaction|rollback|firestore\.rules|sql",
+    re.I,
+)
+BILLING_QUOTA_RE = re.compile(
+    r"billing|payment|refund|invoice|charge|stripe|quota|credit|subscription",
+    re.I,
+)
+CONCURRENCY_RETRY_RE = re.compile(
+    r"mutex|semaphore|lock\(|worker|scheduler|queue|retry|(?<!re)lease|compare.and.swap|goroutine|async|await|backoff|idempoten",
+    re.I,
+)
+INFRA_CI_RE = re.compile(
+    r"(?:^|/)\.github/workflows/|terraform|dockerfile|deploy|\.tf$|k8s|helm",
+    re.I,
+)
+PUBLIC_API_RE = re.compile(
+    r"^(?:export\s+|func\s+[A-Z]|type\s+[A-Z]|class\s+[A-Z]|def\s+[a-zA-Z][a-zA-Z0-9_]*\()",
+    re.M,
+)
+DEP_FILE_RE = re.compile(
+    r"(?:^|/)(?:package(?:-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|go\.(?:mod|sum)|requirements[^/]*\.txt|pyproject\.toml|Cargo\.(?:toml|lock)|Package\.resolved)$",
+    re.I,
+)
+SKIP_TEST_RE = re.compile(
+    r"\b(?:skip|pytest\.mark\.skip|it\.skip|test\.skip|describe\.skip|t\.Skip|xunit\.skip)\b",
+    re.I,
+)
+ERROR_BRANCH_RE = re.compile(
+    r"\b(?:if\s+err\s*!=|except\b|catch\s*\(|return\s+err\b|raise\s+|throw\s+)\b",
+)
+
+
+def file_languages(files):
+    langs = set()
+    for path in files:
+        if DOC.search(path):
+            langs.add("docs")
+        else:
+            langs.add(LANG_MAP.get(PurePosixPath(path).suffix.lower(), "other"))
+    return sorted(langs)
+
+
+def diff_signals(files, code, tests, diff):
+    """Extract anonymous boolean/numeric diff-shape signals locally."""
+    prod_added = 0
+    test_added = 0
+    skipped_tests_added = 0
+    error_branches = 0
+    code_changed = []
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif path is None and line.startswith(("--- a/", "+++ b/")):
+            path = line[6:].rstrip("\t")
+        elif path and line.startswith("+") and not line.startswith("+++ b/"):
+            body = line[1:]
+            if path in tests:
+                test_added += 1
+                if SKIP_TEST_RE.search(body):
+                    skipped_tests_added += 1
+            elif path in code:
+                prod_added += 1
+                code_changed.append(body)
+                if ERROR_BRANCH_RE.search(body):
+                    error_branches += 1
+    code_text = "\n".join(code_changed)
+    all_paths = "\n".join(files)
+    is_dep = bool(files) and all(DEP_FILE_RE.search(p) for p in files)
+    return dict(
+        prod_lines_added=prod_added,
+        test_lines_added=test_added,
+        skipped_tests_added=skipped_tests_added,
+        error_branches_changed=error_branches,
+        touches_auth_or_crypto=bool(AUTH_CRYPTO_RE.search(code_text) or AUTH_CRYPTO_RE.search(all_paths)),
+        touches_db_or_migration=bool(DB_MIGRATION_RE.search(code_text) or DB_MIGRATION_RE.search(all_paths)),
+        touches_billing_or_quota=bool(BILLING_QUOTA_RE.search(code_text) or BILLING_QUOTA_RE.search(all_paths)),
+        touches_concurrency_or_retry=bool(CONCURRENCY_RETRY_RE.search(code_text)),
+        touches_infra_or_ci=bool(INFRA_CI_RE.search(all_paths)),
+        touches_public_api=bool(PUBLIC_API_RE.search(code_text)),
+        is_dependency_bump=is_dep,
+    )
+
+
 def assess(stats, diff, checks):
     # A test filename or an assertion is evidence of an edit, never a coverage claim.
     files = {}
@@ -176,18 +288,48 @@ def make_seats(roles, depth):
     return [seat(role) for role in roles]
 
 
-def jev_features(plan):
-    """Build anonymous allowlisted features from a planner result."""
+def jev_features(plan, *, stats=None, diff=None):
+    """Build anonymous allowlisted features without polluting plan reuse keys."""
     ci = plan["ci"]
+    files = {}
+    if stats:
+        for row in stats.rstrip("\0").split("\0"):
+            if row:
+                a, d, path = row.split("\t", 2)
+                files[path] = int(a) + int(d)
+    tests = {p for p in files if TEST.search(p) and not DOC.search(p)}
+    code = {p for p in files if p not in tests and not DOC.search(p)}
+    docs = len(files) - len(tests) - len(code)
+    modules = len({PurePosixPath(p).parent for p in code})
+    max_file_churn = max(files.values(), default=0)
+    hunks = sum(1 for line in (diff or "").splitlines() if line.startswith("@@ "))
+    languages = file_languages(files) if files else list(plan.get("languages", []))
+    sig = diff_signals(files, code, tests, diff or "") if diff is not None else (plan.get("signals") or {})
     return {
         "files": plan["files"],
         "changed_lines": plan["changed_lines"],
         "code_files": plan["code_files"],
         "test_files": plan["test_files"],
+        "doc_files": docs if files else plan.get("doc_files", 0),
+        "modules": modules if files else plan.get("modules", 0),
+        "max_file_churn": max_file_churn if files else plan.get("max_file_churn", 0),
+        "hunks": hunks if diff is not None else plan.get("hunks", 0),
+        "has_code_without_tests": bool(plan["code_files"] and not plan["test_files"]),
+        "prod_lines_added": sig.get("prod_lines_added", 0),
+        "test_lines_added": sig.get("test_lines_added", 0),
         "assertions_added": plan["assertions_added"],
         "assertions_removed": plan["assertions_removed"],
+        "skipped_tests_added": sig.get("skipped_tests_added", 0),
+        "error_branches_changed": sig.get("error_branches_changed", 0),
+        "touches_auth_or_crypto": bool(sig.get("touches_auth_or_crypto", False)),
+        "touches_db_or_migration": bool(sig.get("touches_db_or_migration", False)),
+        "touches_billing_or_quota": bool(sig.get("touches_billing_or_quota", False)),
+        "touches_concurrency_or_retry": bool(sig.get("touches_concurrency_or_retry", False)),
+        "touches_infra_or_ci": bool(sig.get("touches_infra_or_ci", False)),
+        "touches_public_api": bool(sig.get("touches_public_api", False)),
+        "is_dependency_bump": bool(sig.get("is_dependency_bump", False)),
         "risks": [item for item in plan["reasons"] if item in RISKS],
-        "languages": [],
+        "languages": languages,
         "patch_percent": ci["patch_percent"],
         "ci_checks": ci["checks"],
         "ci_failed": ci["failed"],
@@ -195,14 +337,40 @@ def jev_features(plan):
     }
 
 
-def apply_jev(plan, *, api_key=None, timeout=10, classify=None):
+def apply_jev(
+    plan, *, stats=None, diff=None, api_key=None, timeout=10, thresholds=None, classify=None
+):
     """Use TypeSafe Jev to set depth and seats, falling back cleanly on error."""
     key = api_key if api_key is not None else system_one.read_api_key()
     if not key:
         return dict(plan, classifier=dict(backend="heuristic", fallback="no_key"))
+    limits = thresholds or {}
     fn = classify or system_one.classify
+    features = jev_features(plan, stats=stats, diff=diff)
     try:
-        pred = fn(jev_features(plan), api_key=key, timeout=timeout)
+        if classify is None:
+            pred = fn(
+                features,
+                api_key=key,
+                timeout=timeout,
+                regression_threshold=float(
+                    limits.get("regression", system_one.DEFAULT_THRESHOLDS["regression"])
+                ),
+                resilience_threshold=float(
+                    limits.get("resilience", system_one.DEFAULT_THRESHOLDS["resilience"])
+                ),
+                trivial_low_threshold=float(
+                    limits.get("trivial_low", system_one.DEFAULT_THRESHOLDS["trivial_low"])
+                ),
+                high_blast_threshold=float(
+                    limits.get("high_blast", system_one.DEFAULT_THRESHOLDS["high_blast"])
+                ),
+                high_domain_threshold=float(
+                    limits.get("high_domain", system_one.DEFAULT_THRESHOLDS["high_domain"])
+                ),
+            )
+        else:
+            pred = fn(features, api_key=key, timeout=timeout)
     except Exception:
         return dict(plan, classifier=dict(backend="heuristic", fallback="jev_error"))
     return dict(
@@ -213,7 +381,11 @@ def apply_jev(plan, *, api_key=None, timeout=10, classify=None):
         classifier=dict(
             backend="jev",
             model=pred["model"],
-            depth_confidence=pred.get("depth_confidence"),
+            blast_radius=pred.get("blast_radius"),
+            domain_risk=pred.get("domain_risk"),
+            test_gap_risk=pred.get("test_gap_risk"),
+            concurrency_failure_risk=pred.get("concurrency_failure_risk"),
+            is_trivial_change=pred.get("is_trivial_change"),
             needs_regression=pred["needs_regression"],
             needs_resilience=pred["needs_resilience"],
             risk_score=pred["risk_score"],
@@ -221,7 +393,7 @@ def apply_jev(plan, *, api_key=None, timeout=10, classify=None):
     )
 
 
-def plan(base, head, slug, *, repo=None):
+def read_patch(base, head, *, repo=None):
     opts = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
     stats = r.git(*opts, "--numstat", "-z", base, head, cwd=repo).decode()
     if any(line.startswith("-\t") for line in stats.split("\0")):
@@ -231,7 +403,12 @@ def plan(base, head, slug, *, repo=None):
     )
     if len(diff) > 4 * r.LIMIT:
         raise r.Failure("oversized patch")
-    return assess(stats, diff.decode(), ci(slug, head))
+    return stats, diff.decode()
+
+
+def plan(base, head, slug, *, repo=None):
+    stats, diff = read_patch(base, head, repo=repo)
+    return assess(stats, diff, ci(slug, head))
 
 
 def instruction(plan, seat):
