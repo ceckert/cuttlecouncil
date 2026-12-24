@@ -29,7 +29,6 @@ import dashboard
 import followup
 import context_index
 import updates
-import shadow
 import system_one
 
 ROOT = Path.home() / ".local/share/pr-supervisor"
@@ -928,10 +927,6 @@ def tick(config, seed=False):
         if todo:
             with poll_while_busy(config, latest):
                 run_batch(todo, config, latest)
-        elif config.get("classifier") == "shadow":
-            # A fresh idle tick has no production work. Never run this from a
-            # review worker or hold a finished receipt for a prediction.
-            shadow.idle(ROOT, config, latest.snapshot, prs, save)
 
 
 def run_batch(paths, config, latest):
@@ -1495,19 +1490,16 @@ def main():
                             regression_threshold=float(limits.get("regression", 0.5)),
                             resilience_threshold=float(limits.get("resilience", 0.5)),
                         ),
-                        **shadow.report(ROOT),
                     ),
                     indent=2,
                 )
             )
             return
         if args.values:
-            if args.values not in (["off"], ["shadow"]):
-                p.error("classifier [off|shadow|report]")
-            if args.values == ["shadow"] and not shadow.enabled_provider(config):
-                p.error("configure the Gemini AGY reviewer before shadow sampling")
-            if config.get("classifier") != args.values[0]:
-                config.update(classifier=args.values[0], classifier_since=time.time())
+            if args.values != ["off"]:
+                p.error("classifier [off|report]")
+            if config.get("classifier") != "off":
+                config.update(classifier="off", classifier_since=time.time())
                 save(CONFIG, config)
         print("Classifier", config.get("classifier", "off"))
     elif action == "diagnose":
