@@ -437,8 +437,17 @@ def insights(root, jobs, config):
                         ),
                     )
                 )
+        import system_one
+
+        limits = config.get("jev_thresholds") or {}
+        jev = system_one.calibration_report(
+            root,
+            regression_threshold=float(limits.get("regression", 0.55)),
+            resilience_threshold=float(limits.get("resilience", 0.55)),
+        )
         learning = dict(
-            shadow=config.get("classifier") == "shadow",
+            planner=config.get("planner", "heuristic"),
+            jev=jev,
             totals=totals,
             **sections,
         )
@@ -749,10 +758,24 @@ def render(data):
             )
     if feedback := data.get("learning"):
         counts = feedback["totals"]
-        mode = "shadow" if feedback["shadow"] else "off"
+        planner = feedback.get("planner", "heuristic")
+        jev = feedback.get("jev")
+        if planner == "jev" and isinstance(jev, dict):
+            fb = sum((jev.get("fallbacks") or {}).values())
+            avg = jev.get("avg_risk_score")
+            avg_txt = f"{avg:.2f}" if isinstance(avg, (int, float)) else "—"
+            by = jev.get("by_depth") or {}
+            lines.append(
+                f"Routing · Jev · {jev.get('decisions', 0)} decisions ({fb} fallbacks) · avg risk {avg_txt} · "
+                f"high {by.get('high', {}).get('total', 0)} ({by.get('high', {}).get('findings', 0)}f) · "
+                f"med {by.get('medium', {}).get('total', 0)} ({by.get('medium', {}).get('findings', 0)}f) · "
+                f"low {by.get('low', {}).get('total', 0)}"
+            )
+        else:
+            lines.append(f"Routing · {planner}")
         lines.append(
-            f"Learning · {counts['finding']} findings · {counts['audit']} audits pending · "
-            f"{counts['graded']} decisions · classifier {mode}"
+            f"Grades · {counts['finding']} findings · {counts['audit']} audits pending · "
+            f"{counts['graded']} decisions"
         )
     return "\n".join(lines).strip()
 
