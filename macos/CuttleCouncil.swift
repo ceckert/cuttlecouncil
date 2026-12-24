@@ -145,12 +145,12 @@ final class StateModel: ObservableObject {
         }
     }
 
-    func update(_ command: String? = nil) async {
+    func update(_ command: String? = nil, args: [String] = []) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
-            if let command { _ = try await service.run(command) }
+            if let command { _ = try await service.run(command, args) }
             let data = try await service.run("snapshot")
             snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
             error = false
@@ -839,7 +839,7 @@ struct Panel: View {
                         Task { await model.update(data.paused ? "resume" : "pause") }
                     }
                     .disabled(model.busy)
-                    Button("Refresh quotas") { Task { await model.update("quota") } }.disabled(model.busy)
+                    Button("Refresh quotas") { Task { await model.update("quota", args: ["recheck"]) } }.disabled(model.busy)
                     Spacer()
                     Button("Quit") { NSApplication.shared.terminate(nil) }
                         .help("Quitting leaves the supervisor running")
