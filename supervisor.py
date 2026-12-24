@@ -1160,6 +1160,7 @@ def main():
             "resume",
             "evaluate",
             "status",
+            "queue",
             "latest",
             "retry",
             "retry-current",
@@ -1376,6 +1377,40 @@ def main():
             )
             for path in jobs[:30]:
                 print(dashboard.project_retry(ROOT, path, load(path), config)["status"], path.stem)
+            return
+        if action == "queue":
+            rows = []
+            for path in jobs:
+                job = load(path)
+                if job.get("status") != "queued":
+                    continue
+                plan = job.get("plan") or {}
+                ci = plan.get("ci") or {}
+                lines = plan.get("changed_lines")
+                files = plan.get("files")
+                failed = ci.get("failed")
+                pending = ci.get("pending")
+                checks = ci.get("checks")
+                rows.append((
+                    1 if (failed or 0) > 0 else 0,
+                    lines if type(lines) is int else 10**9,
+                    files if type(files) is int else 10**9,
+                    str(job.get("repo", "")),
+                    int(job.get("number", 0)),
+                    (job.get("head") or "")[:8],
+                    plan.get("depth") or "unplanned",
+                    files,
+                    lines,
+                    checks,
+                    failed,
+                    pending,
+                ))
+            rows.sort()
+            print(f"{len(rows)} queued")
+            for _, _, _, repo, number, head8, depth, files, lines, checks, failed, pending in rows:
+                size = f"{files}f/{lines}L" if type(files) is int and type(lines) is int else "unplanned"
+                ci_text = f"ci={checks}/fail={failed}/pend={pending}" if checks is not None else "ci=unknown"
+                print(f"{repo} #{number} ({head8}) {depth} {size} {ci_text}")
             return
         if action != "latest":
             jobs = [j for j in jobs if args.values and j.stem == args.values[0]]
