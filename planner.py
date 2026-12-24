@@ -197,13 +197,8 @@ def assess(stats, diff, checks):
             files[path] = int(a) + int(d)
     tests = {p for p in files if TEST.search(p) and not DOC.search(p)}
     code = {p for p in files if p not in tests and not DOC.search(p)}
-    docs = len(files) - len(tests) - len(code)
     churn = sum(files.values())
-    max_file_churn = max(files.values(), default=0)
     modules = len({PurePosixPath(p).parent for p in code})
-    hunks = sum(1 for line in diff.splitlines() if line.startswith("@@ "))
-    languages = file_languages(files)
-    signals = diff_signals(files, code, tests, diff)
     assertions = removed = 0
     changed = list(code)
     path = None
@@ -275,12 +270,6 @@ def assess(stats, diff, checks):
         changed_lines=churn,
         code_files=len(code),
         test_files=len(tests),
-        doc_files=docs,
-        modules=modules,
-        max_file_churn=max_file_churn,
-        hunks=hunks,
-        languages=languages,
-        signals=signals,
         assertions_added=assertions,
         assertions_removed=removed,
         ci=checks,
@@ -299,19 +288,32 @@ def make_seats(roles, depth):
     return [seat(role) for role in roles]
 
 
-def jev_features(plan):
-    """Build anonymous allowlisted features from a planner result."""
+def jev_features(plan, *, stats=None, diff=None):
+    """Build anonymous allowlisted features without polluting plan reuse keys."""
     ci = plan["ci"]
-    sig = plan.get("signals") or {}
+    files = {}
+    if stats:
+        for row in stats.rstrip("\0").split("\0"):
+            if row:
+                a, d, path = row.split("\t", 2)
+                files[path] = int(a) + int(d)
+    tests = {p for p in files if TEST.search(p) and not DOC.search(p)}
+    code = {p for p in files if p not in tests and not DOC.search(p)}
+    docs = len(files) - len(tests) - len(code)
+    modules = len({PurePosixPath(p).parent for p in code})
+    max_file_churn = max(files.values(), default=0)
+    hunks = sum(1 for line in (diff or "").splitlines() if line.startswith("@@ "))
+    languages = file_languages(files) if files else list(plan.get("languages", []))
+    sig = diff_signals(files, code, tests, diff or "") if diff is not None else (plan.get("signals") or {})
     return {
         "files": plan["files"],
         "changed_lines": plan["changed_lines"],
         "code_files": plan["code_files"],
         "test_files": plan["test_files"],
-        "doc_files": plan.get("doc_files", 0),
-        "modules": plan.get("modules", 0),
-        "max_file_churn": plan.get("max_file_churn", 0),
-        "hunks": plan.get("hunks", 0),
+        "doc_files": docs if files else plan.get("doc_files", 0),
+        "modules": modules if files else plan.get("modules", 0),
+        "max_file_churn": max_file_churn if files else plan.get("max_file_churn", 0),
+        "hunks": hunks if diff is not None else plan.get("hunks", 0),
         "has_code_without_tests": bool(plan["code_files"] and not plan["test_files"]),
         "prod_lines_added": sig.get("prod_lines_added", 0),
         "test_lines_added": sig.get("test_lines_added", 0),
@@ -327,7 +329,7 @@ def jev_features(plan):
         "touches_public_api": bool(sig.get("touches_public_api", False)),
         "is_dependency_bump": bool(sig.get("is_dependency_bump", False)),
         "risks": [item for item in plan["reasons"] if item in RISKS],
-        "languages": list(plan.get("languages", [])),
+        "languages": languages,
         "patch_percent": ci["patch_percent"],
         "ci_checks": ci["checks"],
         "ci_failed": ci["failed"],
@@ -335,17 +337,20 @@ def jev_features(plan):
     }
 
 
-def apply_jev(plan, *, api_key=None, timeout=10, thresholds=None, classify=None):
+def apply_jev(
+    plan, *, stats=None, diff=None, api_key=None, timeout=10, thresholds=None, classify=None
+):
     """Use TypeSafe Jev to set depth and seats, falling back cleanly on error."""
     key = api_key if api_key is not None else system_one.read_api_key()
     if not key:
         return dict(plan, classifier=dict(backend="heuristic", fallback="no_key"))
     limits = thresholds or {}
     fn = classify or system_one.classify
+    features = jev_features(plan, stats=stats, diff=diff)
     try:
         if classify is None:
             pred = fn(
-                jev_features(plan),
+                features,
                 api_key=key,
                 timeout=timeout,
                 regression_threshold=float(
@@ -365,7 +370,7 @@ def apply_jev(plan, *, api_key=None, timeout=10, thresholds=None, classify=None)
                 ),
             )
         else:
-            pred = fn(jev_features(plan), api_key=key, timeout=timeout)
+            pred = fn(features, api_key=key, timeout=timeout)
     except Exception:
         return dict(plan, classifier=dict(backend="heuristic", fallback="jev_error"))
     return dict(
@@ -388,7 +393,7 @@ def apply_jev(plan, *, api_key=None, timeout=10, thresholds=None, classify=None)
     )
 
 
-def plan(base, head, slug, *, repo=None):
+def read_patch(base, head, *, repo=None):
     opts = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
     stats = r.git(*opts, "--numstat", "-z", base, head, cwd=repo).decode()
     if any(line.startswith("-\t") for line in stats.split("\0")):
@@ -398,7 +403,12 @@ def plan(base, head, slug, *, repo=None):
     )
     if len(diff) > 4 * r.LIMIT:
         raise r.Failure("oversized patch")
-    return assess(stats, diff.decode(), ci(slug, head))
+    return stats, diff.decode()
+
+
+def plan(base, head, slug, *, repo=None):
+    stats, diff = read_patch(base, head, repo=repo)
+    return assess(stats, diff, ci(slug, head))
 
 
 def instruction(plan, seat):

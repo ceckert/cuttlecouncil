@@ -153,10 +153,13 @@ def inspect_pr(repo, job, config):
     slug = config["slugs"][repo]
     directory = config["repos"][repo]
     base = ensure_commits(slug, job["base"], job["head"], directory)
-    plan = planner.plan(base, job["head"], slug, repo=directory)
     if config.get("planner") == "jev":
-        plan = planner.apply_jev(plan, thresholds=config.get("jev_thresholds"))
-    return base, plan
+        stats, diff = planner.read_patch(base, job["head"], repo=directory)
+        plan = planner.assess(stats, diff, planner.ci(slug, job["head"]))
+        return base, planner.apply_jev(
+            plan, stats=stats, diff=diff, thresholds=config.get("jev_thresholds")
+        )
+    return base, planner.plan(base, job["head"], slug, repo=directory)
 
 
 def pass_record(review, trace, chunk, role, depth, context):

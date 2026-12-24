@@ -160,9 +160,11 @@ class Interfaces(unittest.TestCase):
 
 class JevPlanner(unittest.TestCase):
     def test_apply_jev_sets_depth_and_seats(self):
+        stats = "10\t2\tapp.py\0"
+        diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n+x = 1\n"
         base = planner.assess(
-            "10\t2\tapp.py\0",
-            "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n+x = 1\n",
+            stats,
+            diff,
             dict(checks=3, failed=0, pending=0, patch_percent=90.0),
         )
         seen = {}
@@ -180,7 +182,9 @@ class JevPlanner(unittest.TestCase):
                 roles=["correctness", "regression", "resilience"],
             )
 
-        out = planner.apply_jev(base, api_key="KEY", classify=fake_classify)
+        out = planner.apply_jev(
+            base, stats=stats, diff=diff, api_key="KEY", classify=fake_classify
+        )
         self.assertEqual(out["depth"], "high")
         self.assertEqual(
             [seat["role"] for seat in out["seats"]],
