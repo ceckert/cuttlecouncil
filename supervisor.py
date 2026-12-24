@@ -727,7 +727,9 @@ def discover(config, seed=False):
     # Keep the last successful poll per repo if a later poll fails.
     health_path = ROOT / "health.json"
     approvals = {}
-    previous = dashboard.read(health_path).get("heads", {})
+    prior_health = dashboard.read(health_path)
+    previous = prior_health.get("heads", {})
+    previous_eligible = prior_health.get("eligible")
     heads = {repo: previous[repo] for repo in config["repos"] if repo in previous}
     for repo in config["repos"]:
         try:
@@ -763,7 +765,9 @@ def discover(config, seed=False):
         health_path,
         dict(time=int(time.time()), eligible=health, heads=heads, approvals=approvals),
     )
-    print(health, flush=True)
+    if health != previous_eligible:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(stamp, health, flush=True)
     return valid, health
 
 
