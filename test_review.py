@@ -132,6 +132,73 @@ esac
             (self.state / "jobs" / f"widget-{number}-{head}.json").read_text()
         )
 
+    def large_review(self):
+        self.config["incremental"] = True
+        self.fake(
+            "gh",
+            """case "$*" in
+          *check-runs*) echo '[{"check_runs":[{"conclusion":"success"}]}]';;
+          *) cat "$HOME/pr.json";;
+        esac""",
+        )
+        text = "change " + "x" * 72 + "\n"
+        self.commit(text * 700, "alpha.py")
+        self.commit(text * 700, "beta.py")
+        first = self.run_pr()
+        self.assertEqual(first["status"], "clear")
+        self.assertEqual(first["chunks"], 2)
+        self.assertTrue(first["complete"])
+        self.commit(text * 701, "beta.py")
+        return first
+
+    def test_verified_reuse_of_clean_chunk(self):
+        first = self.large_review()
+        later = self.run_pr()
+        self.assertEqual(later["status"], "clear")
+        self.assertTrue(later["complete"])
+        self.assertEqual(later["scope"]["mode"], "full")
+        self.assertEqual(later["reuse"]["chunks"], [1])
+        self.assertEqual(later["reuse"]["baseline"], first["head"])
+        fresh = [p for p in later["passes"] if not p["cached"]]
+        hits = [p for p in later["passes"] if p["cached"]]
+        self.assertEqual(
+            hits, [dict(p, cached=True) for p in first["passes"] if p["chunk"] == 1]
+        )
+        self.assertEqual(len(hits), 2)
+        self.assertEqual([p["chunk"] for p in fresh], [2, 2])
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 6)
+
+    def test_corrupt_proof_rechecks_entire_panel(self):
+        first = self.large_review()
+        digest = first["passes"][1]["digest"]
+        path = self.state / (digest + ".review.json")
+        answer = json.loads(path.read_text())
+        answer["attempt_id"] = "c" * 64
+        path.write_text(json.dumps(answer))
+        later = self.run_pr()
+        self.assertEqual(later["status"], "clear")
+        self.assertNotIn("reuse", later)
+        self.assertFalse(any(p["cached"] for p in later["passes"]))
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 8)
+
+    def test_unchanged_panel_is_scanned_even_when_eligible(self):
+        self.large_review()
+        calls = (self.root / "calls").read_bytes()
+        self.fake("gitleaks", "if grep -q alpha.py; then exit 42; fi")
+        later = self.run_pr()
+        self.assertEqual(later["status"], "security_hold")
+        self.assertNotIn("reuse", later)
+        self.assertEqual((self.root / "calls").read_bytes(), calls)
+
+    def test_partial_baseline_never_authorizes_reuse(self):
+        first = self.large_review()
+        first["complete"] = False
+        path = self.state / "jobs" / f"widget-1-{first['head']}.json"
+        path.write_text(json.dumps(first))
+        later = self.run_pr()
+        self.assertNotIn("reuse", later)
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 8)
+
     def followup_fixture(self):
         self.fake(
             "gh",

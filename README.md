@@ -87,7 +87,7 @@ cuttlecouncil dashboard
 
 After your next push, inspect the result with `cuttlecouncil latest`. When you are comfortable with the output, `cuttlecouncil posting on` enables GitHub reviews for future work. Use `cuttlecouncil pause` to stop taking work and `cuttlecouncil resume` to continue.
 
-Pushing a follow-up? Optional [incremental reviews](docs/setup.md#follow-up-reviews) revisit changed files and files with prior findings. GitHub receipts show the reviewed scope. Full reviews remain the default.
+Pushing a follow-up? Optional [incremental reviews](docs/setup.md#follow-up-reviews) revisit changed files and files with prior findings. On large full reviews, the same opt-in can [reuse verified clean results](docs/design.md#verified-reuse-on-full-reviews) for unchanged chunks. GitHub receipts identify the scope and any reused panels. Full reviews remain the default.
 
 ## Did the latest commit get reviewed?
 

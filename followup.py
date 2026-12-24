@@ -10,11 +10,20 @@ import review as r
 
 def policy(config, repo):
     # Bind the local baseline to the repository, CLI selections and review rules.
+    trust = config.get("coverage")
     digest = hashlib.sha256(
-        json.dumps([config["slugs"][repo], config.get("providers")]).encode()
+        json.dumps(
+            [
+                config["slugs"][repo],
+                config.get("providers"),
+                trust.get(config["slugs"][repo]) if isinstance(trust, dict) else None,
+            ],
+            sort_keys=True,
+        ).encode()
     )
     for name in (
         "planner.py",
+        "context_index.py",
         "review.py",
         "publish.py",
         "followup.py",
@@ -71,6 +80,7 @@ def select(root, config, job, paths, diff, *, preview=False):
             return fallback("no previous review")
         if (
             prior["status"] not in ("clear", "findings", "posted")
+            or prior.get("reuse")
             or prior.get("policy") != job["policy"]
             or prior["scope"]["mode"] != "full"
             or not prior.get("complete")
@@ -140,3 +150,135 @@ def select(root, config, job, paths, diff, *, preview=False):
         return result, subset
     except (r.Failure, OSError, KeyError, ValueError, TypeError):
         return fallback("unavailable history or non-linear push")
+
+
+def chunk_plan(plan):
+    """Use stable whole-PR size bands only in the multi-chunk prompt."""
+    lines = plan["changed_lines"]
+    if lines < 300:
+        return plan
+    return dict(plan, changed_lines="300+")
+
+
+def context_signature(record):
+    context = record["context"]
+    groups = [
+        {k: v for k, v in group.items() if k != "changed_lines"}
+        for group in context["groups"]
+    ]
+    return context["version"], context["status"], context["coverage"], groups
+
+
+def reusable_baseline(root, config, job):
+    """A full, current, successful panel is the only source of extra hits."""
+    if (
+        not config.get("incremental")
+        or type(job.get("chunks")) is not int
+        or job["chunks"] < 2
+    ):
+        return None
+    try:
+        prior = previous(root, job)
+        if not prior or prior["status"] not in ("clear", "posted", "findings"):
+            return None
+        for record in (prior, job):
+            ci = record["plan"]["ci"]
+            if (
+                record["scope"]["mode"] != "full"
+                or not ci["checks"]
+                or ci["failed"]
+                or ci["pending"]
+                or record["plan"]["assertions_removed"]
+                or not re.fullmatch("[0-9a-f]{40}", record["head"])
+                or {
+                    "source_approval",
+                    "one_time_inspection",
+                    "security",
+                    "error",
+                    "evidence_retry",
+                    "operator_retry",
+                }
+                & record.keys()
+            ):
+                return None
+        if (
+            prior["complete"] is not True
+            or prior["skipped"]
+            or prior.get("reuse")
+            or prior["review_result"] not in ("clear", "findings")
+            or any(f["severity"] in ("P0", "P1") for f in prior["findings"])
+            or not all(
+                prior[k] == job[k]
+                for k in (
+                    "repo",
+                    "number",
+                    "base",
+                    "merge_base",
+                    "policy",
+                    "chunks",
+                    "focus",
+                )
+            )
+            or chunk_plan(prior["plan"]) != chunk_plan(job["plan"])
+            or context_signature(prior) != context_signature(job)
+        ):
+            return None
+        expected = [
+            (i, seat["role"])
+            for i in range(1, job["chunks"] + 1)
+            for seat in job["plan"]["seats"]
+        ]
+        passes = prior["passes"]
+        if (
+            [(p["chunk"], p["role"]) for p in passes] != expected
+            or [p["provider"] for p in passes] != prior["reviewers"]
+            or len({p["id"] for p in passes}) != len(expected)
+            or any(
+                p["verified"] is not True
+                or p["provider"] not in config["providers"]
+                or not re.fullmatch("[0-9a-f]{64}", p["id"])
+                for p in passes
+            )
+        ):
+            return None
+        directory = config["repos"][job["repo"]]
+        old, new = prior["head"], job["head"]
+        r.git("merge-base", "--is-ancestor", old, new, cwd=directory)
+        names = r.git(
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            old,
+            new,
+            cwd=directory,
+        )
+        changed = set(names.decode().split("\0")) - {""}
+        revisit = {f["path"] for f in prior["findings"]}
+        if changed:
+            return prior, changed | revisit
+    except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def unchanged_panel(baseline, index, prompt, anchors):
+    """Require entire files unchanged, even when a file spans several chunks."""
+    if not baseline or not anchors:
+        return None
+    prior, excluded = baseline
+    paths = {path for path, _ in anchors}
+    # Reject quoted, deleted, mode-only or ambiguous file sections.
+    headers = [line for line in prompt.split("\n") if line.startswith("diff --git ")]
+    if (
+        paths & excluded
+        or len(headers) != len(paths)
+        or set(headers) != {f"diff --git a/{p} b/{p}" for p in paths}
+    ):
+        return None
+    panel = [p for p in prior["passes"] if p["chunk"] == index]
+    if len({p["provider"].partition(":")[0] for p in panel}) != len(panel):
+        return None
+    return panel

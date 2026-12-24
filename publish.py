@@ -293,6 +293,12 @@ def post(job, slug, *, root=None):
             f"including {scope['previous_finding_files']} with earlier findings. "
             "Unchanged files without prior findings were omitted."
         )
+    if reused := job.get("reuse"):
+        summary += (
+            f"\n\nReused {reused['passes']} verified clean passes on "
+            f"{len(reused['chunks'])}/{job['chunks']} unchanged chunks "
+            f"from `{reused['baseline'][:12]}`."
+        )
     if partial := pass_summary(job):
         summary += f"\n\n{partial}."
     body["body"] = f"{summary}\n\n{marker}"

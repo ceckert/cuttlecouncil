@@ -146,7 +146,9 @@ Run `cuttlecouncil plan my-app 42` on an eligible PR. The `follow_up_preview` ob
 
 Run `cuttlecouncil incremental on` to opt in for future reviews on this workstation. Use `cuttlecouncil incremental off` to return to full reviews. The first review after upgrading uses the full patch. The planner always assesses the whole PR. When a follow-up qualifies, each selected file gets its entire current PR diff, including any earlier changes. A file with a previous finding stays in scope even if the latest push left it untouched. See the [fallback rules](design.md#follow-up-scope).
 
-Read `scope` and `complete` in `cuttlecouncil result my-app 42`. Completion describes the planned passes for that scope. A narrower review can miss interactions with omitted files. A clean follow-up cannot establish that a specific earlier finding was fixed. The same chunk count can still mean the same number of CLI calls.
+On full reviews with multiple chunks, the same opt-in also enables [verified reuse](design.md#verified-reuse-on-full-reviews). If the entire earlier panel for a chunk is clean and its inputs still match, Council can use those verified results again. Changes to any part of a file invalidate reuse for all chunks containing it. The full patch still goes through the local safeguards. Expect no savings until an eligible full review finishes. No approval or provider setup is needed beyond normal review configuration.
+
+Read `scope`, `reuse` and `complete` in `cuttlecouncil result my-app 42`. When present, `reuse` lists the baseline SHA, one-based chunk numbers and number of reused passes. Completion describes the planned passes for that scope. A narrower review can miss interactions with omitted files. A clean follow-up cannot establish that a specific earlier finding was fixed. The same chunk count can still mean the same number of CLI calls.
 
 ## Desktop companions
 
