@@ -116,6 +116,14 @@ journalctl --user -u cuttlecouncil.service -n 20
 
 After checking local output, enable publishing with `cuttlecouncil posting on`. It applies to future work, including queued jobs. Old local findings stay local unless retried. To change settings safely, pause, let any running command finish, make the change and resume. `pause` cannot recall a submitted prompt or comment.
 
+### Read the whole receipt
+
+Council opens at most three inline threads per commit, highest severity first. After the first Council receipt on a PR, only new or escalated P0/P1 findings qualify for inline discussion. A prior finding of equal or greater severity at the same file and line, or with the same wording in the same file, goes in the receipt. If local history cannot be matched to the earlier GitHub reviews, all findings stay in the receipt.
+
+Read the review body as well as the threads. Unthreaded P0/P1 findings are visible there and P2/P3 findings are expandable. Each includes a file and line. For unusually large reports, the receipt marks shortened descriptions and the local job retains the full text. A receipt can report findings with zero inline comments. Existing discussions stay untouched.
+
+These limits affect publication only. High-risk changes still get the full review plan. Before another subscription call, the worker checks the latest discovery poll. If that poll has not advanced since the last call on this revision, it refreshes eligible PR metadata through GitHub CLI. A superseded revision stops before the next call once detected. Calls already in flight can finish.
+
 ### Check progress from another coding agent
 
 Run `cuttlecouncil result my-app 42` on the workstation hosting the supervisor. It returns JSON for the current SHA, even after a merge. A clean result has `status` set to `clear`. A new revision without a job returns `unseen`. This command does not enqueue a review.

@@ -58,7 +58,7 @@ Quill, the cuttlefish in the menu bar, keeps track of work while you code.
 
 1. **Discover.** Poll your own open, non-draft PRs from the same repository. Read committed changes and GitHub check results without checking out the PR or running its code.
 2. **Review.** Scan the patch, split large diffs into reviewable chunks and choose available providers for each role. Check finding excerpts against the added lines they cite.
-3. **Report.** Keep results local by default. With posting enabled, recheck the current head before publishing inline comments. Look up the [matching receipt](#did-the-latest-commit-get-reviewed) before asking for more review.
+3. **Report.** Keep results local by default. With posting enabled, recheck the current head before publishing a review. Council opens at most three inline threads per head. After the first receipt, only new or escalated P0/P1 findings qualify. Read the receipt for the rest. Look up the [matching receipt](#did-the-latest-commit-get-reviewed) before asking for more review.
 
 Independent PRs can run concurrently, with at most one active review per provider and one combined receipt per revision. The planner is deterministic. It reports **why** it picked a depth, what CI reported, and which roles it requested. It treats missing coverage as unknown. The router prefers different providers for different roles and respects a configurable reserve on measured limits. [See the thresholds and limits.](docs/design.md)
 
@@ -85,7 +85,7 @@ cuttlecouncil service
 cuttlecouncil dashboard
 ~~~
 
-After your next push, inspect the result with `cuttlecouncil latest`. When you are comfortable with the output, `cuttlecouncil posting on` enables inline GitHub comments for future work. Use `cuttlecouncil pause` to stop taking work and `cuttlecouncil resume` to continue.
+After your next push, inspect the result with `cuttlecouncil latest`. When you are comfortable with the output, `cuttlecouncil posting on` enables GitHub reviews for future work. Use `cuttlecouncil pause` to stop taking work and `cuttlecouncil resume` to continue.
 
 Pushing a follow-up? Optional [incremental reviews](docs/setup.md#follow-up-reviews) revisit changed files and files with prior findings. GitHub receipts show the reviewed scope. Full reviews remain the default.
 

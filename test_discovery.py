@@ -28,6 +28,30 @@ class Discovery(unittest.TestCase):
             patch.object(s, "prs", return_value=[self.first])
         )
 
+    def test_between_calls_recheck_if_background_poll_has_not_advanced(self):
+        latest = s.LatestPoll(s.discover(self.config))
+        path = s.jobfile("widget", self.first)
+        guard = s.RevisionGuard(latest, path, self.config)
+        guard.before_call()
+        self.fetch.assert_called_once()
+        latest.snapshot = s.discover(self.config)
+        guard.before_call()
+        self.assertEqual(self.fetch.call_count, 2)
+        self.fetch.return_value = [self.new]
+        with self.assertRaises(s.Superseded):
+            guard.before_call()
+        with self.assertRaises(s.Superseded):
+            guard()
+        self.assertEqual(self.fetch.call_count, 3)
+
+    def test_between_calls_failed_probe_defers(self):
+        latest = s.LatestPoll(s.discover(self.config))
+        guard = s.RevisionGuard(latest, s.jobfile("widget", self.first), self.config)
+        guard.before_call()
+        self.fetch.side_effect = s.r.Failure("offline")
+        with self.assertRaises(s.PollUnavailable):
+            guard.before_call()
+
     def test_long_reviews_refresh_pending_ci_after_45_seconds(self):
         stop = threading.Event()
         with patch.object(s, "threading", wraps=threading) as threads, patch.object(
