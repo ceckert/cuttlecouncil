@@ -785,6 +785,34 @@ def discover(config, seed=False):
     return valid, health
 
 
+def reconcile_stale_jobs(valid, health):
+    """Mark queued/running jobs whose PRs are no longer eligible as superseded.
+
+    Only runs under supervisor.lock and only for repos whose latest poll
+    returned an integer count (never after a failed poll).
+    """
+    jobs_dir = ROOT / "jobs"
+    if not jobs_dir.is_dir():
+        return 0
+    marked = 0
+    for path in jobs_dir.glob("*.json"):
+        if path in valid:
+            continue
+        try:
+            job = load(path)
+        except (OSError, ValueError):
+            continue
+        repo = job.get("repo")
+        if (
+            type(health.get(repo)) is int
+            and job.get("kind") == "review"
+            and job.get("status") in ("queued", "running")
+        ):
+            record(path, job, "superseded")
+            marked += 1
+    return marked
+
+
 class LatestPoll:
     """Publish one complete snapshot at a time. Never mutate worker-owned jobs."""
 
@@ -886,6 +914,7 @@ def tick(config, seed=False):
         latest = LatestPoll(discover(config, seed))
         if seed:
             return
+        reconcile_stale_jobs(*latest.snapshot)
         admit_approvals()
         admit_retries(config, latest.snapshot)
         todo = ready(latest.snapshot, set(), recover=True)
