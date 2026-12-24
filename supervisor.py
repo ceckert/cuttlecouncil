@@ -377,29 +377,43 @@ def handle_pr(repo, job, config, guard=None, report=None):
                 if guard:
                     guard()
                 with tempfile.TemporaryDirectory() as private:
-                    result = routing.dispatch(
-                        config,
-                        ROOT,
-                        planner.instruction(instructions, seat) + prompt,
-                        private,
-                        save,
-                        guard=(
-                            guard.before_call
-                            if isinstance(guard, RevisionGuard)
-                            else guard
-                        ),
-                        claim_evidence_retry=partial(claim_evidence_retry, step),
-                        activity=progress,
-                        timing=timings[position - 1],
-                        trace=traces[position - 1],
-                        admitted=admitted.set if position == 1 else None,
-                        effort=plan["depth"],
-                        preferred=seat["preferred"],
-                        claimed=claimed,
-                        anchors=anchors,
-                        scope=scope,
-                        notify=lambda message: notify(config, message),
-                    )
+                    try:
+                        result = routing.dispatch(
+                            config,
+                            ROOT,
+                            planner.instruction(instructions, seat) + prompt,
+                            private,
+                            save,
+                            guard=(
+                                guard.before_call
+                                if isinstance(guard, RevisionGuard)
+                                else guard
+                            ),
+                            claim_evidence_retry=partial(claim_evidence_retry, step),
+                            activity=progress,
+                            timing=timings[position - 1],
+                            trace=traces[position - 1],
+                            admitted=admitted.set if position == 1 else None,
+                            effort=plan["depth"],
+                            preferred=seat["preferred"],
+                            claimed=claimed,
+                            anchors=anchors,
+                            scope=scope,
+                            notify=lambda message: notify(config, message),
+                        )
+                    except (publish.UnverifiedEvidence, publish.InvalidLocation) as exc:
+                        with lock:
+                            reason = (
+                                "evidence_mismatch"
+                                if isinstance(exc, publish.UnverifiedEvidence)
+                                else "invalid_location"
+                            )
+                            detail = dict(chunk=index, role=seat["role"], reason=reason)
+                            locs = getattr(exc, "locations", None)
+                            if locs:
+                                detail["count"] = len(locs)
+                            job.setdefault("evidence_failures", []).append(detail)
+                        raise
                 with lock:
                     if retry_owner == step:
                         job["evidence_retry"] = "verified"
