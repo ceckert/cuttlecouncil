@@ -739,6 +739,7 @@ def tick(config, seed=False):
         latest = LatestPoll(discover(config, seed))
         if seed:
             return
+        admit_approvals()
         admit_retries(config, latest.snapshot)
         todo = ready(latest.snapshot, set(), recover=True)
         if todo:
@@ -1067,6 +1068,50 @@ def save_retry(config, job_id, updated):
             ),
         )
         return "Retry saved. Eligibility and receipts will be checked after this batch."
+
+
+def save_source_approval(path):
+    """Queue a revision-bound source approval without waiting for supervisor.lock."""
+    with (ROOT / "approval.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        job = load(path)
+        if job.get("status") != "inspection_required":
+            return None
+        request = ROOT / "approval-requests" / path.name
+        request.parent.mkdir(mode=0o700, exist_ok=True)
+        if request.exists():
+            return "Approval already requested. It will be applied after this batch."
+        save(
+            request,
+            dict(
+                requested=int(time.time()),
+                merge_base=job["merge_base"],
+                head=job["head"],
+            ),
+        )
+        return "Approval saved. It will be applied after this batch."
+
+
+def admit_approvals():
+    """Apply queued source approvals strictly matching merge_base and head."""
+    for request in sorted((ROOT / "approval-requests").glob("*.json")):
+        try:
+            pending = load(request)
+            path = ROOT / "jobs" / request.name
+            if not path.is_file():
+                continue
+            job = load(path)
+            if (
+                job.get("status") == "inspection_required"
+                and job.get("merge_base") == pending.get("merge_base")
+                and job.get("head") == pending.get("head")
+            ):
+                job["source_approval"] = [job["merge_base"], job["head"]]
+                job.pop("error", None)
+                job.pop("security", None)
+                record(path, job, "queued")
+        finally:
+            request.unlink(missing_ok=True)
 
 
 def admit_retries(config, snapshot):
@@ -1406,7 +1451,14 @@ def main():
             )
         elif action == "approve-source":
             with (ROOT / "supervisor.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    message = save_source_approval(jobs[0])
+                    if message is None:
+                        p.error("only a scanned source inspection can be approved")
+                    print(message)
+                    return
                 job = load(jobs[0])
                 if job["status"] != "inspection_required":
                     p.error("only a scanned source inspection can be approved")
