@@ -99,7 +99,7 @@ class Shadow(unittest.TestCase):
     def fake(self, args, *, cwd, env, data, timeout):
         self.assertNotEqual(Path(cwd), self.root)
         self.assertEqual(args[-2:], ["--model", "gemini-helium-low"])
-        self.assertTrue(0 < timeout <= 15)
+        self.assertTrue(0 < timeout <= 45)
         self.assertIn("--sandbox", args)
         self.assertIn("--no-server", args)
         self.assertFalse(json.loads(args[args.index("--settings") + 1])["useG1Credits"])
@@ -274,7 +274,7 @@ class Shadow(unittest.TestCase):
 
         def late(*a, **kw):
             answer = self.fake(*a, **kw)
-            clock[0] += 16
+            clock[0] += shadow.BUDGET + 1
             return answer
 
         self.run.side_effect = late

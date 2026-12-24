@@ -11,7 +11,7 @@ import routing
 
 MODEL = "gemini-helium-low"
 VERSION = 1
-BUDGET = 15
+BUDGET = 45
 INTERVAL = 15 * 60
 DEPTHS = ["low", "medium", "high"]
 ROLES = ["correctness", "resilience", "regression"]
