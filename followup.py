@@ -203,6 +203,8 @@ def reusable_baseline(root, config, job):
                 return None
         if (
             prior["complete"] is not True
+            or type(prior.get("chunks")) is not int
+            or prior["chunks"] < 2
             or prior["skipped"]
             or prior.get("reuse")
             or prior["review_result"] not in ("clear", "findings")
@@ -215,7 +217,6 @@ def reusable_baseline(root, config, job):
                     "base",
                     "merge_base",
                     "policy",
-                    "chunks",
                     "focus",
                 )
             )
@@ -225,7 +226,7 @@ def reusable_baseline(root, config, job):
             return None
         expected = [
             (i, seat["role"])
-            for i in range(1, job["chunks"] + 1)
+            for i in range(1, prior["chunks"] + 1)
             for seat in job["plan"]["seats"]
         ]
         passes = prior["passes"]
@@ -264,10 +265,10 @@ def reusable_baseline(root, config, job):
     return None
 
 
-def unchanged_panel(baseline, index, prompt, anchors):
-    """Require entire files unchanged, even when a file spans several chunks."""
+def unchanged_panels(baseline, index, prompt, anchors):
+    """Return candidate clean panels (current index first) for unchanged files."""
     if not baseline or not anchors:
-        return None
+        return []
     prior, excluded = baseline
     paths = {path for path, _ in anchors}
     # Reject quoted, deleted, mode-only or ambiguous file sections.
@@ -277,8 +278,20 @@ def unchanged_panel(baseline, index, prompt, anchors):
         or len(headers) != len(paths)
         or set(headers) != {f"diff --git a/{p} b/{p}" for p in paths}
     ):
-        return None
-    panel = [p for p in prior["passes"] if p["chunk"] == index]
-    if len({p["provider"].partition(":")[0] for p in panel}) != len(panel):
-        return None
-    return panel
+        return []
+    chunk_ids = sorted({p["chunk"] for p in prior["passes"]})
+    ordered = ([index] if index in chunk_ids else []) + [
+        cid for cid in chunk_ids if cid != index
+    ]
+    panels = []
+    for cid in ordered:
+        panel = [p for p in prior["passes"] if p["chunk"] == cid]
+        if panel and len({p["provider"].partition(":")[0] for p in panel}) == len(panel):
+            panels.append(panel)
+    return panels
+
+
+def unchanged_panel(baseline, index, prompt, anchors):
+    """Require entire files unchanged, even when a file spans several chunks."""
+    panels = unchanged_panels(baseline, index, prompt, anchors)
+    return panels[0] if panels else None
