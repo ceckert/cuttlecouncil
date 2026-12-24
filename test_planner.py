@@ -190,6 +190,10 @@ class JevPlanner(unittest.TestCase):
         self.assertEqual(out["classifier"]["model"], "jev-1.14.0")
         self.assertNotIn("app.py", json.dumps(seen["features"]))
         self.assertEqual(seen["features"]["patch_percent"], 90.0)
+        self.assertEqual(seen["features"]["languages"], ["python"])
+        self.assertEqual(seen["features"]["modules"], 1)
+        self.assertEqual(seen["features"]["max_file_churn"], 12)
+        self.assertTrue(seen["features"]["has_code_without_tests"])
 
     def test_apply_jev_falls_back_on_missing_key_or_error(self):
         base = planner.assess(

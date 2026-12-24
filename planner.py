@@ -76,6 +76,39 @@ def ci(slug, head):
         return summarize_checks([])
 
 
+LANG_MAP = {
+    ".go": "go",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".py": "python",
+    ".rs": "rust",
+    ".tf": "terraform",
+    ".tfvars": "terraform",
+    ".swift": "swift",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".sql": "sql",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+}
+
+
+def file_languages(files):
+    langs = set()
+    for path in files:
+        if DOC.search(path):
+            langs.add("docs")
+        else:
+            langs.add(LANG_MAP.get(PurePosixPath(path).suffix.lower(), "other"))
+    return sorted(langs)
+
+
 def assess(stats, diff, checks):
     # A test filename or an assertion is evidence of an edit, never a coverage claim.
     files = {}
@@ -85,8 +118,12 @@ def assess(stats, diff, checks):
             files[path] = int(a) + int(d)
     tests = {p for p in files if TEST.search(p) and not DOC.search(p)}
     code = {p for p in files if p not in tests and not DOC.search(p)}
+    docs = len(files) - len(tests) - len(code)
     churn = sum(files.values())
+    max_file_churn = max(files.values(), default=0)
     modules = len({PurePosixPath(p).parent for p in code})
+    hunks = sum(1 for line in diff.splitlines() if line.startswith("@@ "))
+    languages = file_languages(files)
     assertions = removed = 0
     changed = list(code)
     path = None
@@ -158,6 +195,11 @@ def assess(stats, diff, checks):
         changed_lines=churn,
         code_files=len(code),
         test_files=len(tests),
+        doc_files=docs,
+        modules=modules,
+        max_file_churn=max_file_churn,
+        hunks=hunks,
+        languages=languages,
         assertions_added=assertions,
         assertions_removed=removed,
         ci=checks,
@@ -184,10 +226,15 @@ def jev_features(plan):
         "changed_lines": plan["changed_lines"],
         "code_files": plan["code_files"],
         "test_files": plan["test_files"],
+        "doc_files": plan.get("doc_files", 0),
+        "modules": plan.get("modules", 0),
+        "max_file_churn": plan.get("max_file_churn", 0),
+        "hunks": plan.get("hunks", 0),
+        "has_code_without_tests": bool(plan["code_files"] and not plan["test_files"]),
         "assertions_added": plan["assertions_added"],
         "assertions_removed": plan["assertions_removed"],
         "risks": [item for item in plan["reasons"] if item in RISKS],
-        "languages": [],
+        "languages": list(plan.get("languages", [])),
         "patch_percent": ci["patch_percent"],
         "ci_checks": ci["checks"],
         "ci_failed": ci["failed"],
@@ -195,14 +242,26 @@ def jev_features(plan):
     }
 
 
-def apply_jev(plan, *, api_key=None, timeout=10, classify=None):
+def apply_jev(plan, *, api_key=None, timeout=10, thresholds=None, classify=None):
     """Use TypeSafe Jev to set depth and seats, falling back cleanly on error."""
     key = api_key if api_key is not None else system_one.read_api_key()
     if not key:
         return dict(plan, classifier=dict(backend="heuristic", fallback="no_key"))
+    limits = thresholds or {}
+    reg_t = float(limits.get("regression", 0.5))
+    res_t = float(limits.get("resilience", 0.5))
     fn = classify or system_one.classify
     try:
-        pred = fn(jev_features(plan), api_key=key, timeout=timeout)
+        if classify is None:
+            pred = fn(
+                jev_features(plan),
+                api_key=key,
+                timeout=timeout,
+                regression_threshold=reg_t,
+                resilience_threshold=res_t,
+            )
+        else:
+            pred = fn(jev_features(plan), api_key=key, timeout=timeout)
     except Exception:
         return dict(plan, classifier=dict(backend="heuristic", fallback="jev_error"))
     return dict(

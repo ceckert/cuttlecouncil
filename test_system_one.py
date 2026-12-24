@@ -2,6 +2,7 @@ import io
 import json
 import pathlib
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -83,6 +84,80 @@ class SystemOneTest(unittest.TestCase):
                     }
                 }
             )
+
+    def test_custom_thresholds_and_calibration_report(self):
+        raw = {
+            "model": "jev-1.14.0",
+            "answers": {
+                "depth": {"choice": "high", "confidence": 0.9},
+                "needs_regression": {"noul": 0.65},
+                "needs_resilience": {"noul": 0.45},
+                "risk_score": {"score": 1.5},
+            },
+        }
+        strict = s1.parse_response(
+            raw, regression_threshold=0.7, resilience_threshold=0.4
+        )
+        self.assertEqual(strict["roles"], ["correctness", "resilience"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jobs = root / "jobs"
+            jobs.mkdir()
+            (jobs / "1.json").write_text(
+                json.dumps(
+                    {
+                        "review_result": "findings",
+                        "plan": {
+                            "depth": "high",
+                            "classifier": {
+                                "backend": "jev",
+                                "risk_score": 1.6,
+                                "needs_regression": 0.8,
+                                "needs_resilience": 0.3,
+                            },
+                        },
+                    }
+                )
+            )
+            (jobs / "2.json").write_text(
+                json.dumps(
+                    {
+                        "review_result": "clear",
+                        "plan": {
+                            "depth": "low",
+                            "classifier": {
+                                "backend": "jev",
+                                "risk_score": 0.2,
+                                "needs_regression": 0.1,
+                                "needs_resilience": 0.1,
+                            },
+                        },
+                    }
+                )
+            )
+            (jobs / "3.json").write_text(
+                json.dumps(
+                    {
+                        "review_result": "clear",
+                        "plan": {
+                            "depth": "medium",
+                            "classifier": {
+                                "backend": "heuristic",
+                                "fallback": "jev_error",
+                            },
+                        },
+                    }
+                )
+            )
+            rep = s1.calibration_report(root)
+            self.assertEqual(rep["decisions"], 2)
+            self.assertEqual(rep["fallbacks"], {"jev_error": 1})
+            self.assertAlmostEqual(rep["avg_risk_score"], 0.9)
+            self.assertEqual(rep["by_depth"]["high"], {"total": 1, "findings": 1, "clear": 0})
+            self.assertEqual(rep["by_depth"]["low"], {"total": 1, "findings": 0, "clear": 1})
+            self.assertEqual(rep["needs_regression_gte_threshold"], {"total": 1, "findings": 1})
+            self.assertEqual(rep["needs_resilience_gte_threshold"], {"total": 0, "findings": 0})
 
 
 if __name__ == "__main__":
