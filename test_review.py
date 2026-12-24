@@ -301,6 +301,22 @@ esac
             json.loads(self.cli("result", "widget", "1"))["status"], "clear"
         )
 
+    def test_codex_reserve_boundary(self):
+        self.config.update(providers=["codex"], reserve=0.03)
+        (self.state / "settings.json").write_text(json.dumps(self.config))
+        fake = (self.bin / "codex").read_text()
+        for used, reason in (
+            (96, "ready"),
+            (97, "reserve reached"),
+            (98, "reserve reached"),
+            (100, "quota exhausted"),
+        ):
+            with self.subTest(used=used):
+                (self.bin / "codex").write_text(
+                    fake.replace('"usedPercent":50', f'"usedPercent":{used}')
+                )
+                self.assertEqual(self.cli("quota").split(maxsplit=2)[2], reason)
+
     def test_unknown_quota_and_bad_login_wait(self):
         self.fake("codex", "echo 'Logged in with API key'")
         self.fake("agy", "exit 1")

@@ -69,7 +69,7 @@ def codex_usage(cwd):
                         return [
                             (
                                 str(w.get("windowDurationMins", k)),
-                                1 - float(w["usedPercent"]) / 100,
+                                (100 - float(w["usedPercent"])) / 100,
                                 w.get("resetsAt"),
                             )
                             for k in ("primary", "secondary")
