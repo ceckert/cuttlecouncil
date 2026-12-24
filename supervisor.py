@@ -763,8 +763,6 @@ def discover(config, seed=False):
         health_path,
         dict(time=int(time.time()), eligible=health, heads=heads, approvals=approvals),
     )
-    if not seed:
-        reconcile_stale_jobs(valid, health)
     print(health, flush=True)
     return valid, health
 
@@ -898,6 +896,7 @@ def tick(config, seed=False):
         latest = LatestPoll(discover(config, seed))
         if seed:
             return
+        reconcile_stale_jobs(*latest.snapshot)
         admit_approvals()
         admit_retries(config, latest.snapshot)
         todo = ready(latest.snapshot, set(), recover=True)
