@@ -29,7 +29,6 @@ RUNTIME = (
     "planner.py",
     "context_index.py",
     "services.py",
-    "shadow.py",
     "system_one.py",
     "dashboard.py",
     "judgments.py",

@@ -345,25 +345,6 @@ _changed = threading.Condition()
 _running = {}  # provider family -> review digest
 
 
-def try_shadow():
-    """Never wait for a production slot. The caller also owns supervisor.lock."""
-    if not _changed.acquire(blocking=False):
-        return False
-    try:
-        if _running:
-            return False
-        _running["agy"] = "shadow"
-        return True
-    finally:
-        _changed.release()
-
-
-def end_shadow():
-    with _changed:
-        del _running["agy"]
-        _changed.notify_all()
-
-
 def read_state(file):
     return json.loads(file.read_text()) if file.exists() else {}
 
