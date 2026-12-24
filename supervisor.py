@@ -294,7 +294,11 @@ def handle_pr(repo, job, config, guard=None, report=None):
                         planner.instruction(plan, seat) + prompt,
                         private,
                         save,
-                        guard=guard,
+                        guard=(
+                            guard.before_call
+                            if isinstance(guard, RevisionGuard)
+                            else guard
+                        ),
                         claim_evidence_retry=partial(claim_evidence_retry, step),
                         activity=progress,
                         timing=timings[position - 1],
@@ -492,7 +496,7 @@ def execute(path, config, guard=None):
             with PUBLISH_LOCK:
                 if (ROOT / "paused").exists():
                     return "pending-post"
-                url = publish.post(job, config["slugs"][repo])
+                url = publish.post(job, config["slugs"][repo], root=ROOT)
             status = (
                 ("posted" if status == "findings" else "clear") if url else "superseded"
             )
@@ -687,6 +691,41 @@ class LatestPoll:
             raise Superseded
 
 
+class RevisionGuard:
+    """Use the background poll, refreshing between calls if it hasn't advanced."""
+
+    def __init__(self, latest, path, config):
+        self.latest = latest
+        self.path = path
+        self.config = config
+        self.repo = load(path)["repo"]
+        self.previous = None
+        self.lock = threading.Lock()
+        self.superseded = False
+
+    def __call__(self):
+        if self.superseded:
+            raise Superseded
+        self.latest.check(self.path, self.repo)
+
+    def before_call(self):
+        # Runs after a provider becomes free, outside the router's condition.
+        # Cache hits and passes that could not obtain a provider cost no probe.
+        with self.lock:
+            snapshot = self.latest.snapshot
+            self()
+            if self.previous is snapshot:
+                try:
+                    found = prs(self.config["slugs"][self.repo], timeout=15)
+                except (r.Failure, OSError, ValueError, KeyError, TypeError) as exc:
+                    raise PollUnavailable from exc
+                if not any(jobfile(self.repo, pr) == self.path for pr in found):
+                    self.superseded = True
+                    raise Superseded
+                self()
+            self.previous = snapshot
+
+
 @contextlib.contextmanager
 def poll_while_busy(config, latest):
     stop = threading.Event()
@@ -794,7 +833,7 @@ def run_batch(paths, config, latest):
                 if path is None:
                     break
                 seen.add(path)
-                guard = partial(latest.check, path, load(path)["repo"])
+                guard = RevisionGuard(latest, path, config)
                 remaining -= 1
                 active[workers.submit(execute, path, config, guard)] = path
             if not active:

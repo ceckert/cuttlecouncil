@@ -120,21 +120,135 @@ def pass_summary(job):
     )
 
 
-def receipt(pages, author, sha):
-    marker = f"<!-- pr-supervisor:v1:{sha} -->"
+def prior_receipts(pages, author):
+    """Only trust the PR author's head-pinned advisory reviews."""
     for page in pages:
         for review in page:
+            sha = review.get("commit_id") or ""
             if (
                 (review.get("user") or {}).get("login") == author
-                and review["commit_id"] == sha
-                and marker in (review.get("body") or "")
                 and review.get("state") == "COMMENTED"
+                and re.fullmatch("[0-9a-f]{40}", sha)
+                and f"<!-- pr-supervisor:v1:{sha} -->" in (review.get("body") or "")
             ):
-                return review
-    return None
+                yield review
 
 
-def post(job, slug):
+def receipt(pages, author, sha):
+    return next(
+        (r for r in prior_receipts(pages, author) if r["commit_id"] == sha), None
+    )
+
+
+INLINE_LIMIT = 3
+SUMMARY_BYTES = 55_000
+
+
+def previous_findings(job, reviews, root):
+    # A missing local record cannot prove that a high-priority issue is new.
+    # Keep it visible in the receipt, without opening another thread.
+    seen = {}
+    for review in reviews:
+        if root is None:
+            return None
+        sha = review["commit_id"]
+        path = root / "jobs" / f"{job['repo']}-{job['number']}-{sha}.json"
+        try:
+            prior = json.loads(path.read_text())
+            if (
+                prior["head"] != sha
+                or prior["repo"] != job["repo"]
+                or prior["number"] != job["number"]
+                or prior["status"] not in ("posted", "clear")
+                or not prior.get("url")
+                or prior["url"] != review.get("html_url")
+            ):
+                return None
+            for item in prior["findings"]:
+                for key in finding_keys(item):
+                    seen[key] = min(item["severity"], seen.get(key, "P3"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+    return seen
+
+
+def finding_keys(item):
+    # Treat the same location or identical prose in the same file as a
+    # recurrence. An escalation can still earn a new inline thread.
+    path = item["path"]
+    return (path, item["line"]), (path, " ".join(item["detail"].casefold().split()))
+
+
+def split_findings(job, reviews, root):
+    seen = previous_findings(job, reviews, root)
+    inline, digest = [], []
+    for item in sorted(
+        job["findings"], key=lambda x: (x["severity"], x["path"], x["line"])
+    ):
+        urgent = item["severity"] in ("P0", "P1")
+        fresh = seen is not None and all(
+            seen.get(key, "P4") > item["severity"] for key in finding_keys(item)
+        )
+        if len(inline) < INLINE_LIMIT and (not reviews or (urgent and fresh)):
+            inline.append(item)
+        else:
+            digest.append(item)
+    return inline, digest
+
+
+def escape(text):
+    return "".join(
+        ("\\" + ch if ch in "\\[]*_<>~|!" or ch == chr(96) else ch) for ch in text
+    )
+
+
+def digest_text(items):
+    if not items:
+        return ""
+    items = sorted(items, key=lambda item: item["severity"])
+    # Paths are untrusted Git data. Keep them in a single literal code span.
+    rows = []
+    for item in items:
+        path = "".join(
+            (
+                ch
+                if ch.isprintable() and ch not in (chr(96), "@", "<", ">")
+                else f"\\u{ord(ch):04x}"
+            )
+            for ch in item["path"]
+        )
+        prefix = f"- **{item['severity']}** `{path}:{item['line']}` "
+        rows.append((prefix, escape(item["detail"])))
+    # Bound pathological multi-chunk reports without dropping findings.
+    budget = SUMMARY_BYTES
+    if sum(len((prefix + detail).encode()) for prefix, detail in rows) > budget:
+        budget //= len(rows)
+    lines = []
+    shortened = False
+    for prefix, detail in rows:
+        if len((prefix + detail).encode()) > budget:
+            if len(prefix.encode()) + 32 > budget:
+                raise r.Failure("finding location too long for review summary")
+            size = budget - len(prefix.encode()) - 3
+            detail = detail.encode()[:size].decode(errors="ignore").rstrip("\\") + "…"
+            shortened = True
+        lines.append(prefix + detail)
+    note = " · Shortened descriptions, full text in local job" if shortened else ""
+    urgent = sum(item["severity"] in ("P0", "P1") for item in items)
+    parts = [f"**Findings in this receipt ({len(rows)})**{note}"]
+    if urgent:
+        parts.append("\n".join(lines[:urgent]))
+    if urgent < len(lines):
+        count = len(lines) - urgent
+        parts.append(
+            f"<details><summary>P2/P3 findings ({count})</summary>\n\n"
+            + "\n".join(lines[urgent:])
+            + "\n\n</details>"
+        )
+    return "\n\n" + "\n\n".join(parts)
+
+
+def post(job, slug, *, root=None):
     number = job["number"]
     endpoint = f"repos/{slug}/pulls/{number}"
     sha = job["head"]
@@ -144,13 +258,11 @@ def post(job, slug):
     if existing := receipt(pages, author, sha):
         return existing["html_url"]
     providers = ", ".join(sorted({p.split(":")[0] for p in job["reviewers"]}))
+    reviews = list(prior_receipts(pages, author))
+    inline, digest = split_findings(job, reviews, root)
     comments = []
-    for item in job["findings"]:
-        # Escape Markdown and keep the severity label outside generated text.
-        detail = "".join(
-            ("\\" + ch if ch in "\\[]*_<>~|!" or ch == chr(96) else ch)
-            for ch in item["detail"]
-        )
+    for item in inline:
+        detail = escape(item["detail"])
         comments.append(
             dict(
                 path=item["path"],
@@ -159,14 +271,18 @@ def post(job, slug):
                 body=f"**{item['severity']}** " + detail,
             )
         )
-    if not comments and job.get("review_result") != "clear":
+    if not job["findings"] and job.get("review_result") != "clear":
         raise r.Failure("no findings to post")
     summary = f"CuttleCouncil automated review · {providers} · {sha[:12]}"
     body = dict(commit_id=sha, event="COMMENT")
     if comments:
         body["comments"] = comments
+    if job["findings"]:
+        summary += digest_text(digest)
         with tempfile.TemporaryDirectory() as cwd:
-            r.scan("\n".join(c["detail"] for c in job["findings"]), cwd)
+            texts = [item["detail"] for item in job["findings"]]
+            texts.extend(item["path"] for item in digest)
+            r.scan("\n".join(texts), cwd)
     else:
         summary = f"CuttleCouncil · {providers} reviewed `{sha[:12]}` · No actionable findings."
     scope = job.get("scope", {})

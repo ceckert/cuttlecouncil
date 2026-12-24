@@ -278,6 +278,117 @@ class Publish(unittest.TestCase):
             self.assertNotIn("@untrusted", rendered)
             self.assertNotIn("private", rendered)
 
+    def test_first_review_inline_budget_and_priority(self):
+        self.job["findings"] = [
+            dict(
+                self.job["findings"][0],
+                severity=level,
+                line=n,
+                detail=f"Concrete failure scenario number {n}.",
+            )
+            for n, level in enumerate(["P2", "P3", "P1", "P0", "P2"], 1)
+        ]
+        self.api.side_effect = [self.user, [[]], self.live, self.response]
+        s.publish.post(self.job, "example/widget")
+        body = self.api.call_args.args[1]
+        self.assertEqual([x["line"] for x in body["comments"]], [4, 3, 1])
+        self.assertIn("file:2", body["body"])
+        self.assertIn("file:5", body["body"])
+        self.assertIn("<details><summary>P2/P3 findings (2)", body["body"])
+        self.assertIn(f"<!-- pr-supervisor:v1:{self.sha} -->", body["body"])
+
+    def previous(self):
+        return dict(
+            user=self.user,
+            state="COMMENTED",
+            commit_id="a" * 40,
+            body="<!-- pr-supervisor:v1:" + "a" * 40 + " -->",
+            html_url="earlier",
+        )
+
+    def test_follow_up_preserves_all_findings_and_limits_new_threads(self):
+        prior = self.previous()
+        first = self.job["findings"][0] | dict(severity="P1")
+        old = dict(
+            self.job,
+            head=prior["commit_id"],
+            status="posted",
+            url="earlier",
+            findings=[first],
+        )
+        self.job["findings"] = [
+            first,
+            dict(first, line=20),  # moved
+            dict(first, line=4, severity="P2"),
+            *[
+                dict(first, line=n, detail=f"New failure scenario number {n}.")
+                for n in range(5, 10)
+            ],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "jobs").mkdir()
+            s.save(root / "jobs" / f"widget-7-{old['head']}.json", old)
+            self.api.side_effect = [self.user, [[], [prior]], self.live, self.response]
+            s.publish.post(self.job, "example/widget", root=root)
+            body = self.api.call_args.args[1]
+            self.assertEqual([x["line"] for x in body["comments"]], [5, 6, 7])
+            for n in (3, 20, 4, 8, 9):
+                self.assertIn(f"file:{n}\x60", body["body"])
+            self.assertNotIn("No actionable", body["body"])
+            self.job["findings"] = [dict(first, severity="P0")]
+            self.api.side_effect = [self.user, [[prior]], self.live, self.response]
+            s.publish.post(self.job, "example/widget", root=root)
+            self.assertEqual(self.api.call_args.args[1]["comments"][0]["line"], 3)
+
+    def test_missing_history_keeps_urgent_finding_in_receipt(self):
+        self.job["findings"][0]["severity"] = "P1"
+        self.job["skipped"] = [dict(role="regression")]
+        self.api.side_effect = [
+            self.user,
+            [[self.previous()]],
+            self.live,
+            self.response,
+        ]
+        s.publish.post(self.job, "example/widget")
+        body = self.api.call_args.args[1]
+        self.assertNotIn("comments", body)
+        self.assertIn("**P1**", body["body"])
+        self.assertIn("file:3", body["body"])
+        self.assertIn("Partial review", body["body"])
+        self.assertIn(f"<!-- pr-supervisor:v1:{self.sha} -->", body["body"])
+        self.assertNotIn("No actionable findings", body["body"])
+        self.assertIn("file", s.r.scan.call_args.args[0].splitlines())
+
+    def test_foreign_or_mismatched_marker_is_not_history(self):
+        prior = self.previous()
+        foreign = dict(prior, user={"login": "other"})
+        wrong = dict(prior, commit_id="d" * 40)
+        self.api.side_effect = [self.user, [[foreign, wrong]], self.live, self.response]
+        s.publish.post(self.job, "example/widget")
+        self.assertEqual(self.api.call_args.args[1]["comments"][0]["line"], 3)
+
+    def test_digest_bounds_and_escapes_untrusted_content(self):
+        items = [
+            dict(
+                path="@author/\x60\n<!--.py", line=i, severity="P2", detail="🔥" * 1400
+            )
+            for i in range(1, 76)
+        ]
+        text = s.publish.digest_text(items)
+        self.assertLess(len(text.encode()), 60000)
+        self.assertEqual(text.count("**P2**"), 75)
+        self.assertIn("Shortened", text)
+        self.assertNotIn("@author", text)
+        self.assertNotIn("<!--", text)
+
+    def test_digest_only_still_scanned_before_posting(self):
+        self.api.side_effect = [self.user, [[self.previous()]]]
+        s.r.scan.side_effect = s.r.SecurityHold("withheld")
+        with self.assertRaises(s.r.SecurityHold):
+            s.publish.post(self.job, "example/widget")
+        self.assertEqual(self.api.call_count, 2)
+
     def test_pinned_inline_comment(self):
         self.api.side_effect = [self.user, [[]], self.live, self.response]
         self.assertEqual(s.publish.post(self.job, "example/widget"), "url")
