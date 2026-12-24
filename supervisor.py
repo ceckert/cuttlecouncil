@@ -152,7 +152,10 @@ def inspect_pr(repo, job, config):
     slug = config["slugs"][repo]
     directory = config["repos"][repo]
     base = ensure_commits(slug, job["base"], job["head"], directory)
-    return base, planner.plan(base, job["head"], slug, repo=directory)
+    plan = planner.plan(base, job["head"], slug, repo=directory)
+    if config.get("planner") == "jev":
+        plan = planner.apply_jev(plan)
+    return base, plan
 
 
 def pass_record(review, trace, chunk, role, depth, context):

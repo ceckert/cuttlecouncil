@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 
 import publish
 import review as r
+import system_one
 
 TEST = re.compile(
     r"(^|/)(__tests__|tests?|specs?|e2e)/|(^|/)test_|[._-](test|spec)\.|Test\.[a-z]+$",
@@ -149,17 +150,9 @@ def assess(stats, diff, checks):
     if score >= 8:
         roles.append("resilience" if roles[-1] == "regression" else "regression")
 
-    def seat(role):
-        preferred = {"low": "agy", "medium": None, "high": "codex"}[depth]
-        if role == "regression":
-            preferred = "claude"
-        elif role == "resilience":
-            preferred = "agy" if len(roles) == 3 else "claude"
-        return dict(role=role, preferred=preferred)
-
     return dict(
         depth=depth,
-        seats=[seat(role) for role in roles],
+        seats=make_seats(roles, depth),
         reasons=reasons,
         files=len(files),
         changed_lines=churn,
@@ -168,6 +161,63 @@ def assess(stats, diff, checks):
         assertions_added=assertions,
         assertions_removed=removed,
         ci=checks,
+    )
+
+
+def make_seats(roles, depth):
+    def seat(role):
+        preferred = {"low": "agy", "medium": None, "high": "codex"}[depth]
+        if role == "regression":
+            preferred = "claude"
+        elif role == "resilience":
+            preferred = "agy" if len(roles) == 3 else "claude"
+        return dict(role=role, preferred=preferred)
+
+    return [seat(role) for role in roles]
+
+
+def jev_features(plan):
+    """Build anonymous allowlisted features from a planner result."""
+    ci = plan["ci"]
+    return {
+        "files": plan["files"],
+        "changed_lines": plan["changed_lines"],
+        "code_files": plan["code_files"],
+        "test_files": plan["test_files"],
+        "assertions_added": plan["assertions_added"],
+        "assertions_removed": plan["assertions_removed"],
+        "risks": [item for item in plan["reasons"] if item in RISKS],
+        "languages": [],
+        "patch_percent": ci["patch_percent"],
+        "ci_checks": ci["checks"],
+        "ci_failed": ci["failed"],
+        "ci_pending": ci["pending"],
+    }
+
+
+def apply_jev(plan, *, api_key=None, timeout=10, classify=None):
+    """Use TypeSafe Jev to set depth and seats, falling back cleanly on error."""
+    key = api_key if api_key is not None else system_one.read_api_key()
+    if not key:
+        return dict(plan, classifier=dict(backend="heuristic", fallback="no_key"))
+    fn = classify or system_one.classify
+    try:
+        pred = fn(jev_features(plan), api_key=key, timeout=timeout)
+    except Exception:
+        return dict(plan, classifier=dict(backend="heuristic", fallback="jev_error"))
+    return dict(
+        plan,
+        depth=pred["depth"],
+        seats=make_seats(pred["roles"], pred["depth"]),
+        reasons=list(plan["reasons"]) + ["jev:" + pred["model"]],
+        classifier=dict(
+            backend="jev",
+            model=pred["model"],
+            depth_confidence=pred.get("depth_confidence"),
+            needs_regression=pred["needs_regression"],
+            needs_resilience=pred["needs_resilience"],
+            risk_score=pred["risk_score"],
+        ),
     )
 
 

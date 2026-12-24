@@ -158,5 +158,56 @@ class Interfaces(unittest.TestCase):
             self.assertIn("🦑", dashboard.waybar(data)["text"])
 
 
+class JevPlanner(unittest.TestCase):
+    def test_apply_jev_sets_depth_and_seats(self):
+        base = planner.assess(
+            "10\t2\tapp.py\0",
+            "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n+x = 1\n",
+            dict(checks=3, failed=0, pending=0, patch_percent=90.0),
+        )
+        seen = {}
+
+        def fake_classify(features, *, api_key, timeout):
+            seen["features"] = features
+            seen["key"] = api_key
+            return dict(
+                model="jev-1.14.0",
+                depth="high",
+                depth_confidence=0.93,
+                needs_regression=0.81,
+                needs_resilience=0.72,
+                risk_score=1.7,
+                roles=["correctness", "regression", "resilience"],
+            )
+
+        out = planner.apply_jev(base, api_key="KEY", classify=fake_classify)
+        self.assertEqual(out["depth"], "high")
+        self.assertEqual(
+            [seat["role"] for seat in out["seats"]],
+            ["correctness", "regression", "resilience"],
+        )
+        self.assertEqual(out["classifier"]["backend"], "jev")
+        self.assertEqual(out["classifier"]["model"], "jev-1.14.0")
+        self.assertNotIn("app.py", json.dumps(seen["features"]))
+        self.assertEqual(seen["features"]["patch_percent"], 90.0)
+
+    def test_apply_jev_falls_back_on_missing_key_or_error(self):
+        base = planner.assess(
+            "2\t0\tdocs.md\0",
+            "",
+            dict(checks=1, failed=0, pending=0, patch_percent=None),
+        )
+        no_key = planner.apply_jev(base, api_key="")
+        self.assertEqual(no_key["depth"], base["depth"])
+        self.assertEqual(no_key["classifier"], dict(backend="heuristic", fallback="no_key"))
+
+        def boom(*a, **kw):
+            raise RuntimeError("timeout")
+
+        err = planner.apply_jev(base, api_key="KEY", classify=boom)
+        self.assertEqual(err["depth"], base["depth"])
+        self.assertEqual(err["classifier"], dict(backend="heuristic", fallback="jev_error"))
+
+
 if __name__ == "__main__":
     unittest.main()
