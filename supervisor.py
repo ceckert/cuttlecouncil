@@ -1076,6 +1076,28 @@ def matches_revision(pr, slug, author, number, sha):
     )
 
 
+def clear_provider_holds(state, target=None):
+    """Clear stale quota/cooldown holds so the next measure() rechecks live state.
+
+    Matches exact selection (e.g. 'claude:opus') or provider family ('claude').
+    Preserves score, latency, last_success, and blocked_reviews history.
+    """
+    cleared = []
+    for name, entry in state.items():
+        if not isinstance(entry, dict):
+            continue
+        if target and name != target and name.partition(":")[0] != target:
+            continue
+        changed = False
+        for key in ("until", "reason", "limit", "last_quota"):
+            if key in entry:
+                entry.pop(key, None)
+                changed = True
+        if changed:
+            cleared.append(name)
+    return cleared
+
+
 def diagnose(config, number, sha):
     """Bounded, read-only evidence for a copied handoff. No provider or job writes."""
     if not re.fullmatch("[1-9][0-9]{0,11}", number) or not re.fullmatch(
@@ -1395,6 +1417,7 @@ def main():
             "feedback",
             "doctor",
             "quota",
+            "recheck",
         ],
     )
     p.add_argument("values", nargs="*")
@@ -1528,8 +1551,14 @@ def main():
             preview_chunks=len(r.number_patch(selected.decode())),
         )
         print(json.dumps(dict(plan, follow_up_preview=preview), indent=2))
-    elif action == "quota":
+    elif action in ("quota", "recheck"):
         state = load(ROOT / "routing.json") if (ROOT / "routing.json").exists() else {}
+        recheck = action == "recheck" or "recheck" in args.values
+        if recheck:
+            target = next((v for v in args.values if v != "recheck"), None)
+            cleared = clear_provider_holds(state, target)
+            if cleared:
+                save(ROOT / "routing.json", state)
         with tempfile.TemporaryDirectory() as cwd:
             signals = routing.measure(config, state, cwd)
             save(ROOT / "quota.json", dict(time=time.time(), providers=signals))
