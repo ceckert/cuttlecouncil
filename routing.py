@@ -476,6 +476,10 @@ def reserve(
     raise Deferred("no eligible subscription available")
 
 
+def prompt_digest(scope, effort, prompt):
+    return hashlib.sha256((scope + "\0" + effort + "\0" + prompt).encode()).hexdigest()
+
+
 def dispatch(
     config,
     root,
@@ -500,9 +504,7 @@ def dispatch(
     pool = [p for p in config["providers"] if p.split(":")[0] not in excluded]
     if not pool:
         raise Deferred("no distinct provider available")
-    digest = hashlib.sha256(
-        (scope + "\0" + effort + "\0" + prompt).encode()
-    ).hexdigest()
+    digest = prompt_digest(scope, effort, prompt)
     recovery = None
     if claimed is None:
         claimed = set()

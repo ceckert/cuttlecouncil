@@ -389,6 +389,19 @@ class Publish(unittest.TestCase):
             s.publish.post(self.job, "example/widget")
         self.assertEqual(self.api.call_count, 2)
 
+    def test_verified_reuse_is_visible_on_partial_receipt(self):
+        self.job.update(
+            reuse=dict(baseline="a" * 40, chunks=[1], passes=2),
+            chunks=2,
+            skipped=[dict(role="regression")],
+        )
+        self.api.side_effect = [self.user, [[]], self.live, self.response]
+        s.publish.post(self.job, "example/widget")
+        body = self.api.call_args.args[1]["body"]
+        self.assertIn("Reused 2 verified clean passes on 1/2 unchanged chunks", body)
+        self.assertIn("Partial review", body)
+        self.assertIn(f"<!-- pr-supervisor:v1:{self.sha} -->", body)
+
     def test_pinned_inline_comment(self):
         self.api.side_effect = [self.user, [[]], self.live, self.response]
         self.assertEqual(s.publish.post(self.job, "example/widget"), "url")

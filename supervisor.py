@@ -190,6 +190,57 @@ def pass_record(review, trace, chunk, role, depth, context):
     )
 
 
+def chunk_scope(slug, job):
+    # Keep ordinary retry caching head-local. A cross-head hit must prove its
+    # origin independently, never fall through to a global prompt cache.
+    return json.dumps(
+        [
+            slug,
+            job["number"],
+            job["head"],
+            job["base"],
+            job["merge_base"],
+            job["policy"],
+        ]
+    )
+
+
+def verified_panel(prior, panel, slug, plan, prompt, index, context):
+    """Reconstruct every clean pass from its original evidence-checked cache."""
+    results = []
+    try:
+        for seat, entry in zip(plan["seats"], panel, strict=True):
+            digest = routing.prompt_digest(
+                chunk_scope(slug, prior),
+                plan["depth"],
+                planner.instruction(plan, seat) + prompt,
+            )
+            path = ROOT / (digest + ".review.json")
+            if path.is_symlink() or entry["digest"] != digest:
+                return None
+            answer = load(path)
+            if (
+                answer["evidence_checked"] is not True
+                or not isinstance(answer["metadata"], dict)
+                or answer["findings"] != []
+                or not re.fullmatch("[0-9a-f]{64}", answer["attempt_id"])
+                or entry
+                != pass_record(
+                    answer,
+                    dict(digest=digest, cached=False),
+                    index,
+                    seat["role"],
+                    plan["depth"],
+                    context,
+                )
+            ):
+                return None
+            results.append(answer)
+    except (OSError, TypeError, ValueError, KeyError, AttributeError):
+        return None
+    return results
+
+
 def handle_pr(repo, job, config, guard=None, report=None):
     head = job["head"]
     base, plan = inspect_pr(repo, job, config)
@@ -222,6 +273,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
     if report:
         report(stage="Scanning patch")
     findings = {}
+    job.pop("reuse", None)
     job.update(policy=followup.policy(config, repo), complete=False)
 
     lock = threading.Lock()
@@ -258,14 +310,45 @@ def handle_pr(repo, job, config, guard=None, report=None):
         slug = config["slugs"][repo]
         trust = config.get("coverage")
         job["context"] = context_index.build(
-            directory, slug, head, prepared, cwd,
+            directory,
+            slug,
+            head,
+            prepared,
+            cwd,
             trust.get(slug) if isinstance(trust, dict) else None,
         )
+        multi = config.get("incremental") and len(parts) > 1
+        scope = chunk_scope(slug, job) if multi else slug
+        instructions = followup.chunk_plan(plan) if multi else plan
+        baseline = None
+        if multi and b"Subproject commit " not in prepared[1]:
+            baseline = followup.reusable_baseline(ROOT, config, job)
         for index, (prompt, anchors) in enumerate(parts, 1):
             seats = plan["seats"]
             context = hashlib.sha256(
                 (config["slugs"][repo] + "\0" + prompt).encode()
             ).hexdigest()
+            panel = followup.unchanged_panel(baseline, index, prompt, anchors)
+            if panel:
+                prior = baseline[0]
+                answers = verified_panel(
+                    prior, panel, slug, instructions, prompt, index, context
+                )
+                if answers:
+                    if guard:
+                        guard()
+                    info = job.setdefault(
+                        "reuse", dict(baseline=prior["head"], chunks=[], passes=0)
+                    )
+                    info["chunks"].append(index)
+                    info["passes"] += len(answers)
+                    for entry, answer in zip(panel, answers):
+                        job["passes"].append(dict(entry, cached=True))
+                        job["reviewers"].append(entry["provider"])
+                        job["models"].append(
+                            dict(answer["metadata"], chunk=index, role=entry["role"])
+                        )
+                    continue
             claimed = set()
             timings = [{} for _ in seats]
             traces = [{} for _ in seats]
@@ -291,7 +374,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
                     result = routing.dispatch(
                         config,
                         ROOT,
-                        planner.instruction(plan, seat) + prompt,
+                        planner.instruction(instructions, seat) + prompt,
                         private,
                         save,
                         guard=(
@@ -308,7 +391,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
                         preferred=seat["preferred"],
                         claimed=claimed,
                         anchors=anchors,
-                        scope=config["slugs"][repo],
+                        scope=scope,
                         notify=lambda message: notify(config, message),
                     )
                 with lock:
@@ -442,6 +525,7 @@ def result(config, repo, number):
             security=job.get("security"),
             skipped=job.get("skipped", []),
             scope=job.get("scope"),
+            reuse=job.get("reuse"),
             complete=job.get("complete", False),
             waiting_for_ci=job["status"] == "queued"
             and not job.get("retry_pending")
