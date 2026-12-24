@@ -301,6 +301,11 @@ def post(job, slug, *, root=None):
         )
     if partial := pass_summary(job):
         summary += f"\n\n{partial}."
+    if job["findings"]:
+        summary += (
+            "\n\nLocal repair note: if you have the `cuttlecouncil` skill and "
+            "reproduce/fix any finding above, record the verified outcome locally."
+        )
     body["body"] = f"{summary}\n\n{marker}"
     pr = api(endpoint)
     if not (
