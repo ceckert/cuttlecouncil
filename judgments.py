@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 
 HEX = re.compile(r"[a-f0-9]{64}")
+SHA = re.compile(r"[a-f0-9]{40}")
+TRUSTED_SOURCES = ("owner", "verified_repro")
 LABELS = {
     "finding": ("confirmed", "incorrect", "duplicate", "deferred", "unknown"),
     "audit": ("caught", "missed", "clean", "false-alert", "unknown"),
@@ -50,7 +52,59 @@ def history(root):
 
 
 def latest(events):
-    return {e["id"]: e for e in events if e["source"] == "owner"}
+    return {e["id"]: e for e in events if e["source"] in TRUSTED_SOURCES}
+
+
+def record_repro(
+    root, key, label, before_sha, after_sha, before_exit, after_exit, command_sha256
+):
+    """Record objective failing-before/passing-after proof. Never overrides an owner grade."""
+    if not HEX.fullmatch(key):
+        raise ValueError("expected a full local observation or audit ID")
+    if not SHA.fullmatch(before_sha) or not SHA.fullmatch(after_sha):
+        raise ValueError("expected 40-character lowercase hex commit SHAs")
+    if before_sha == after_sha:
+        raise ValueError("before_sha and after_sha must differ")
+    if not HEX.fullmatch(command_sha256):
+        raise ValueError("expected a 64-character lowercase hex command digest")
+    b_exit, a_exit = int(before_exit), int(after_exit)
+    if label in ("confirmed", "caught") and (b_exit == 0 or a_exit != 0):
+        raise ValueError("proof must fail before (nonzero) and pass after (0)")
+    with (root / "judgments.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        target = next((t for t in identities(records(root)) if t[0] == key), None)
+        if target is None:
+            raise ValueError("unknown or reused observation")
+        kind = target[1]
+        if label not in LABELS[kind] or label not in ("confirmed", "caught", "missed"):
+            raise ValueError("invalid verified_repro label for " + kind)
+        events = history(root)
+        old = latest(events).get(key, {})
+        if old.get("source") == "owner":
+            raise ValueError("cannot override an explicit owner decision")
+        event = dict(
+            id=key,
+            kind=kind,
+            label=label,
+            source="verified_repro",
+            revision=len(events) + 1,
+            time=int(time.time()),
+            supersedes=old.get("revision"),
+            proof=dict(
+                before_sha=before_sha,
+                after_sha=after_sha,
+                before_exit=b_exit,
+                after_exit=a_exit,
+                command_sha256=command_sha256,
+            ),
+        )
+        events.append(event)
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as staging:
+            json.dump(dict(version=1, events=events), staging)
+            staging.flush()
+            os.fsync(staging.fileno())
+        Path(staging.name).replace(root / "judgments.json")
+        return event
 
 
 def save(root, key, label, *, revision=None):
@@ -174,6 +228,8 @@ def command(root, args):
         return save(root, args[1], args[2])
     if len(args) == 5 and args[0] == "grade" and args[4] == "confirm":
         return save(root, args[1], args[2], revision=args[3])
+    if len(args) == 8 and args[0] == "record-repro":
+        return record_repro(root, *args[1:])
     raise ValueError(
-        "feedback list | inspect ID | history ID | suggest ID LABEL | grade ID LABEL REVISION confirm"
+        "feedback list | inspect ID | history ID | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
     )

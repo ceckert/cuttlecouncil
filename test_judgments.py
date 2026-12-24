@@ -102,3 +102,28 @@ class Judgments(unittest.TestCase):
         cache.write_text(json.dumps(answer))
         with self.assertRaises(ValueError):
             self.call("inspect", key)
+
+    def test_verified_repro_records_proof_and_never_overrides_owner(self):
+        before, after = "1" * 40, "2" * 40
+        cmd_sha = "3" * 64
+        # Reject invalid proof outcomes and identical SHAs.
+        with self.assertRaises(ValueError):
+            self.call("record-repro", self.obs, "confirmed", before, after, "0", "0", cmd_sha)
+        with self.assertRaises(ValueError):
+            self.call("record-repro", self.obs, "confirmed", before, after, "1", "1", cmd_sha)
+        with self.assertRaises(ValueError):
+            self.call("record-repro", self.obs, "confirmed", before, before, "1", "0", cmd_sha)
+
+        event = self.call(
+            "record-repro", self.obs, "confirmed", before, after, "1", "0", cmd_sha
+        )
+        self.assertEqual(event["source"], "verified_repro")
+        self.assertEqual(event["label"], "confirmed")
+        self.assertEqual(event["proof"]["before_exit"], 1)
+        self.assertEqual(event["proof"]["after_exit"], 0)
+        self.assertEqual(j.latest(j.history(self.root))[self.obs]["label"], "confirmed")
+
+        # An explicit owner decision takes precedence and cannot be overridden.
+        self.call("grade", self.obs, "incorrect", str(event["revision"]), "confirm")
+        with self.assertRaises(ValueError):
+            self.call("record-repro", self.obs, "confirmed", before, after, "1", "0", cmd_sha)
