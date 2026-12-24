@@ -98,6 +98,25 @@ class Reuse(unittest.TestCase):
                 old, new = deepcopy((self.prior, self.current))
                 (old if target == "old" else new)["plan"]["ci"][field] = value
                 self.assertIsNone(self.baseline(old, new))
+
+    def test_allows_changed_chunk_count_and_matches_shifted_panel(self):
+        shifted = deepcopy(self.current)
+        shifted["chunks"] = 3
+        base = self.baseline(self.prior, shifted)
+        self.assertIsNotNone(base)
+        panels = s.followup.unchanged_panels(
+            base, 3, "diff --git a/kept.py b/kept.py\n+ok\n", {("kept.py", 1): "ok"}
+        )
+        self.assertEqual([p[0]["chunk"] for p in panels], [1, 2])
+        self.assertEqual(
+            s.followup.unchanged_panels(
+                base,
+                3,
+                "diff --git a/changed.py b/changed.py\n+no\n",
+                {("changed.py", 1): "no"},
+            ),
+            [],
+        )
         for key, value in (
             ("depth", "medium"),
             ("changed_lines", 299),

@@ -228,7 +228,7 @@ def verified_panel(prior, panel, slug, plan, prompt, index, context):
                 != pass_record(
                     answer,
                     dict(digest=digest, cached=False),
-                    index,
+                    entry["chunk"],
                     seat["role"],
                     plan["depth"],
                     context,
@@ -328,27 +328,33 @@ def handle_pr(repo, job, config, guard=None, report=None):
             context = hashlib.sha256(
                 (config["slugs"][repo] + "\0" + prompt).encode()
             ).hexdigest()
-            panel = followup.unchanged_panel(baseline, index, prompt, anchors)
-            if panel:
+            panels = followup.unchanged_panels(baseline, index, prompt, anchors)
+            matched = None
+            for panel in panels:
                 prior = baseline[0]
                 answers = verified_panel(
                     prior, panel, slug, instructions, prompt, index, context
                 )
                 if answers:
-                    if guard:
-                        guard()
-                    info = job.setdefault(
-                        "reuse", dict(baseline=prior["head"], chunks=[], passes=0)
+                    matched = (panel, answers)
+                    break
+            if matched:
+                panel, answers = matched
+                prior = baseline[0]
+                if guard:
+                    guard()
+                info = job.setdefault(
+                    "reuse", dict(baseline=prior["head"], chunks=[], passes=0)
+                )
+                info["chunks"].append(index)
+                info["passes"] += len(answers)
+                for entry, answer in zip(panel, answers):
+                    job["passes"].append(dict(entry, chunk=index, cached=True))
+                    job["reviewers"].append(entry["provider"])
+                    job["models"].append(
+                        dict(answer["metadata"], chunk=index, role=entry["role"])
                     )
-                    info["chunks"].append(index)
-                    info["passes"] += len(answers)
-                    for entry, answer in zip(panel, answers):
-                        job["passes"].append(dict(entry, cached=True))
-                        job["reviewers"].append(entry["provider"])
-                        job["models"].append(
-                            dict(answer["metadata"], chunk=index, role=entry["role"])
-                        )
-                    continue
+                continue
             claimed = set()
             timings = [{} for _ in seats]
             traces = [{} for _ in seats]
