@@ -302,6 +302,50 @@ class Shadow(unittest.TestCase):
                     self.assertEqual(s.load(s.CONFIG)["classifier"], mode)
         self.run.assert_not_called()
 
+    def test_jev_shadow_opt_in_and_isolated_from_gemini(self):
+        fake_pred = dict(
+            model="jev-1.14.0",
+            depth="high",
+            depth_confidence=0.92,
+            needs_regression=0.71,
+            needs_resilience=0.45,
+            risk_score=1.4,
+            roles=["correctness", "regression"],
+        )
+        with (
+            patch.object(shadow.system_one, "read_api_key", return_value="KEY"),
+            patch.object(
+                shadow.system_one, "classify", return_value=fake_pred
+            ) as mock_jev,
+        ):
+            s.tick(self.config)
+            mock_jev.assert_not_called()
+            self.assertFalse((self.root / "shadow" / ("jev-" + self.path.name)).exists())
+
+            self.output.unlink()
+            cfg = self.config | dict(shadow_jev=True)
+            s.save(s.CONFIG, cfg)
+            s.tick(cfg)
+            mock_jev.assert_called_once()
+            sent = mock_jev.call_args.args[0]
+            self.assertEqual(sent["files"], 2)
+            self.assertEqual(sent["languages"], ["go"])
+            self.assertEqual(sent["risks"], ["access_control"])
+            self.assertNotIn("PRIVATE", json.dumps(sent))
+            jev_path = self.root / "shadow" / ("jev-" + self.path.name)
+            self.assertTrue(jev_path.exists())
+            rep = shadow.report(self.root)
+            self.assertEqual(rep["compared"], 1)
+            self.assertEqual(rep["jev"]["compared"], 1)
+            self.assertEqual(rep["jev"]["different"], 1)
+            self.assertEqual(rep["jev"]["outcomes"]["predicted"], 1)
+
+        # Recent jev-*.json must not block Gemini's INTERVAL check for another PR.
+        self.output.unlink()
+        self.assertIsNotNone(
+            shadow.choose(self.root, self.config, ([self.path], {"reef": 0}))
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

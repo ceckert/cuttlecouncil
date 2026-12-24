@@ -8,6 +8,7 @@ import time
 
 import review as r
 import routing
+import system_one
 
 MODEL = "gemini-helium-low"
 VERSION = 1
@@ -202,7 +203,11 @@ def choose(root, config, snapshot):
         if key.startswith("agy:") and entry.get("until", 0) > now:
             return
     folder = root / "shadow"
-    if any(now - f.stat().st_mtime < INTERVAL for f in folder.glob("*.json")):
+    if any(
+        now - f.stat().st_mtime < INTERVAL
+        for f in folder.glob("*.json")
+        if not f.name.startswith("jev-")
+    ):
         return
     candidates = []
     for path in valid_heads:
@@ -324,6 +329,7 @@ def sample(root, config, path, job, prs, save, started):
         except (r.Failure, ValueError, OSError, TypeError, AttributeError, KeyError):
             record.update(status="rejected")
         save(output, dict(record, seconds=round(time.monotonic() - started, 2)))
+        sample_jev(root, config, path, job, data, baseline, save)
 
 
 def idle(root, config, snapshot, prs, save):
@@ -343,11 +349,75 @@ def idle(root, config, snapshot, prs, save):
         print("Shadow sample skipped", flush=True)
 
 
+def jev_features(job, data):
+    """Build anonymous allowlisted features from validated shadow data."""
+    groups = data["groups"]
+    ci = job["plan"]["ci"]
+    return {
+        "files": sum(g["files"] for g in groups),
+        "changed_lines": sum(g["changed_lines"] for g in groups),
+        "code_files": sum(max(0, g["files"] - g["tests"]) for g in groups),
+        "test_files": sum(g["tests"] for g in groups),
+        "assertions_added": sum(g["assertions"] for g in groups),
+        "assertions_removed": 0,
+        "risks": sorted(data["hints"]),
+        "languages": sorted({g["language"] for g in groups}),
+        "patch_percent": ci.get("patch_percent"),
+        "ci_checks": data["ci"]["checks"],
+        "ci_failed": data["ci"]["failed"],
+        "ci_pending": data["ci"]["pending"],
+    }
+
+
+def sample_jev(root, config, path, job, data, baseline, save):
+    """Best-effort opt-in shadow prediction via TypeSafe Jev. Never affects routing."""
+    if not config.get("shadow_jev"):
+        return
+    key = system_one.read_api_key()
+    if not key:
+        return
+    output = root / "shadow" / ("jev-" + path.name)
+    if output.exists():
+        return
+    output.parent.mkdir(mode=0o700, exist_ok=True)
+    t0 = time.monotonic()
+    record = dict(
+        version=VERSION,
+        head=job["head"],
+        base=job["base"],
+        baseline=baseline,
+        time=int(time.time()),
+        status="started",
+    )
+    try:
+        pred = system_one.classify(jev_features(job, data), api_key=key, timeout=10)
+        record.update(status="predicted", model=pred["model"], prediction=pred)
+    except Exception:
+        record.update(status="error")
+    record["seconds"] = round(time.monotonic() - t0, 3)
+    save(output, record)
+
+
 def report(root):
     counts = Counter()
     compared = different = 0
+    jev_counts = Counter()
+    jev_compared = jev_different = 0
     for path in (root / "shadow").glob("*.json"):
         row = routing.read_state(path)
+        if path.name.startswith("jev-"):
+            status = row.get("status")
+            if status:
+                jev_counts[status] += 1
+            pred = row.get("prediction") or {}
+            base = row.get("baseline") or {}
+            if status == "predicted" and pred.get("depth") and base.get("depth"):
+                jev_compared += 1
+                if pred["depth"] != base["depth"] or set(pred.get("roles", [])) != set(
+                    base.get("roles", [])
+                ):
+                    jev_different += 1
+            continue
         counts[row["status"]] += 1
         if row["status"] != "predicted":
             continue
@@ -359,4 +429,12 @@ def report(root):
             or set(group["roles"]) != set(baseline["roles"])
             for group in predictions
         )
-    return dict(model=MODEL, outcomes=counts, compared=compared, different=different)
+    out = dict(model=MODEL, outcomes=counts, compared=compared, different=different)
+    if jev_counts:
+        out["jev"] = dict(
+            model=system_one.DEFAULT_MODEL,
+            outcomes=jev_counts,
+            compared=jev_compared,
+            different=jev_different,
+        )
+    return out
