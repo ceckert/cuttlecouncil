@@ -5,6 +5,10 @@ Only anonymous structural features from the planner/shadow allowlist are sent.
 """
 
 import json
+import os
+import ssl
+import subprocess
+import sys
 import urllib.request
 
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
@@ -54,6 +58,29 @@ QUESTIONS = {
         ],
     },
 }
+
+
+KEYCHAIN_SERVICE = "cuttlecouncil-typesafe"
+
+
+def read_api_key():
+    """Read TypeSafe API key from env or macOS Keychain without logging it."""
+    for name in ("TYPESAFE_API_KEY", "SYSTEM_ONE_API_KEY"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    if sys.platform == "darwin":
+        user = os.environ.get("USER", "")
+        if user:
+            res = subprocess.run(
+                ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", user, "-w"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+    return ""
 
 
 def build_state(features):
@@ -140,6 +167,9 @@ def classify(
         },
         method="POST",
     )
-    with opener(req, timeout=timeout) as resp:
+    open_kwargs = {"timeout": timeout}
+    if opener is urllib.request.urlopen and os.path.isfile("/etc/ssl/cert.pem"):
+        open_kwargs["context"] = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+    with opener(req, **open_kwargs) as resp:
         raw = json.loads(resp.read().decode("utf-8"))
     return parse_response(raw)
