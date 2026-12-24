@@ -346,6 +346,47 @@ class Shadow(unittest.TestCase):
             shadow.choose(self.root, self.config, ([self.path], {"reef": 0}))
         )
 
+    def test_jev_only_backend_skips_gemini_and_agy_gates(self):
+        fake_pred = dict(
+            model="jev-1.14.0",
+            depth="high",
+            depth_confidence=0.95,
+            needs_regression=0.82,
+            needs_resilience=0.71,
+            risk_score=1.6,
+            roles=["correctness", "regression", "resilience"],
+        )
+        cfg = self.config | dict(
+            providers=["codex"],
+            shadow_backend="jev",
+        )
+        s.save(s.CONFIG, cfg)
+        s.save(
+            self.root / "routing.json",
+            {"agy:gemini-helium-medium": {"until": time.time() + 500}},
+        )
+        with (
+            patch.object(shadow.system_one, "read_api_key", return_value="KEY"),
+            patch.object(
+                shadow.system_one, "classify", return_value=fake_pred
+            ) as mock_jev,
+        ):
+            s.tick(cfg)
+            mock_jev.assert_called_once()
+            self.run.assert_not_called()
+            self.auth.assert_not_called()
+            self.usage.assert_not_called()
+            self.assertFalse(self.output.exists())
+            jev_path = self.root / "shadow" / ("jev-" + self.path.name)
+            self.assertTrue(jev_path.exists())
+            # One prediction per PR revision.
+            s.tick(cfg)
+            mock_jev.assert_called_once()
+            rep = shadow.report(self.root)
+            self.assertEqual(rep["compared"], 0)
+            self.assertEqual(rep["jev"]["compared"], 1)
+            self.assertEqual(rep["jev"]["different"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

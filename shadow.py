@@ -170,6 +170,13 @@ def remaining(deadline):
     return left
 
 
+def backend(config):
+    value = config.get("shadow_backend")
+    if value in ("gemini", "jev", "both"):
+        return value
+    return "both" if config.get("shadow_jev") else "gemini"
+
+
 def enabled_provider(config):
     return any(p.startswith("agy:gemini-") for p in config["providers"])
 
@@ -191,19 +198,25 @@ def eligible(job, config, now):
 def choose(root, config, snapshot):
     valid_heads, health = snapshot
     now = time.time()
+    mode = backend(config)
+    jev_only = mode == "jev"
     if (
-        not enabled_provider(config)
+        (not jev_only and not enabled_provider(config))
         or config.get("classifier") != "shadow"
         or any(type(health.get(repo)) is not int for repo in config["repos"])
         or (root / "paused").exists()
         or any((root / "retry-requests").glob("*.json"))
     ):
         return
-    for key, entry in routing.read_state(root / "routing.json").items():
-        if key.startswith("agy:") and entry.get("until", 0) > now:
+    if jev_only:
+        if not system_one.read_api_key():
             return
+    else:
+        for key, entry in routing.read_state(root / "routing.json").items():
+            if key.startswith("agy:") and entry.get("until", 0) > now:
+                return
     folder = root / "shadow"
-    if any(
+    if not jev_only and any(
         now - f.stat().st_mtime < INTERVAL
         for f in folder.glob("*.json")
         if not f.name.startswith("jev-")
@@ -214,9 +227,10 @@ def choose(root, config, snapshot):
         job = routing.read_state(path)
         if job.get("status") in ("running", "queued", "pending-post", "waiting"):
             return
+        target = folder / (("jev-" + path.name) if jev_only else path.name)
         if (
             eligible(job, config, now)
-            and not (folder / path.name).exists()
+            and not target.exists()
             and path.stem == f"{job['repo']}-{job['number']}-{job['head']}"
         ):
             candidates.append((job["updated"], path, job))
@@ -337,10 +351,21 @@ def idle(root, config, snapshot, prs, save):
     started = time.monotonic()
     try:
         candidate = choose(root, config, snapshot)
-        if not candidate or not routing.try_shadow():
+        if not candidate:
+            return
+        _, path, job = candidate
+        if backend(config) == "jev":
+            data = features(job)
+            plan = job["plan"]
+            baseline = dict(
+                roles=[seat["role"] for seat in plan["seats"]], depth=plan["depth"]
+            )
+            if valid(baseline["roles"], many(ROLES)):
+                sample_jev(root, config, path, job, data, baseline, save, force=True)
+            return
+        if not routing.try_shadow():
             return
         try:
-            _, path, job = candidate
             sample(root, config, path, job, prs, save, started)
         finally:
             routing.end_shadow()
@@ -369,9 +394,9 @@ def jev_features(job, data):
     }
 
 
-def sample_jev(root, config, path, job, data, baseline, save):
+def sample_jev(root, config, path, job, data, baseline, save, *, force=False):
     """Best-effort opt-in shadow prediction via TypeSafe Jev. Never affects routing."""
-    if not config.get("shadow_jev"):
+    if not force and backend(config) not in ("both", "jev"):
         return
     key = system_one.read_api_key()
     if not key:
