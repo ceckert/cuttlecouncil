@@ -373,6 +373,16 @@ exit 42""",
         self.cli("approve-source", f"widget-1-{job['head']}", success=False)
         self.assertFalse((self.root / "calls").exists())
 
+    def test_declaration_files_require_inspection_not_hard_hold(self):
+        import review as r
+
+        for name in ("setup-secrets.d.mts", "setup-secrets.d.cts"):
+            self.assertEqual(r.source_paths([name]), [name])
+        with self.assertRaises(r.SecurityHold):
+            r.source_paths(["secrets.json"])
+        with self.assertRaises(r.SecurityHold):
+            r.source_paths(["credentials.yaml"])
+
     def test_submodule_pointer_no_checkout(self):
         self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},platform")
         self.git("commit", "-m", "pin")
