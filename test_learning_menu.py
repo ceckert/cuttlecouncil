@@ -18,7 +18,7 @@ class LearningMenu(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "jobs").mkdir()
         self.config = dict(
-            providers=[], slugs={"reef": "demo/reef"}, classifier="shadow"
+            providers=[], slugs={"reef": "demo/reef"}, planner="jev"
         )
         self.key = "e" * 64
         self.attempt = dict(
@@ -74,7 +74,8 @@ class LearningMenu(unittest.TestCase):
         judgments.command(self.root, ["suggest", self.key, "confirmed"])
         data = d.snapshot(self.root, self.config)
         self.assertEqual(data["performance"]["scores"][0]["precision"], "—")
-        self.assertTrue(data["learning"]["shadow"])
+        self.assertEqual(data["learning"]["planner"], "jev")
+        self.assertIn("jev", data["learning"])
         self.assertEqual(data["learning"]["totals"], dict(finding=1, audit=1, graded=0))
         self.assertIn("coverage 0%", data["history"][0]["decision"])
         (item,) = data["learning"]["finding"]
@@ -95,7 +96,8 @@ class LearningMenu(unittest.TestCase):
         self.assertEqual(score["graded"], 1)
         self.assertEqual(score["latency"], "32s")
         self.assertEqual(score["recall"], "—")
-        self.assertIn("Learning", d.waybar(data)["tooltip"])
+        self.assertIn("Routing · Jev", d.waybar(data)["tooltip"])
+        self.assertIn("Grades ·", d.waybar(data)["tooltip"])
         self.assertIn("1/2 passes", d.render(data))
 
     def test_bounded_samples_keep_audits_and_filter_unregistered_repos(self):

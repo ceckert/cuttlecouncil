@@ -23,7 +23,17 @@ struct Snapshot: Decodable, Sendable {
                 id.count == 64 && id.allSatisfy { "0123456789abcdef".contains($0) }
             }
         }
-        let shadow: Bool
+        struct JevDepth: Decodable, Sendable {
+            let total, findings, clear: Int
+        }
+        struct Jev: Decodable, Sendable {
+            let decisions: Int
+            let fallbacks: [String: Int]
+            let avg_risk_score: Double?
+            let by_depth: [String: JevDepth]
+        }
+        let planner: String?
+        let jev: Jev?
         let totals: [String: Int]
         let finding, audit, graded: [Item]
     }
@@ -667,38 +677,34 @@ private struct GradeCard: View {
 private struct LearningView: View {
     let data: Snapshot.Learning
     @State private var section = "finding"
-    @State private var comparing = false
-    @State private var comparison: String?
-
-    private func compare() async {
-        struct Report: Decodable {
-            let compared, different: Int
-            let outcomes: [String: Int]
-        }
-        comparing = true
-        defer { comparing = false }
-        do {
-            let result = try await Supervisor().run("classifier", ["report"])
-            let report = try JSONDecoder().decode(Report.self, from: result)
-            let abstained = report.outcomes["abstain"] ?? 0
-            let timeout = report.outcomes["timeout"] ?? 0
-            comparison = "\(report.different) of \(report.compared) compared plans differed · \(abstained) abstentions · \(timeout) timeouts. Differences do not establish accuracy."
-        } catch {
-            comparison = "Comparison history unavailable."
-        }
-    }
-
 
     var body: some View {
         let rows = section == "finding" ? data.finding : section == "audit" ? data.audit : data.graded
+        let isJev = data.planner == "jev"
         VStack(alignment: .leading, spacing: 7) {
-            Label(data.shadow ? "Classifier in shadow mode" : "Classifier off", systemImage: "eye")
-                .font(.headline)
-            Text("Grades stay local. Production routing remains unchanged.")
-            Button(comparing ? "Reading comparisons…" : "Compare all shadow plans") {
-                Task { await compare() }
-            }.controlSize(.small).disabled(comparing)
-            if let comparison { Text(comparison).foregroundStyle(.secondary) }
+            Label(
+                isJev ? "Jev routing active" : "Heuristic routing",
+                systemImage: isJev ? "bolt.circle" : "slider.horizontal.3"
+            )
+            .font(.headline)
+            if isJev, let jev = data.jev {
+                let fallbacks = jev.fallbacks.values.reduce(0, +)
+                let avg = jev.avg_risk_score.map { String(format: "%.2f", $0) } ?? "—"
+                let high = jev.by_depth["high"]
+                let med = jev.by_depth["medium"]
+                let low = jev.by_depth["low"]
+                Text("\(jev.decisions) decisions · \(fallbacks) fallbacks · avg risk \(avg)")
+                    .monospacedDigit()
+                Text(
+                    "high \(high?.total ?? 0) (\(high?.findings ?? 0) findings) · "
+                    + "med \(med?.total ?? 0) (\(med?.findings ?? 0) findings) · "
+                    + "low \(low?.total ?? 0)"
+                )
+                .foregroundStyle(.secondary).monospacedDigit()
+            } else {
+                Text("Enable \"planner\": \"jev\" in settings.json to route with TypeSafe Jev.")
+                    .foregroundStyle(.secondary)
+            }
             Picker("Evidence", selection: $section) {
                 Text("Findings").tag("finding")
                 Text("Audits").tag("audit")
@@ -706,12 +712,6 @@ private struct LearningView: View {
             }.pickerStyle(.segmented).labelsHidden()
             Text("Showing \(rows.count) of \(data.totals[section] ?? 0) · last 100 jobs")
                 .foregroundStyle(.secondary).monospacedDigit()
-            if !rows.isEmpty {
-                Text(section == "audit"
-                     ? "Find this audit ID in feedback list. Check the pass against a known defect or clean control before grading."
-                     : "Verify the evidence in a private terminal. Copied commands and IDs can sync across devices.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
         }.font(.caption)
         if rows.isEmpty {
             Label("No items in this section", systemImage: "tray").foregroundStyle(.secondary)
@@ -776,7 +776,7 @@ struct Panel: View {
                     Text("Overview").tag("overview")
                     Text("Jobs (\(data.active + attention.count))").tag("jobs")
                     Text("Performance").tag("performance")
-                    Text("Learning").tag("learning")
+                    Text("Routing").tag("learning")
                 }.pickerStyle(.segmented).labelsHidden()
                 HStack(spacing: 6) {
                     Circle().fill(data.paused ? Color.orange :
@@ -802,7 +802,7 @@ struct Panel: View {
                             if let learning = data.learning {
                                 LearningView(data: learning)
                             } else {
-                                Text("Learning unavailable. Check the local runtime and grade history.")
+                                Text("Routing unavailable. Check the local runtime and grade history.")
                             }
                         } else if tab == "jobs" {
                             if data.active == 0 && attention.isEmpty {
