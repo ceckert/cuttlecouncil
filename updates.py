@@ -17,6 +17,7 @@ VERSION = "0.3.1"
 REPO = "ceckert/cuttlecouncil"
 APP = "CuttleCouncil.app"
 RUNTIME = (
+    "audits.py",
     "comparison.py",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",

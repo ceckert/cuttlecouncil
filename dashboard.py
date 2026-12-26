@@ -384,7 +384,7 @@ def scorecard(row):
     )
 
 
-def insights(root, jobs, config):
+def insights(root, jobs, config, batch=None, selected=()):
     """Last 100 terminal jobs from the existing scan. No cache or source reads."""
     try:
         import evaluation
@@ -450,6 +450,16 @@ def insights(root, jobs, config):
             totals=totals,
             **sections,
         )
+        if batch:
+            import audits
+
+            items, missing = audits.resolve(batch, selected, events)
+            pending = audits.queue(items)
+            learning["sample"] = dict(
+                batch=batch["batch"],
+                items=pending[:12], pending=len(pending), missing=len(missing),
+                total=len(batch["items"]), scores=audits.metrics(items, {}, missing),
+            )
         return dict(performance=performance, learning=learning)
     except (
         ImportError,
@@ -548,6 +558,14 @@ def snapshot(root, config):
     work = []
     history = []
     sample = []
+    selected = []
+    try:
+        import audits
+
+        batch = audits.load(root)
+    except (ImportError, OSError, ValueError, TypeError):
+        batch = None
+    heads_in_sample = {x["head"] for x in batch["items"]} if batch else set()
     holds = []
     blocked = []
     heads = health.get("heads", {})
@@ -562,6 +580,8 @@ def snapshot(root, config):
         ack = None
         slug = config["slugs"].get(job["repo"])
         if slug:
+            if job.get("head") in heads_in_sample:
+                selected.append(job)
             if len(sample) < 100 and status in (
                 "clear",
                 "posted",
@@ -707,7 +727,7 @@ def snapshot(root, config):
         holds=holds,
         blocked=blocked,
         history=history,
-        **insights(root, sample, config),
+        **insights(root, sample, config, batch, selected),
     )
 
 

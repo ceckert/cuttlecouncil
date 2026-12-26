@@ -1,0 +1,285 @@
+"""Frozen local samples. Never draw from the grade-sorted inbox."""
+
+from collections import Counter, defaultdict
+import fcntl
+from itertools import islice, zip_longest
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import tempfile
+
+import evaluation as ev
+import judgments as j
+
+ACTIVE = "audit-sample.json"
+KINDS = ("finding", "audit")
+
+
+def load(root):
+    path = root / ACTIVE
+    if path.is_symlink():
+        raise ValueError("unexpected audit sample symlink")
+    if not path.exists():
+        return None
+    batch = json.loads(path.read_text())
+    if (
+        not isinstance(batch, dict)
+        or batch.get("version") != 1
+        or not isinstance(batch.get("batch"), str)
+        or not re.fullmatch("[0-9a-f]{32}", batch["batch"])
+        or not isinstance(batch.get("population"), dict)
+        or set(batch["population"]) != set(KINDS)
+        or any(type(n) is not int or n < 0 for n in batch["population"].values())
+        or not isinstance(batch.get("items"), list)
+        or not 1 <= len(batch["items"]) <= 200
+    ):
+        raise ValueError("invalid audit sample")
+    seen = set()
+    for row in batch["items"]:
+        if (
+            not isinstance(row, dict)
+            or row.get("kind") not in KINDS
+            or not isinstance(row.get("id"), str)
+            or not j.HEX.fullmatch(row["id"])
+            or not isinstance(row.get("head"), str)
+            or not j.SHA.fullmatch(row["head"])
+            or row["id"] in seen
+        ):
+            raise ValueError("invalid sample identity")
+        seen.add(row["id"])
+    return batch
+
+
+def records(root):
+    settings = root / "settings.json"
+    registered = (
+        json.loads(settings.read_text())["slugs"] if settings.exists() else None
+    )
+    for job in j.records(root):
+        if registered is None or job.get("repo") in registered:
+            yield job
+
+
+def eligible(jobs):
+    seen = set()
+    for key, kind, job, run, row in j.identities(jobs):
+        if (
+            key in seen
+            or not isinstance(job.get("head"), str)
+            or not j.SHA.fullmatch(job["head"])
+            or not isinstance(run.get("id"), str)
+            or not j.HEX.fullmatch(run.get("id") or "")
+            or run.get("role") not in ev.ROLES
+            or type(run.get("chunk")) is not int
+            or type(job.get("number")) is not int
+            or not isinstance(run.get("provider"), str)
+            or run["provider"].split(":")[0] not in ("agy", "claude", "codex")
+            or not isinstance(run.get("observations"), list)
+        ):
+            continue
+        seen.add(key)
+        yield key, kind, job, run
+
+
+def change(root, action, arg):
+    with (root / "audit-sample.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = load(root)
+        if action == "close":
+            if not current or current["batch"] != arg:
+                raise ValueError("expected the current batch ID")
+            (root / ACTIVE).rename(root / f"audit-sample-{arg}.json")
+            return dict(closed=arg)
+        if current:
+            raise ValueError("sample active, close it explicitly before drawing again")
+        if not re.fullmatch(r"[1-9][0-9]?|100", arg):
+            raise ValueError("expected 1 to 100 per group")
+        terminal = (
+            job
+            for job in records(root)
+            if job.get("status") in (*ev.DELIVERED, "incomplete", "interrupted")
+        )
+        pools = {k: [] for k in KINDS}
+        for key, kind, job, _ in eligible(islice(terminal, 100)):
+            pools[kind].append(dict(id=key, kind=kind, head=job["head"]))
+        # Separate simple random samples. Include previously judged items and
+        # both silent and alerting passes, giving each pass equal probability.
+        rng = secrets.SystemRandom()
+        selected = [
+            rng.sample(pool, min(int(arg), len(pool))) for pool in pools.values()
+        ]
+        items = [row for pair in zip_longest(*selected) for row in pair if row]
+        if not items:
+            raise ValueError("no attributable observations or passes")
+        batch = dict(
+            version=1,
+            batch=secrets.token_hex(16),
+            items=items,
+            population={k: len(v) for k, v in pools.items()},
+        )
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            stage = Path(tmp) / ACTIVE
+            with stage.open("w") as f:
+                os.fchmod(f.fileno(), 0o600)
+                json.dump(batch, f)
+                f.flush()
+                os.fsync(f.fileno())
+            stage.replace(root / ACTIVE)
+        return batch
+
+
+def metrics(items, costs, missing=()):
+    counts = Counter(x["label"] for x in items)
+    audits = [x for x in items if x["kind"] == "audit"]
+    findings = len(items) - len(audits) + missing.count("finding")
+    passes = len(audits) + missing.count("audit")
+    positives = counts["caught"] + counts["missed"]
+    negatives = counts["clean"] + counts["false-alert"]
+    correct = counts["confirmed"] + counts["deferred"]
+    graded = correct + counts["incorrect"]
+    done = positives + negatives == passes
+    prices = [costs.get(x["id"]) for x in audits]
+    seconds = [x["seconds"] for x in audits]
+    usd = (
+        sum(prices)
+        if passes
+        and len(prices) == passes
+        and all(type(p) in (int, float) and 0 <= p <= 1e9 for p in prices)
+        else None
+    )
+    return dict(
+        findings=findings,
+        passes=passes,
+        silent=sum(x["silent"] for x in audits),
+        graded=graded,
+        duplicates=counts["duplicate"],
+        incorrect=counts["incorrect"],
+        audited=positives + negatives,
+        caught=counts["caught"],
+        missed=counts["missed"],
+        clean=counts["clean"],
+        false_alerts=counts["false-alert"],
+        precision=(
+            ev.ratio(correct, graded)
+            if graded + counts["duplicate"] == findings
+            else None
+        ),
+        recall=ev.ratio(counts["caught"], positives) if done else None,
+        false_alert_rate=ev.ratio(counts["false-alert"], negatives) if done else None,
+        seconds=(
+            sum(seconds)
+            if passes and len(seconds) == passes and all(map(ev.duration, seconds))
+            else None
+        ),
+        usd=usd,
+        caught_per_usd=ev.ratio(counts["caught"], usd) if done else None,
+    )
+
+
+def resolve(batch, jobs, events):
+    accepted = j.latest(events)
+    want = {x["id"] for x in batch["items"]}
+    index = {
+        key: (kind, job, run) for key, kind, job, run in eligible(jobs) if key in want
+    }
+    missing, items = [], []
+    for row in batch["items"]:
+        key = row["id"]
+        found = index.get(key)
+        if not found or found[0] != row["kind"] or found[1]["head"] != row["head"]:
+            missing.append(row["kind"])
+            continue
+        kind, job, run = found
+        model = run.get("model")
+        if not isinstance(model, str) or not ev.TOKEN.fullmatch(model):
+            model = "unknown"
+        items.append(
+            dict(
+                id=key,
+                kind=kind,
+                number=job["number"],
+                head=job["head"][:8],
+                role=run["role"],
+                chunk=run["chunk"],
+                followup=False,
+                revision=accepted.get(key, {}).get("revision", 0),
+                label=j.outcome(accepted, key, job["head"]),
+                provider=run["provider"].split(":")[0],
+                model=model,
+                silent=not run["observations"],
+                seconds=run.get("seconds"),
+                family=(job["repo"], job["number"]),
+            )
+        )
+    return items, missing
+
+
+def queue(items, include_resolved=False):
+    # Never disclose model, previous suggestions or whether a pass was silent.
+    fields = (
+        "id",
+        "kind",
+        "number",
+        "head",
+        "role",
+        "chunk",
+        "followup",
+        "revision",
+        "label",
+    )
+    pending = [x for x in items if include_resolved or x["label"] == "unknown"]
+    return [
+        {k: x[k] for k in fields}
+        for x in sorted(pending, key=lambda x: bool(x["revision"]))
+    ]
+
+
+def command(root, args):
+    costs = {}
+    path = root / "audit-costs.json"
+    if (not args or args[0] == "start") and path.is_file():
+        costs = json.loads(path.read_text())
+        if not isinstance(costs, dict):
+            raise ValueError("expected an object of per-pass USD costs")
+    if len(args) == 2 and args[0] in ("start", "close"):
+        batch = change(root, *args)
+        if args[0] == "close":
+            return batch
+    elif args in ([], ["queue"], ["members"]):
+        batch = load(root)
+        if not batch:
+            raise ValueError("start a sample first")
+    else:
+        raise ValueError("evaluate sample [start COUNT | queue | members | close BATCH]")
+    items, missing = resolve(batch, records(root), j.history(root))
+    if args in (["queue"], ["members"]):
+        return queue(items, include_resolved=args == ["members"])
+    groups = defaultdict(list)
+    for x in items:
+        groups[x["provider"], x["model"], x["role"]].append(x)
+    return dict(
+        batch=batch["batch"],
+        population=batch["population"],
+        missing=len(missing),
+        pending=len(queue(items)),
+        families=len({x["family"] for x in items}),
+        overall=metrics(items, costs, missing),
+        # A vanished record can belong to any model. Do not silently drop
+        # it from one model's denominator and make that model look complete.
+        rows=(
+            []
+            if missing
+            else [
+                dict(
+                    provider=p,
+                    model=m,
+                    role=r,
+                    families=len({x["family"] for x in g}),
+                    **metrics(g, costs),
+                )
+                for (p, m, r), g in sorted(groups.items())
+            ]
+        ),
+    )

@@ -435,6 +435,10 @@ def replay(cases, cutoff):
 
 
 def command(root, args):
+    if args[:1] == ["sample"]:
+        import audits
+
+        return audits.command(root, args[1:])
     if not args or args == ["report"]:
         return report(root)
     if len(args) == 2 and args[0] == "report" and re.fullmatch(r"[1-9][0-9]{0,8}", args[1]):
@@ -453,4 +457,4 @@ def command(root, args):
             and path.stat().st_size <= 8_000_000
         )
         return replay(json.loads(path.read_text()), int(args[2]))
-    raise ValueError("evaluate report [COUNT] | seeds | replay FILE CUTOFF_UNIX_SECONDS")
+    raise ValueError("evaluate report [COUNT] | sample [start COUNT | queue | members | close BATCH] | seeds | replay FILE CUTOFF_UNIX_SECONDS")
