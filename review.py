@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "cross-chunk-dedup-v1"
+REVIEW_VERSION = "cross-chunk-dedup-v2"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -982,7 +982,8 @@ def predicate_context(parts, *, links=None):
         ].splitlines(keepends=True):
             fields = _omitted_flags(parts[source][1], anchor, key[1], definition)
             if fields:
-                links[site] = (anchor, fields)
+                # Keep the declared receiver name for matching caller descriptions.
+                links[site] = (anchor, fields, key[1])
     return hints
 
 

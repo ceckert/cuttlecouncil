@@ -44,7 +44,9 @@ When evaluating a helper defect, check the definition fragment for the complete 
 
 ## Duplicate reports across chunks
 
-When a Go caller directly returns a boolean method result, both reviewers can flag the same missing state. CuttleCouncil links the two added lines only when both fragments received the matching hints. The method must return a boolean field or a simple OR of fields on a nearby added struct. Both verified descriptions must identify the same single omitted flag and describe a false result. Ambiguous matches, other languages and unsupported expressions keep separate alerts.
+When a Go caller directly returns a boolean method result, both reviewers can flag the same missing state. CuttleCouncil links the two added lines only when both fragments received the matching hints. The method must return a boolean field or a simple OR of fields on a nearby added struct.
+
+Both verified descriptions must identify the same single omitted flag. The helper reviewer must describe a false result. The caller reviewer can describe that same result or its effect on the matching Go type. For example, “A handed-off task is incorrectly left out of the queue” can corroborate a false result for a `Task` with `HandedOff` set. This second form requires an explicit error in a short, unqualified statement. Intentional omissions, different subjects and ambiguous matches keep separate alerts. This rule only covers Go.
 
 One report entry uses the more severe finding, preferring the definition on a tie. Its related location appears in the comment or summary. Both files remain in follow-up scope. The original observations, grades and evidence remain separate. Check both descriptions locally before matching a single defect to the same final finding. Grouping never assigns a grade.
 
