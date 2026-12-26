@@ -432,10 +432,15 @@ def _missed_flag(detail, fields):
         r"\b(?:returns?|returning|yields?|evaluates? to) (true|false)\b", actual
     )
     if set(results) != {"false"} or re.search(
-        r"\b(?:panic|crash|race|nil|deadlock)\w*|\b(?:never|not|instead of) returns?\b",
+        r"\b(?:panic|crash|race|nil|deadlock)\w*|"
+        r"\b(?:never|not|instead of|doesn t|didn t|won t) (?:return|yield|evaluate)\w*\b",
         words,
     ):
         return None
+    return _single_flag(words, fields)
+
+
+def _single_flag(words, fields):
     mentioned = []
     for field in fields:
         name = _words(field)
@@ -457,14 +462,52 @@ def _missed_flag(detail, fields):
     return mentioned[0] if len(mentioned) == 1 else None
 
 
+# Require an asserted error about the flag-qualified receiver. A bare
+# omission can be deliberate, and another sentence may qualify the claim.
+_ERROR_WORD = r"(?:incorrectly|wrongly|mistakenly|erroneously|unexpectedly)"
+_OMISSION = re.compile(
+    rf"(?:(?:is|are|gets?|was|were) )?{_ERROR_WORD} "
+    r"(?:left out|filtered out|skipped|omitted|excluded|hidden|disappears?"
+    r"|marked (?:as )?ineligible)"
+    r"(?: (?:from|of) (?:the )?(?:[a-z0-9]+ ){0,2}"
+    r"(?:queue|list|board|view|results|output|display|report))?"
+)
+_ACTIVE_OMISSION = re.compile(
+    rf"(?:the caller|this (?:check|call|predicate)) {_ERROR_WORD} "
+    r"(?:skips|omits|excludes|hides|leaves out|filters out) "
+)
+
+
+def _omitted_subject(detail, fields, receiver):
+    """Require the omitted flag to qualify the actual Go receiver type."""
+    if not re.fullmatch(r"[A-Za-z0-9_\x60 -]+\.?", detail.strip()):
+        return None
+    words = _words(detail)
+    flag = _single_flag(words, fields)
+    if not flag:
+        return None
+    subject = re.escape(_words(flag) + " " + _words(receiver))
+    noun = rf"(?:an? |the )?{subject}s?"
+    if active := _ACTIVE_OMISSION.match(words):
+        return flag if re.fullmatch(noun, words[active.end() :]) else None
+    prefix = re.match(noun + " ", words)
+    if prefix and _OMISSION.fullmatch(words[prefix.end() :]):
+        return flag
+    return None
+
+
 def consolidate(findings, links, verified):
     """Group one-to-one caller/definition matches without touching pass evidence."""
     targets = {}
-    for site, (anchor, fields) in links.items():
+    for site, (anchor, fields, receiver) in links.items():
         if site not in verified or anchor not in verified:
             continue
-        flag = _missed_flag(findings[site]["detail"], fields)
-        if flag and flag == _missed_flag(findings[anchor]["detail"], fields):
+        flag = _missed_flag(findings[anchor]["detail"], fields)
+        caller = findings[site]["detail"]
+        if flag and (
+            flag == _missed_flag(caller, fields)
+            or flag == _omitted_subject(caller, fields, receiver)
+        ):
             targets.setdefault(anchor, []).append(site)
     result = findings.copy()
     for anchor, sites in targets.items():

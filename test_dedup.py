@@ -117,6 +117,63 @@ class Consolidation(unittest.TestCase):
             keys = [p["observations"][0]["id"] for p in job["passes"]]
             self.assertCountEqual([judgments.inspect(root, k) for k in keys], before)
 
+    def test_caller_describes_the_effect_of_the_missing_flag(self):
+        for text in (
+            "A handed-off task is incorrectly left out of the work queue.",
+            "The caller incorrectly skips handed-off tasks.",
+            "This check mistakenly filters out the HandedOff task.",
+            "HandedOff tasks are wrongly skipped.",
+            "The handed_off task gets unexpectedly filtered out of the list.",
+            "Handed-off tasks are mistakenly hidden from the board.",
+            "A handed off task is erroneously excluded from the results.",
+            "Handed-off tasks incorrectly disappear from the view.",
+            "Handed-off tasks are incorrectly marked as ineligible.",
+        ):
+            with self.subTest(text=text):
+                self.caller["detail"] = text
+                self.assertEqual(
+                    self.review(reverse=True)[1]["findings"],
+                    [dict(self.helper, related=self.caller)],
+                )
+
+    def test_no_guess_from_ambiguous_effects(self):
+        for text in (
+            "A handed-off task is not incorrectly left out of the work queue.",
+            "A handed-off task is correctly left out of the queue.",
+            "A handed-off task should be excluded from the queue.",
+            "A handed-off task might be incorrectly skipped.",
+            "A handed-off task is incorrectly included in the queue.",
+            "An archived task is incorrectly excluded from the queue.",
+            "Handed-off notifications are wrongly skipped.",
+            "A task without HandedOff is wrongly skipped.",
+            "Handed-off tasks are wrongly skipped when Archived is true.",
+            "Handed-off tasks are incorrectly hidden from the archived list.",
+            "The caller wrongly skips a handed-off task only after retry.",
+            "This call wrongly skips an archived task.",
+            "Handed-off tasks are wrongly skipped. Done returns true.",
+            "Handed-off tasks are wrongly skipped during export.",
+            "Are handed-off tasks incorrectly skipped?",
+            "!HandedOff tasks are wrongly skipped.",
+            "Handed-off tasks are incorrectly excluded from the audit logs.",
+        ):
+            with self.subTest(text=text):
+                self.caller["detail"] = text
+                self.assertEqual(len(self.review()[1]["findings"]), 2)
+
+    def test_omission_still_requires_a_false_result_on_the_helper(self):
+        self.caller["detail"] = "A handed-off task is incorrectly omitted."
+        for text in (
+            "A handed-off task is incorrectly omitted.",
+            "Done returns true for a handed-off task.",
+            "Done returns false when the task is archived.",
+            "Done should return false for HandedOff tasks.",
+            "Done never yields false for HandedOff tasks.",
+            "Done doesn't return false for HandedOff tasks.",
+        ):
+            with self.subTest(text=text):
+                self.helper["detail"] = text
+                self.assertEqual(len(self.review()[1]["findings"]), 2)
+
     def test_keep_more_severe_caller_and_both_locations(self):
         self.caller["severity"] = "P1"
         self.assertEqual(
@@ -173,7 +230,9 @@ class Consolidation(unittest.TestCase):
         claims = {a: self.caller, b: self.helper}
         for verified in ({a}, {b}, set()):
             self.assertEqual(
-                s.publish.consolidate(claims, {a: (b, {"HandedOff"})}, verified),
+                s.publish.consolidate(
+                    claims, {a: (b, {"HandedOff"}, "Task")}, verified
+                ),
                 list(claims.values()),
             )
 
