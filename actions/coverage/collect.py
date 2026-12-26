@@ -100,6 +100,26 @@ def select():
     return modules, workspaces
 
 
+def tool_dirs(workspaces, which=shutil.which):
+    required = ("go", "node") if workspaces else ("go",)
+    optional = () if workspaces else ("node",)
+    dirs = []
+    for name in required:
+        found = which(name)
+        if not found:
+            raise FileNotFoundError(f"required tool not found on PATH: {name}")
+        parent = str(Path(found).parent)
+        if parent not in dirs:
+            dirs.append(parent)
+    for name in optional:
+        found = which(name)
+        if found:
+            parent = str(Path(found).parent)
+            if parent not in dirs:
+                dirs.append(parent)
+    return dirs
+
+
 def collect(tmp, modules, workspaces):
     # Use a different uid from the runner. The reporting code and original
     # sources stay runner-owned. No Actions env, caches or git credentials.
@@ -111,10 +131,7 @@ def collect(tmp, modules, workspaces):
     )
     tmp.chmod(0o711)
     sp.run(["sudo", "-n", "chown", "-Rh", "nobody", home], check=True)
-    path = [
-        str(Path(shutil.which(x)).parent)
-        for x in (("go", "node") if workspaces else ("go",))
-    ]
+    path = tool_dirs(workspaces)
     env = [
         "sudo",
         "-n",
