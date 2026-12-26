@@ -1,6 +1,8 @@
 """Test PR policy and queue behavior with fake GitHub metadata and no network."""
 
 import contextlib
+import io
+import json
 from pathlib import Path
 import tempfile
 import sys
@@ -35,10 +37,57 @@ class Supervisor(unittest.TestCase):
             reserve=0.10,
         )
         self.fetch = ctx.enter_context(patch.object(s, "prs", return_value=[self.pr]))
+        self.handle_pr = s.handle_pr
         self.handle = ctx.enter_context(
             patch.object(s, "handle_pr", return_value="clear")
         )
         self.path = s.jobfile("widget", self.pr)
+
+    def cli(self, *args):
+        output = io.StringIO()
+        with (
+            patch.object(s, "CONFIG", self.root / "settings.json"),
+            patch.object(s.os, "umask"),
+            patch.object(sys, "argv", ["supervisor.py", *args]),
+            contextlib.redirect_stdout(output),
+        ):
+            s.main()
+        return output.getvalue().strip()
+
+    def test_classifier_status_off_and_thresholds_follow_planner(self):
+        path = self.root / "settings.json"
+        s.save(path, self.config | dict(planner="jev", classifier="off"))
+        self.assertEqual(self.cli("classifier"), "Classifier jev")
+        report = json.loads(self.cli("classifier", "report"))
+        self.assertEqual(report["mode"], "jev")
+        self.assertEqual(report["jev_calibration"]["thresholds"]["regression"], 0.55)
+        self.assertEqual(self.cli("classifier", "off"), "Classifier off")
+        self.assertEqual(s.load(path)["planner"], "heuristic")
+        self.assertEqual(s.load(path)["providers"], self.config["providers"])
+        s.save(path, self.config | dict(classifier="shadow", jev_thresholds={"resilience": 0.7}))
+        self.assertEqual(self.cli("classifier"), "Classifier off")
+        report = json.loads(self.cli("classifier", "report"))
+        self.assertEqual(report["jev_calibration"]["thresholds"]["resilience"], 0.7)
+
+    def test_jev_only_for_ready_review_never_preview_or_ci_grace(self):
+        config = self.config | dict(planner="jev", ci_wait=True)
+        s.save(self.root / "settings.json", config)
+        job = dict(repo="widget", head="a" * 40, base="b" * 40, number=123)
+        checks = dict(checks=1, pending=1, failed=0, patch_percent=None)
+        with (
+            patch.object(s, "ensure_commits", return_value="base"),
+            patch.object(s.planner, "read_patch", return_value=("2\t0\tx.py", "")),
+            patch.object(s.planner, "ci", side_effect=[checks, checks | dict(pending=0), checks]),
+            patch.object(s.planner, "apply_jev", side_effect=lambda plan, **kw: plan) as jev,
+            patch.object(s.r, "read_patch", return_value=(["x.py"], b"patch")),
+            patch.object(s.r, "number_patch", return_value=[]),
+        ):
+            self.assertEqual(self.handle_pr("widget", job, config), "ci_deferred")
+            preview = json.loads(self.cli("plan", "widget", "123"))
+            jev.assert_not_called()
+            self.assertEqual(preview["classifier"]["backend"], "heuristic")
+            s.inspect_pr("widget", job, config)
+            jev.assert_called_once()
 
     def test_result_requires_current_head(self):
         job = dict(repo="widget", number=123, head="a" * 40, results={"codex": "CLEAR"})

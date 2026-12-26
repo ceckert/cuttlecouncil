@@ -148,15 +148,31 @@ def ensure_commits(repo, base, head, directory):
     return r.git("merge-base", base, head, cwd=directory).decode().strip()
 
 
-def inspect_pr(repo, job, config):
+def wait_for_ci(job, config, ci):
+    return (
+        config.get("ci_wait")
+        and not job.get("ci_deferred")
+        and ci["pending"]
+        and not ci["failed"]
+        and ci["patch_percent"] is None
+    )
+
+
+def inspect_pr(repo, job, config, *, preview=False):
     slug = config["slugs"][repo]
     directory = config["repos"][repo]
     base = ensure_commits(slug, job["base"], job["head"], directory)
     if config.get("planner") == "jev":
         stats, diff = planner.read_patch(base, job["head"], repo=directory)
         plan = planner.assess(stats, diff, planner.ci(slug, job["head"]))
+        # A preview is local. A deferred job gets a fresh plan on the next poll.
+        if preview:
+            return base, dict(plan, classifier=dict(backend="heuristic", preview=True))
+        if wait_for_ci(job, config, plan["ci"]):
+            return base, plan
         return base, planner.apply_jev(
-            plan, stats=stats, diff=diff, thresholds=config.get("jev_thresholds")
+            plan, stats=stats, diff=diff, thresholds=config.get("jev_thresholds"),
+            calls=job.get("calls"),
         )
     return base, planner.plan(base, job["head"], slug, repo=directory)
 
@@ -249,17 +265,11 @@ def verified_panel(prior, panel, slug, plan, prompt, index, context):
 
 def handle_pr(repo, job, config, guard=None, report=None):
     head = job["head"]
+    calls = job.setdefault("calls", dict(reviewer=0, jev=0))
     base, plan = inspect_pr(repo, job, config)
-    ci = plan["ci"]
     # One chance per head for CI evidence to arrive. Keep the worker available
     # for other PRs and use the ordinary eligibility checks on the next poll.
-    if (
-        config.get("ci_wait")
-        and not job.get("ci_deferred")
-        and ci["pending"]
-        and not ci["failed"]
-        and ci["patch_percent"] is None
-    ):
+    if wait_for_ci(job, config, plan["ci"]):
         job.update(ci_deferred=True, plan=plan, merge_base=base)
         return "ci_deferred"
     directory = config["repos"][repo]
@@ -446,6 +456,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
                                 break
                     errors = [f.exception() for f in wave]
                     for i in range(offset, offset + len(wave)):
+                        calls["reviewer"] += timings[i].get("calls", 0)
                         timing = job.setdefault("seconds", {})
                         timing["model"] = timing.get("model", 0) + timings[i].get(
                             "model", 0
@@ -1478,18 +1489,14 @@ def main():
             else json.dumps(dashboard.waybar(data) if action == "waybar" else data)
         )
     elif action == "classifier":
+        mode = "jev" if config.get("planner") == "jev" else "off"
         if args.values == ["report"]:
-            limits = config.get("jev_thresholds") or {}
             print(
                 json.dumps(
                     dict(
-                        mode=config.get("classifier", "off"),
-                        planner=config.get("planner", "heuristic"),
-                        jev_calibration=system_one.calibration_report(
-                            ROOT,
-                            regression_threshold=float(limits.get("regression", 0.5)),
-                            resilience_threshold=float(limits.get("resilience", 0.5)),
-                        ),
+                        mode=mode,
+                        planner="jev" if mode == "jev" else "heuristic",
+                        jev_calibration=system_one.configured_report(ROOT, config),
                     ),
                     indent=2,
                 )
@@ -1498,10 +1505,13 @@ def main():
         if args.values:
             if args.values != ["off"]:
                 p.error("classifier [off|report]")
-            if config.get("classifier") != "off":
+            if mode == "jev" or config.get("classifier") != "off":
+                if mode == "jev":
+                    config["planner"] = "heuristic"
+                    mode = "off"
                 config.update(classifier="off", classifier_since=time.time())
                 save(CONFIG, config)
-        print("Classifier", config.get("classifier", "off"))
+        print("Classifier", mode)
     elif action == "diagnose":
         if len(args.values) != 2:
             p.error("diagnose PR_NUMBER FULL_HEAD_SHA")
@@ -1555,7 +1565,7 @@ def main():
         job = dict(
             repo=repo, number=int(number), head=pr["headRefOid"], base=pr["baseRefOid"]
         )
-        base, plan = inspect_pr(repo, job, config)
+        base, plan = inspect_pr(repo, job, config, preview=True)
         job.update(merge_base=base, plan=plan, policy=followup.policy(config, repo))
         paths, raw = r.read_patch(base, job["head"], repo=config["repos"][repo])
         preview, selected = followup.select(ROOT, config, job, paths, raw, preview=True)

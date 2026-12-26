@@ -99,6 +99,12 @@ class Parallel(unittest.TestCase):
         self.assertEqual(post.call_count, 3)
         self.assertEqual({args.args[1] for args in post.call_args_list}, set(prs))
         self.assertEqual(self.invoke.call_count, 3)
+        import evaluation
+
+        self.assertEqual(
+            evaluation.report(self.root)["calls"],
+            dict(jobs=3, reviewer=3, jev=0),
+        )
         calls = [c.args for c in self.invoke.call_args_list]
         self.assertEqual({c[0] for c in calls}, set(s.r.PROVIDERS))
         self.assertEqual(len({c[3] for c in calls}), 3)
@@ -271,6 +277,7 @@ class Parallel(unittest.TestCase):
         seconds = {}
         self.dispatch("same", timing=seconds)
         self.assertIn("model", seconds)
+        self.assertEqual(seconds["calls"], 1)
         cached = {}
         self.dispatch("same", timing=cached)
         self.assertEqual(cached, {})
@@ -318,9 +325,11 @@ class Parallel(unittest.TestCase):
         with patch.object(s.routing._changed, "wait", side_effect=wait):
             first = self.workers.submit(self.dispatch, "first", preferred="codex")
             self.assertTrue(held.wait(5))
-            second = self.workers.submit(self.dispatch, "second")
+            timing = {}
+            second = self.workers.submit(self.dispatch, "second", timing=timing)
             self.assertEqual(first.result(timeout=10)["provider"], "codex")
             self.assertEqual(second.result(timeout=10)["provider"], "codex")
+            self.assertEqual(timing["calls"], 2)
         self.assertEqual(
             [c.args[0] for c in self.invoke.call_args_list],
             ["codex", "claude", "codex"],

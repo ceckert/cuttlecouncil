@@ -100,6 +100,31 @@ class LearningMenu(unittest.TestCase):
         self.assertIn("Grades ·", d.waybar(data)["tooltip"])
         self.assertIn("1/2 passes", d.render(data))
 
+    def test_reproductions_reach_scores_and_owner_corrections_win(self):
+        import judgments
+        import evaluation
+
+        self.write(plan=self.job["plan"] | dict(classifier=dict(backend="jev")))
+        proof = ["c" * 40, "d" * 40, "1", "0", "a" * 64]
+        judgments.command(self.root, ["record-repro", self.key, "confirmed", *proof])
+        judgments.command(self.root, ["record-repro", self.attempt["id"], "caught", *proof])
+        data = d.snapshot(self.root, self.config)
+        score, = data["performance"]["scores"]
+        self.assertEqual((score["graded"], score["positives"]), (1, 1))
+        self.assertNotIn(proof[-1], json.dumps(data))
+        self.assertEqual(
+            evaluation.report(self.root)["jev_outcomes"]["high"],
+            dict(passes=1, confirmed=1, caught=1),
+        )
+        legacy = judgments.history(self.root)
+        legacy[0]["proof"]["before_sha"] = "f" * 40
+        self.assertIsNone(evaluation.report(self.root, events=legacy)["rows"][0]["precision"])
+        judgments.command(self.root, ["grade", self.key, "incorrect", "1", "confirm"])
+        row, = evaluation.report(self.root)["rows"]
+        self.assertEqual(row["precision"], 0)
+        self.assertEqual(row["recall"], 1)
+        self.assertEqual(evaluation.command(self.root, ["seeds"]), [])
+
     def test_bounded_samples_keep_audits_and_filter_unregistered_repos(self):
         for n in range(1, 112):
             self.write(

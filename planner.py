@@ -1,4 +1,4 @@
-"""Deterministic triage. No model, PR code execution, or raw CI text in prompts."""
+"""Rule-based triage with an optional Jev classifier for live reviews."""
 
 import re
 from pathlib import PurePosixPath
@@ -338,7 +338,8 @@ def jev_features(plan, *, stats=None, diff=None):
 
 
 def apply_jev(
-    plan, *, stats=None, diff=None, api_key=None, timeout=10, thresholds=None, classify=None
+    plan, *, stats=None, diff=None, api_key=None, timeout=10, thresholds=None,
+    classify=None, calls=None,
 ):
     """Use TypeSafe Jev to set depth and seats, falling back cleanly on error."""
     key = api_key if api_key is not None else system_one.read_api_key()
@@ -353,6 +354,7 @@ def apply_jev(
                 features,
                 api_key=key,
                 timeout=timeout,
+                calls=calls,
                 regression_threshold=float(
                     limits.get("regression", system_one.DEFAULT_THRESHOLDS["regression"])
                 ),

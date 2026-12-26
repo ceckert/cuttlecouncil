@@ -43,14 +43,14 @@ If the third provider is unavailable, the review tells you what was skipped.
 
 ## Learn from reviews
 
-Start in **Jobs** to see the reason for each plan. **Performance** separates completed passes from measured precision and recall. In **Learning**, inspect a claim locally, record a grade or audit a clean pass. Models with no verified evidence have no accuracy score.
+Start in **Jobs** to see the reason for each plan. **Performance** separates completed passes from measured precision and recall. In **Routing**, inspect a claim locally, record a grade or audit a clean pass. Models with no verified evidence have no accuracy score.
 
 - [Workstation upgrade](docs/upgrade-v03.md) and [menu guide](docs/learning-menu.md)
-- [Local code context and trusted coverage](docs/context.md) and [optional shadow classifier](docs/shadow.md)
+- [Local code context and trusted coverage](docs/context.md) and [optional Jev planner](docs/shadow.md)
 - [Grade outcomes](docs/feedback.md), [replay paired examples](docs/evaluation.md) and [compare policies](docs/policy.md)
 - [Architecture](docs/specs/REVIEW-INTELLIGENCE.md), [delivery log](docs/specs/DELIVERY.md) and [Octogee worker handoff](AGENTS.md)
 
-The classifier defaults to off. Shadow predictions never affect production routing. Promoting a candidate changes only the private comparison baseline.
+Run `cuttlecouncil evaluate report 100` to compare recent review times, skipped roles, calls and grades. The default planner uses local rules. The optional Jev planner sends structural metrics to TypeSafe and can change live depth and roles. Promoting a benchmark candidate changes only the private comparison baseline.
 
 ## Meet Quill
 
@@ -60,7 +60,7 @@ Quill, the cuttlefish in the menu bar, keeps track of work while you code.
 2. **Review.** Scan the patch, split large diffs into reviewable chunks and choose available providers for each role. Check finding excerpts against the added lines they cite.
 3. **Report.** Keep results local by default. With posting enabled, recheck the current head before publishing a review. Council opens at most three inline threads per head. After the first receipt, only new or escalated P0/P1 findings qualify. Read the receipt for the rest. Look up the [matching receipt](#did-the-latest-commit-get-reviewed) before asking for more review.
 
-Independent PRs can run concurrently, with at most one active review per provider and one combined receipt per revision. The planner is deterministic. It reports **why** it picked a depth, what CI reported, and which roles it requested. It treats missing coverage as unknown. The router prefers different providers for different roles and respects a configurable reserve on measured limits. [See the thresholds and limits.](docs/design.md)
+Independent PRs can run concurrently, with at most one active review per provider and one combined receipt per revision. The default planner is deterministic. It reports **why** it picked a depth, what CI reported, and which roles it requested. It treats missing coverage as unknown. The router prefers different providers for different roles and respects a configurable reserve on measured limits. [See the thresholds and limits.](docs/design.md)
 
 ## Try it
 

@@ -4,6 +4,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import system_one as s1
@@ -70,11 +71,17 @@ class SystemOneTest(unittest.TestCase):
             captured["timeout"] = timeout
             return _FakeResponse(json.dumps(_atomic_response()).encode("utf-8"))
 
+        calls = {"jev": 0}
         out = s1.classify(
             {"files": 8, "repo": "should-be-stripped"},
             api_key="test-key",
             opener=fake_open,
+            calls=calls,
         )
+        self.assertEqual(calls["jev"], 1)
+        with self.assertRaises(TimeoutError):
+            s1.classify({}, api_key="test-key", opener=Mock(side_effect=TimeoutError), calls=calls)
+        self.assertEqual(calls["jev"], 2)
         self.assertEqual(captured["url"], s1.ENDPOINT)
         self.assertEqual(captured["auth"], "Bearer test-key")
         self.assertEqual(captured["body"]["model"], "jev-latest")

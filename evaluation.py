@@ -2,10 +2,14 @@
 
 from collections import Counter, defaultdict
 import hashlib
+from itertools import islice
 import json
 import math
 from pathlib import Path
 import re
+from statistics import median
+
+import judgments
 
 TOKEN = re.compile(r"[A-Za-z0-9_.:-]{1,96}")
 HEX = re.compile(r"[a-f0-9]{64}")
@@ -59,17 +63,28 @@ def attempts(jobs):
             yield job, run
 
 
-def report(root, jobs=None, events=None):
-    if jobs is None or events is None:
-        import judgments
+def timing_summary(done):
+    """Phase durations are wall time. Concurrent model seconds overlap review."""
+    phases = ("queue", "ci", "fetch", "poll", "retry", "provider", "review", "publish")
+    samples = defaultdict(list)
+    for job in done:
+        seconds = job.get("seconds") or {}
+        for key in (*phases, "model"):
+            if duration(seconds.get(key)):
+                samples[key].append(seconds[key])
+        if "review" in seconds and all(duration(seconds.get(k, 0)) for k in phases):
+            samples["total"].append(sum(seconds.get(k, 0) for k in phases))
+    return {
+        key: dict(n=len(values), median=median(values), p90=p90(values))
+        for key, values in samples.items()
+    }
 
-        if jobs is None:
-            jobs = judgments.records(root)
-        if events is None:
-            events = judgments.history(root)
-    jobs = list(jobs)
-    labels = {x["id"]: x["label"] for x in events if x.get("source") == "owner"}
+
+def report(root, jobs=None, events=None):
+    jobs = list(judgments.records(root) if jobs is None else jobs)
+    decisions = judgments.latest(judgments.history(root) if events is None else events)
     groups = defaultdict(list)
+    jev = defaultdict(Counter)
     for job, run in attempts(jobs):
         model = run.get("model")
         provider = run.get("provider", "").split(":")[0]
@@ -78,7 +93,10 @@ def report(root, jobs=None, events=None):
             continue
         if not isinstance(model, str) or not TOKEN.fullmatch(model):
             model = "unknown"
-        groups[model, provider, role].append((run, labels.get(run["id"])))
+        plan = job.get("plan") or {}
+        is_jev = (plan.get("classifier") or {}).get("backend") == "jev"
+        depth = plan.get("depth") if is_jev else None
+        groups[model, provider, role].append((run, job.get("head"), depth))
 
     rows = []
     for (model, provider, role), group in sorted(groups.items()):
@@ -86,13 +104,21 @@ def report(root, jobs=None, events=None):
         grades = Counter()
         levels = defaultdict(Counter)
         audits = Counter()
-        for run, audit in group:
+        for run, head, depth in group:
+            audit = judgments.outcome(decisions, run["id"], head)
+            bucket = jev[depth] if depth in ("low", "medium", "high") else None
+            if bucket is not None:
+                bucket["passes"] += 1
+                if audit in AUDITS:
+                    bucket[audit] += 1
             if duration(run.get("seconds")):
                 times.append(run["seconds"])
             if audit in AUDITS:
                 audits[audit] += 1
             for item in run.get("observations", []):
-                label = labels.get(item["id"], "unknown")
+                label = judgments.outcome(decisions, item["id"], head)
+                if bucket is not None and label in judgments.LABELS["finding"]:
+                    bucket[label] += 1
                 grades[label] += 1
                 if item.get("severity") in LEVELS:
                     levels[item["severity"]][label] += 1
@@ -128,14 +154,41 @@ def report(root, jobs=None, events=None):
             )
         )
     done = [j for j in jobs if j.get("status") in DELIVERED]
+    terminal = done + [j for j in jobs if j.get("status") in ("interrupted", "incomplete")]
+    waited = [(j.get("plan") or {}).get("ci") or {} for j in terminal if j.get("ci_deferred")]
+    calls = [
+        j["calls"] for j in terminal
+        if isinstance(j.get("calls"), dict)
+        and all(type(j["calls"].get(k)) is int and j["calls"][k] >= 0 for k in ("reviewer", "jev"))
+    ]
     completed = sum(len(j.get("reviewers", j.get("passes", []))) for j in done)
     skipped = sum(len(j.get("skipped", [])) for j in done)
     return dict(
         rows=rows,
+        delivered=len(done),
+        partial=sum(bool(j.get("skipped")) for j in done),
+        ci_grace=dict(
+            waited=len(waited),
+            failure_or_coverage=sum(
+                bool(ci.get("failed")) or ci.get("patch_percent") is not None
+                for ci in waited
+            ),
+        ),
+        calls=dict(
+            jobs=len(calls),
+            reviewer=sum(c["reviewer"] for c in calls) if calls else None,
+            jev=sum(c["jev"] for c in calls) if calls else None,
+        ),
+        skipped_by_role=Counter(
+            item["role"] for j in done for item in j.get("skipped", [])
+            if isinstance(item, dict) and item.get("role") in ROLES
+        ),
+        timing=timing_summary(done),
+        jev_outcomes=dict(jev),
         planned=completed + skipped,
         completed=completed,
         skipped=skipped,
-        failures=sum(j.get("status") in ("interrupted", "incomplete") for j in jobs),
+        failures=len(terminal) - len(done),
         cache_hits=sum(
             bool(p.get("cached")) for j in done for p in j.get("passes", [])
         ),
@@ -380,9 +433,13 @@ def replay(cases, cutoff):
 def command(root, args):
     if not args or args == ["report"]:
         return report(root)
+    if len(args) == 2 and args[0] == "report" and re.fullmatch(r"[1-9][0-9]{0,8}", args[1]):
+        terminal = (
+            j for j in judgments.records(root)
+            if j.get("status") in (*DELIVERED, "interrupted", "incomplete")
+        )
+        return report(root, islice(terminal, int(args[1])))
     if args == ["seeds"]:
-        import judgments
-
         return seeds(judgments.records(root), judgments.history(root))
     if len(args) == 3 and args[0] == "replay" and args[2].isdigit():
         path = Path(args[1])
@@ -392,4 +449,4 @@ def command(root, args):
             and path.stat().st_size <= 8_000_000
         )
         return replay(json.loads(path.read_text()), int(args[2]))
-    raise ValueError("evaluate report | seeds | replay FILE CUTOFF_UNIX_SECONDS")
+    raise ValueError("evaluate report [COUNT] | seeds | replay FILE CUTOFF_UNIX_SECONDS")

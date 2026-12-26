@@ -439,12 +439,7 @@ def insights(root, jobs, config):
                 )
         import system_one
 
-        limits = config.get("jev_thresholds") or {}
-        jev = system_one.calibration_report(
-            root,
-            regression_threshold=float(limits.get("regression", 0.55)),
-            resilience_threshold=float(limits.get("resilience", 0.55)),
-        )
+        jev = system_one.configured_report(root, config)
         learning = dict(
             planner=config.get("planner", "heuristic"),
             jev=jev,

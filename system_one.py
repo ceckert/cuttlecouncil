@@ -1,4 +1,4 @@
-"""Opt-in, shadow-only TypeSafe System One (Jev) classifier adapter.
+"""Opt-in TypeSafe System One (Jev) review planner adapter.
 
 Default off. Never sends repository names, file paths, patch text, or findings.
 Only anonymous structural features from the planner/shadow allowlist are sent.
@@ -240,6 +240,7 @@ def classify(
     high_blast_threshold=DEFAULT_THRESHOLDS["high_blast"],
     high_domain_threshold=DEFAULT_THRESHOLDS["high_domain"],
     opener=urllib.request.urlopen,
+    calls=None,
 ):
     """Send a classification request to TypeSafe System One (Jev)."""
     if not api_key or not isinstance(api_key, str):
@@ -257,6 +258,8 @@ def classify(
     open_kwargs = {"timeout": timeout}
     if opener is urllib.request.urlopen and os.path.isfile("/etc/ssl/cert.pem"):
         open_kwargs["context"] = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+    if calls is not None:
+        calls["jev"] += 1
     with opener(req, **open_kwargs) as resp:
         raw = json.loads(resp.read().decode("utf-8"))
     return parse_response(
@@ -269,7 +272,20 @@ def classify(
     )
 
 
-def calibration_report(root, *, regression_threshold=0.5, resilience_threshold=0.5):
+def configured_report(root, config):
+    limits = config.get("jev_thresholds") or {}
+    return calibration_report(
+        root,
+        regression_threshold=float(limits.get("regression", DEFAULT_THRESHOLDS["regression"])),
+        resilience_threshold=float(limits.get("resilience", DEFAULT_THRESHOLDS["resilience"])),
+    )
+
+
+def calibration_report(
+    root, *,
+    regression_threshold=DEFAULT_THRESHOLDS["regression"],
+    resilience_threshold=DEFAULT_THRESHOLDS["resilience"],
+):
     """Aggregate anonymous Jev decision vs outcome stats from job metadata."""
     jobs_dir = root / "jobs"
     total = 0
