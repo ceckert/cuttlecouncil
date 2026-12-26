@@ -26,13 +26,13 @@ Seconds measure sampled pass time. For optional cost comparisons, put a private 
 
 ## Review checks for state and input boundaries
 
-The `scoped-checks-v3` reviewer adds short, fixed questions based on added text in each fragment. They cover older state and mixed versions, retries after a state change, input normalization, and whether a test reaches the claimed failure. For example, a line splitter can prompt a check for CRLF input. A check alone gives no grounds to report a bug. Verify the reachable behavior and distinguish a test gap from a runtime failure.
+The `scoped-checks-v4` reviewer adds short, fixed questions based on added text in each fragment. They cover older state and mixed versions, retries after a state change, input normalization, and whether a test reaches the claimed failure. For example, a line splitter can prompt a check for CRLF input. A check alone gives no grounds to report a bug. Verify the reachable behavior and distinguish a test gap from a runtime failure.
 
 Check a parser against its accepted input first. An empty record violates a nonempty input precondition. It becomes a useful test case if the parser must reject it or if a supported caller can supply it. Check normalization before claiming that valid CRLF input fails.
 
 For ordering tests, identify which operations must overlap. If two requests must be pending together, starting both before waiting for either can satisfy that contract. Waiting for each result in turn does not prove that the requests were sequential. If the test promises parallel execution, verify the actual execution interval separately.
 
-For exception and resource handling, identify a reachable failure from the code, the stated contract or established API behavior. A second acquisition that can raise while the first resource is held can expose a leak. An opaque call by itself does not establish that it throws. Trace normal returns and ordering independently. When several checks share a fragment, the exception guidance uses a shorter form to fit the same budget.
+For exception and resource handling, identify a reachable failure from the code, the stated contract or established API behavior. A second acquisition that can raise while the first resource is held can expose a leak. An opaque call by itself does not establish that it throws. Trace normal returns and ordering independently. When the full instructions would exceed the budget, the reviewer gets a shorter version of each selected check. The compact instructions still require a reachable trigger and respect stated no-throw guarantees unless code contradicts them.
 
 These checks add at most 512 bytes of instructions per affected prompt. They never quote feedback, read the grade ledger, add reviewer passes or change routing. Changed prompts have different cache keys. This can increase input usage and reduce reuse on the first review. A local check does not qualify a pass for the cross-chunk sample.
 
