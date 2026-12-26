@@ -44,6 +44,12 @@ struct Snapshot: Decodable, Sendable {
                 let missed, false_alerts: Int
                 let precision, recall, false_alert_rate: Double?
             }
+            struct Council: Decodable, Sendable {
+                let caught, missed, pending, rescued_passes, dropped_passes: Int
+                let coverage: Double?
+            }
+            let council: Council?
+            let fresh: Bool?
             let batch: String
             let pending, missing, total: Int
             let items: [Item]
@@ -135,15 +141,15 @@ final class StateModel: ObservableObject {
         await update()
     }
 
-    func changeSample(closing batch: String? = nil) async {
+    func changeSample(closing batch: String? = nil, fresh: Bool = false) async {
         guard !busy, !error else { return }
         busy = true
         do {
-            let action = batch.map { ["close", $0] } ?? ["start", "12"]
+            let action = batch.map { ["close", $0] } ?? [fresh ? "fresh" : "start", "12"]
             _ = try await service.run("evaluate", ["sample"] + action)
             notice = batch == nil ? "Random sample saved locally." : "Sample archived. Grades preserved."
         } catch {
-            notice = "Couldn’t change the audit sample. Check the local evaluation report."
+            notice = fresh ? "Couldn’t start a fresh audit. Check eligible PRs with evaluate sample available." : "Couldn’t change the audit sample. Check the local evaluation report."
         }
         busy = false
         await update()
@@ -769,17 +775,36 @@ private struct LearningView: View {
         if let sample = data.sample {
             let done = sample.total - sample.pending - sample.missing
             HStack {
-                Label("Random audit", systemImage: "shuffle").fontWeight(.semibold)
+                Label(sample.fresh == true ? "Fresh PR audit" : "Random audit", systemImage: "shuffle").fontWeight(.semibold)
                 Spacer()
                 Text("\(done) of \(sample.total) resolved").monospacedDigit()
             }
             ProgressView(value: Double(done), total: Double(sample.total)).tint(.teal)
             HStack {
                 rate("Precision", sample.scores.precision)
-                rate("Recall", sample.scores.recall)
+                rate("Pass recall", sample.scores.recall)
                 rate("False alerts", sample.scores.false_alert_rate)
             }.padding(9).background(.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
             Text("\(sample.scores.missed) missed · \(sample.scores.false_alerts) false alerts · \(sample.missing) unavailable")
+            if let council = sample.council {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Label("Council coverage", systemImage: "person.2")
+                            .fontWeight(.semibold)
+                        Spacer()
+                        Text(council.coverage?.formatted(.percent.precision(.fractionLength(0))) ?? "—")
+                            .font(.headline)
+                    }
+                    Text("\(council.caught) of \(council.caught + council.missed) known defects in final reports")
+                    Text("\(council.rescued_passes) pass misses recovered · \(council.dropped_passes) catches lost")
+                        .foregroundStyle(.secondary)
+                    if council.pending > 0 {
+                        Text("\(council.pending) passes await grades or final matching. See evaluate sample members.")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }.monospacedDigit().padding(9)
+                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
             if sample.pending > 0 {
                 Text("Run copied commands in a private terminal. Check the scope independently before revealing a pass. Rates need complete grades and relevant controls.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -798,8 +823,11 @@ private struct LearningView: View {
         } else {
             Text("Randomly select up to 12 findings and 12 reviewer passes from the last 100 jobs. Silent passes are eligible. No model calls.")
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Start random audit") { Task { await model.changeSample() } }
-                .disabled(model.busy || model.error)
+            HStack {
+                Button("Start random audit") { Task { await model.changeSample() } }
+                Button("New PRs only") { Task { await model.changeSample(fresh: true) } }
+                    .help("Only PR families first reviewed with the current review instructions")
+            }.disabled(model.busy || model.error)
         }
     }
 

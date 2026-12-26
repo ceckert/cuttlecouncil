@@ -457,6 +457,8 @@ def insights(root, jobs, config, batch=None, selected=()):
             pending = audits.queue(items)
             learning["sample"] = dict(
                 batch=batch["batch"],
+                council=audits.council(batch, items, missing),
+                fresh=batch.get("fresh", False),
                 items=pending[:12], pending=len(pending), missing=len(missing),
                 total=len(batch["items"]), scores=audits.metrics(items, {}, missing),
             )

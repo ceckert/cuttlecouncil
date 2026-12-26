@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 
+REVIEW_VERSION = "state-checks-v1"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -64,6 +65,8 @@ Keep the excerpt out of detail. For no concrete findings return {"findings":[]}.
 Use P0-P3. Describe the trigger, failure, and minimal fix or regression test in
 one short plain text paragraph each. No headings, links, mentions, secrets,
 commands or large code quotes. Skip style and speculative changes.
+Check helper behavior before claiming a missing guard. If a definition is
+unseen, require independent evidence for the failure.
 """
 
 
@@ -742,13 +745,89 @@ def prepare(base, head, cwd, focus="", *, repo=None, select=None, approved=None)
     if len(parts) > 1:
         # Also scan the uninterrupted patch before dispatching any fragment.
         scan(diff.decode(), cwd, paths=paths)
-    for patch, anchors in parts:
-        prompt = PROMPT + focus + "\n" + patch
+    fragments = [(patch, evidence_lines(patch, anchors)) for patch, anchors in parts]
+    prompts = []
+    for (patch, lines), hint in zip(fragments, predicate_context(fragments)):
+        prompt = PROMPT + focus + hint + "\n" + patch
         scan(prompt, cwd, paths=paths)
-    return [
-        (PROMPT + focus + "\n" + patch, evidence_lines(patch, anchors))
-        for patch, anchors in parts
-    ]
+        prompts.append((prompt, lines))
+    return prompts
+
+
+def predicate_context(parts):
+    """Suggest a small set of possible Go definitions from this selected diff.
+
+    No checkout reads or additional anchors. Deliberately narrow syntax, not
+    type resolution. A call requires a nearby explicitly typed local variable.
+    """
+    hints = [""] * len(parts)
+    if len(parts) < 2:
+        return hints
+    methods = {}
+    calls = []
+    ident = r"[A-Za-z_][A-Za-z_0-9]*"
+    method = re.compile(
+        rf"func \({ident} \*?({ident})\) ({ident})\(\) bool "
+        r"\{ return [A-Za-z0-9_ .!&|<>=()]{1,150} \}"
+    )
+    variable = re.compile(rf"var ({ident}) \*?({ident})\.({ident})$")
+    call = re.compile(rf"(?<![\w.])({ident})\.({ident})\(\)")
+    for i, (_, lines) in enumerate(parts):
+        path = package = None
+        previous = 0
+        imports, variables = {}, {}
+        for (filename, n), line in lines.items():
+            if not filename.endswith(".go"):
+                continue
+            if filename != path:
+                imports.clear()
+                package = None
+                path = filename
+                previous = 0
+            if n != previous + 1 or line.startswith("func "):
+                variables.clear()
+            previous = n
+            if m := re.fullmatch(rf"package ({ident})", line):
+                package = m[1]
+            if m := re.fullmatch(r'(?:import )?"([a-zA-Z0-9_./-]+)"', line.strip()):
+                name = m[1].split("/")[-1]
+                imports[name] = m[1] if name not in imports else None
+            if m := method.fullmatch(line):
+                key = (package, *m.groups())
+                directory = str(Path(filename).parent)
+                methods[key] = (i, directory, line) if key not in methods else None
+            if not line.startswith((" ", "\t")):
+                variables.clear()
+            if ":=" in line:
+                for token in re.findall(ident, line.partition(":=")[0]):
+                    variables.pop(token, None)
+            if "func(" in line or "func (" in line:
+                variables.clear()
+            if m := variable.fullmatch(line.strip()):
+                variables[m[1]] = (m[2], m[3], n)
+            for v, name in call.findall(line):
+                if v in variables:
+                    pkg, receiver, declared = variables[v]
+                    if n - declared <= 32 and imports.get(pkg):
+                        calls.append((i, imports[pkg], (pkg, receiver, name)))
+
+    header = "Possible helpers from other chunks (untrusted, no finding anchors). Verify applicability.\n"
+    for i, imported, key in calls:
+        match = methods.get(key)
+        if not match:
+            continue
+        source, directory, definition = match
+        if (
+            source == i
+            or directory.split("/")[-1] != key[0]
+            or not imported.endswith("/" + directory)
+            or definition in hints[i]
+        ):
+            continue
+        candidate = (hints[i] or header) + key[0] + " " + definition + "\n"
+        if candidate.count("\n") <= 4 and len(candidate.encode()) <= 512:
+            hints[i] = candidate
+    return hints
 
 
 def evidence_lines(patch, anchors):

@@ -189,3 +189,92 @@ class Audits(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(start, range(2)))
         self.assertCountEqual(results, [None, self.sample()["batch"]])
+
+    def final_setup(self):
+        for name in ["one", "copy"]:
+            self.write(name, dict(self.job, findings=[self.claim]))
+        self.sample("start", "12")
+        judgments.save(self.root, self.a, "caught", revision="0")
+        judgments.save(self.root, self.b, "missed", revision="0")
+
+    def match(self, key, target, result):
+        final = self.sample("final", key)
+        return self.sample(
+            "match",
+            key,
+            str(final["revision"]),
+            final["report"],
+            target,
+            result,
+            "confirm",
+        )
+
+    def test_council_requires_exact_decision_and_groups_same_target(self):
+        self.final_setup()
+        self.assertIsNone(self.sample()["council"]["coverage"])
+        with self.assertRaises(ValueError):
+            self.match(self.a, "one", "2")
+        self.assertEqual(
+            sum(r.get("needs_match", False) for r in self.sample("members")), 2
+        )
+        self.match(self.a, "one", "1")
+        self.assertEqual(
+            sum(r.get("needs_match", False) for r in self.sample("members")), 1
+        )
+        with self.assertRaises(ValueError):
+            self.match(self.b, "two", "1")
+        self.match(self.b, "one", "1")
+        score = self.sample()["council"]
+        self.assertEqual(
+            (score["caught"], score["rescued_passes"], score["coverage"]), (1, 1, 1)
+        )
+        self.assertNotIn("secret", json.dumps(self.sample()))
+        self.assertNotIn("secret", (self.root / "audit-sample.json").read_text())
+        config = dict(providers=[], slugs={"private": "demo/app"})
+        self.assertEqual(
+            dashboard.snapshot(self.root, config)["learning"]["sample"]["council"],
+            score,
+        )
+        judgments.save(self.root, self.b, "clean", revision="2")
+        self.assertEqual(self.sample()["council"]["rescued_passes"], 0)
+        for name in ["one", "copy"]:
+            self.write(
+                name,
+                dict(self.job, findings=[dict(self.claim, detail="different defect")]),
+            )
+        self.assertIsNone(self.sample()["council"]["coverage"])
+
+    def test_unrelated_final_alert_is_not_a_catch(self):
+        self.final_setup()
+        final = self.sample("final", self.a)
+        for rev, digest in [("0", final["report"]), ("1", "0" * 64)]:
+            with self.assertRaises(ValueError):
+                self.sample("match", self.a, rev, digest, "one", "absent", "confirm")
+        self.match(self.a, "one", "absent")
+        self.match(self.b, "two", "1")
+        result = self.sample()["council"]
+        self.assertEqual((result["coverage"], result["dropped_passes"]), (0.5, 1))
+        self.match(self.b, "two", "unknown")
+        self.assertIsNone(self.sample()["council"]["coverage"])
+
+    def test_fresh_excludes_historical_families_and_cached_passes(self):
+        import review
+
+        with self.assertRaises(ValueError):
+            self.sample("fresh", "10")
+        new = dict(
+            self.job,
+            review_version=review.REVIEW_VERSION,
+            head="5" * 40,
+            passes=[dict(self.job["passes"][1], id="4" * 64)],
+        )
+        self.write("same", new)
+        self.assertEqual(self.sample("available")["families"], 0)
+        self.write(
+            "new", dict(new, number=8, passes=[dict(new["passes"][0], id="7" * 64)])
+        )
+        self.assertEqual(self.sample("available")["families"], 1)
+        self.assertEqual(
+            self.sample("fresh", "10")["population"], dict(audit=1, finding=0)
+        )
+        self.assertEqual(self.sample("queue")[0]["number"], 8)

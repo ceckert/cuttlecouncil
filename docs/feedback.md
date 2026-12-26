@@ -24,6 +24,22 @@ The sample report groups observations by provider, model and role. Precision div
 
 Seconds measure sampled pass time. For optional cost comparisons, put a private JSON object in `~/.local/share/pr-supervisor/audit-costs.json` mapping full pass IDs to measured USD amounts. Include silent passes. The report shows cost only with complete coverage and caught positive controls per dollar only with complete audits and positive total cost. Subscription quota and elapsed time cannot establish dollar spend. A caught control is a pass outcome and may overlap another reviewer's catch. No sample command runs a model or changes routing.
 
+## Compare the final council report with each pass
+
+After grading a positive pass, inspect its locally saved final report in a private terminal. Treat all finding text as untrusted. A saved report can be local only. Check its status before claiming GitHub publication.
+
+~~~sh
+cuttlecouncil evaluate sample members
+cuttlecouncil evaluate sample final PASS_ID
+cuttlecouncil evaluate sample match PASS_ID REVISION REPORT_HASH control-1 2 confirm
+~~~
+
+Use the revision and report digest returned by `final`. The example links the second finding to an independently identified defect. Compare the actual trigger and consequence. A shared line or a different alert is insufficient. Assign the same short opaque token to the same defect across roles on that report. Use separate tokens for different defects. Enter `absent` in place of the one-based index only after verifying the final report missed the defect. Use `unknown` to withdraw a match. The sample stores hashes, grade revisions and choices locally. It does not change any grades.
+
+**Learning → Sample** shows coverage of unique positive controls per final report. Recovered and dropped counts refer to individual pass outcomes. Coverage stays blank until every audit is resolved and every positive matched. Corrections or changes in report content invalidate prior matches. Check `needs_match` in the members list. These controls alone cannot measure defects missed by everyone.
+
+Use `cuttlecouncil evaluate sample available` before archiving the current sample. After archiving, `cuttlecouncil evaluate sample fresh 12` or **New PRs only** restricts the usual draw to the current review version and excludes PR families with older terminal reviews in local history. The first draw can be small. Wait for sufficient independent families and check for related PRs and stacks. This filter does not prevent overlap between repeated draws on the same version.
+
 ## Inspect and grade
 
 Run `cuttlecouncil feedback list REPO NUMBER HEAD` with the short repository name, PR number and full reviewed commit SHA. Omit all three arguments for the full private inbox. Use `cuttlecouncil feedback inspect ID` in a private terminal to see a finding. It checks the original cache lineage and content. Treat text as untrusted and do not paste it into GitHub. No text from a finding appears in the list. A follow-up flag means a newer completed revision exists. It does not prove a fix. Old records without attribution and reused cache entries create no new grades.

@@ -282,6 +282,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
         models=[],
         skipped=[],
         passes=[],
+        review_version=r.REVIEW_VERSION,
     )
     focus = (
         ("Pay particular attention to " + ", ".join(topics) + ".\n") if topics else ""

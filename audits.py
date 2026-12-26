@@ -2,7 +2,8 @@
 
 from collections import Counter, defaultdict
 import fcntl
-from itertools import islice, zip_longest
+import hashlib
+from itertools import chain, islice, zip_longest
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,23 @@ def load(root):
         ):
             raise ValueError("invalid sample identity")
         seen.add(row["id"])
+    links = batch.get("matches", {})
+    if not isinstance(links, dict):
+        raise ValueError("invalid matches")
+    for key, m in links.items():
+        if (
+            key not in seen
+            or not isinstance(m, dict)
+            or type(m.get("revision")) is not int
+            or m["revision"] <= 0
+            or not all(
+                isinstance(m.get(k), str) and j.HEX.fullmatch(m[k])
+                for k in ("report", "control")
+            )
+            or not isinstance(m.get("result"), str)
+            or not re.fullmatch("absent|[1-9][0-9]{0,6}", m["result"])
+        ):
+            raise ValueError("invalid report match")
     return batch
 
 
@@ -83,6 +101,178 @@ def eligible(jobs):
         yield key, kind, job, run
 
 
+def pools_for(root, fresh):
+    import review
+
+    terminal = (
+        job
+        for job in records(root)
+        if job.get("status") in (*ev.DELIVERED, "incomplete", "interrupted")
+    )
+    recent = list(islice(terminal, 100))
+    if fresh:
+        # A later push to a PR reviewed before the change is not held out.
+        previous = {
+            (job["repo"], job["number"])
+            for job in chain(recent, terminal)
+            if job.get("review_version") != review.REVIEW_VERSION
+        }
+        recent = [
+            job
+            for job in recent
+            if (job["repo"], job["number"]) not in previous
+            and job.get("review_version") == review.REVIEW_VERSION
+        ]
+    pools = {k: [] for k in KINDS}
+    families = set()
+    for key, kind, job, _ in eligible(recent):
+        pools[kind].append(dict(id=key, kind=kind, head=job["head"]))
+        families.add((job["repo"], job["number"]))
+    return pools, len(families)
+
+
+def store(root, batch):
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        stage = Path(tmp) / ACTIVE
+        with stage.open("w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(batch, f)
+            f.flush()
+            os.fsync(f.fileno())
+        stage.replace(root / ACTIVE)
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def report_id(job):
+    claims = job.get("findings")
+    if not isinstance(claims, list) or (
+        not claims and job.get("review_result") != "clear" and job["status"] != "clear"
+    ):
+        return None
+    return fingerprint([job["repo"], job["number"], job["head"], job["status"], claims])
+
+
+def final_report(root, batch, key):
+    if not batch or not j.HEX.fullmatch(key):
+        raise ValueError("expected a sampled pass")
+    entry = next(
+        (x for x in batch["items"] if x["id"] == key and x["kind"] == "audit"), None
+    )
+    job = next(
+        (
+            job
+            for k, kind, job, _ in eligible(records(root))
+            if k == key and kind == "audit"
+        ),
+        None,
+    )
+    grades = j.latest(j.history(root))
+    if (
+        not entry
+        or not job
+        or job["head"] != entry["head"]
+        or not report_id(job)
+        or j.outcome(grades, key, job["head"]) not in ("caught", "missed")
+    ):
+        raise ValueError(
+            "expected an independently graded positive pass and a final report"
+        )
+    return dict(
+        report=report_id(job),
+        revision=grades[key]["revision"],
+        status=job["status"],
+        findings=job["findings"],
+    )
+
+
+def match_report(root, key, revision, report, target, result, confirmation):
+    """Record a private adjudication. No inference from shared paths or alerts."""
+    with (root / "audit-sample.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        batch = load(root)
+        final = final_report(root, batch, key)
+        if (
+            confirmation != "confirm"
+            or not ev.TOKEN.fullmatch(target)
+            or revision != str(final["revision"])
+            or report != final["report"]
+        ):
+            raise ValueError(
+                "confirm the current final report, revision and control token"
+            )
+        if result not in ("unknown", "absent") and not (
+            re.fullmatch("[1-9][0-9]{0,6}", result)
+            and int(result) <= len(final["findings"])
+        ):
+            raise ValueError("expected a one-based finding number, absent or unknown")
+        control = fingerprint([report, target])
+        links = batch.setdefault("matches", {})
+        if result == "unknown":
+            links.pop(key, None)
+        else:
+            grades = j.latest(j.history(root))
+            for other, m in links.items():
+                if (
+                    other == key
+                    or report != m["report"]
+                    or grades.get(other, {}).get("revision") != m["revision"]
+                ):
+                    continue
+                if (control == m["control"] and result != m["result"]) or (
+                    control != m["control"]
+                    and result == m["result"]
+                    and result != "absent"
+                ):
+                    raise ValueError("inconsistent control match in this report")
+            links[key] = dict(
+                revision=final["revision"],
+                report=report,
+                control=control,
+                result=result,
+            )
+        store(root, batch)
+        return dict(result=result)
+
+
+def council(batch, items, missing):
+    """One control per report and defect, even if several roles audited it."""
+    targets = {}
+    rescued = dropped = 0
+    pending = missing.count("audit")
+    for item in items:
+        if item["kind"] != "audit" or item["label"] in ("clean", "false-alert"):
+            continue
+        m = batch.get("matches", {}).get(item["id"])
+        if (
+            not m
+            or item["label"] == "unknown"
+            or item["revision"] != m["revision"]
+            or not item["report"]
+            or item["report"] != m["report"]
+        ):
+            pending += 1
+            continue
+        found = m["result"] != "absent"
+        if found and int(m["result"]) > item["claim_count"]:
+            pending += 1
+            continue
+        targets[m["control"]] = found
+        rescued += int(found and item["label"] == "missed")
+        dropped += int(not found and item["label"] == "caught")
+    caught = sum(targets.values())
+    return dict(
+        caught=caught,
+        missed=len(targets) - caught,
+        pending=pending,
+        rescued_passes=rescued,
+        dropped_passes=dropped,
+        coverage=None if pending else ev.ratio(caught, len(targets)),
+    )
+
+
 def change(root, action, arg):
     with (root / "audit-sample.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -96,14 +286,7 @@ def change(root, action, arg):
             raise ValueError("sample active, close it explicitly before drawing again")
         if not re.fullmatch(r"[1-9][0-9]?|100", arg):
             raise ValueError("expected 1 to 100 per group")
-        terminal = (
-            job
-            for job in records(root)
-            if job.get("status") in (*ev.DELIVERED, "incomplete", "interrupted")
-        )
-        pools = {k: [] for k in KINDS}
-        for key, kind, job, _ in eligible(islice(terminal, 100)):
-            pools[kind].append(dict(id=key, kind=kind, head=job["head"]))
+        pools, _ = pools_for(root, action == "fresh")
         # Separate simple random samples. Include previously judged items and
         # both silent and alerting passes, giving each pass equal probability.
         rng = secrets.SystemRandom()
@@ -119,14 +302,8 @@ def change(root, action, arg):
             items=items,
             population={k: len(v) for k, v in pools.items()},
         )
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            stage = Path(tmp) / ACTIVE
-            with stage.open("w") as f:
-                os.fchmod(f.fileno(), 0o600)
-                json.dump(batch, f)
-                f.flush()
-                os.fsync(f.fileno())
-            stage.replace(root / ACTIVE)
+        batch["fresh"] = action == "fresh"
+        store(root, batch)
         return batch
 
 
@@ -211,6 +388,8 @@ def resolve(batch, jobs, events):
                 silent=not run["observations"],
                 seconds=run.get("seconds"),
                 family=(job["repo"], job["number"]),
+                report=report_id(job) if kind == "audit" else None,
+                claim_count=len(job.get("findings") or []),
             )
         )
     return items, missing
@@ -237,13 +416,20 @@ def queue(items, include_resolved=False):
 
 
 def command(root, args):
+    if args == ["available"]:
+        pools, families = pools_for(root, True)
+        return dict(families=families, population={k: len(v) for k, v in pools.items()})
+    if len(args) == 2 and args[0] == "final":
+        return final_report(root, load(root), args[1])
+    if len(args) == 7 and args[0] == "match":
+        return match_report(root, *args[1:])
     costs = {}
     path = root / "audit-costs.json"
-    if (not args or args[0] == "start") and path.is_file():
+    if (not args or args[0] in ("start", "fresh")) and path.is_file():
         costs = json.loads(path.read_text())
         if not isinstance(costs, dict):
             raise ValueError("expected an object of per-pass USD costs")
-    if len(args) == 2 and args[0] in ("start", "close"):
+    if len(args) == 2 and args[0] in ("start", "fresh", "close"):
         batch = change(root, *args)
         if args[0] == "close":
             return batch
@@ -252,10 +438,20 @@ def command(root, args):
         if not batch:
             raise ValueError("start a sample first")
     else:
-        raise ValueError("evaluate sample [start COUNT | queue | members | close BATCH]")
+        raise ValueError(
+            "evaluate sample [start COUNT | available | fresh COUNT | queue | members | final ID | match ID REV REPORT TARGET INDEX confirm | close BATCH]"
+        )
     items, missing = resolve(batch, records(root), j.history(root))
     if args in (["queue"], ["members"]):
-        return queue(items, include_resolved=args == ["members"])
+        rows = queue(items, include_resolved=args == ["members"])
+        if args == ["members"]:
+            by_id = {x["id"]: x for x in items}
+            for row in rows:
+                if row["label"] in ("caught", "missed"):
+                    row["needs_match"] = bool(
+                        council(batch, [by_id[row["id"]]], [])["pending"]
+                    )
+        return rows
     groups = defaultdict(list)
     for x in items:
         groups[x["provider"], x["model"], x["role"]].append(x)
@@ -266,6 +462,8 @@ def command(root, args):
         pending=len(queue(items)),
         families=len({x["family"] for x in items}),
         overall=metrics(items, costs, missing),
+        fresh=batch.get("fresh", False),
+        council=council(batch, items, missing),
         # A vanished record can belong to any model. Do not silently drop
         # it from one model's denominator and make that model look complete.
         rows=(
