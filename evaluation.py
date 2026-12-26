@@ -85,6 +85,7 @@ def report(root, jobs=None, events=None):
     decisions = judgments.latest(judgments.history(root) if events is None else events)
     groups = defaultdict(list)
     jev = defaultdict(Counter)
+    verified_fixes = 0
     for job, run in attempts(jobs):
         model = run.get("model")
         provider = run.get("provider", "").split(":")[0]
@@ -117,6 +118,8 @@ def report(root, jobs=None, events=None):
                 audits[audit] += 1
             for item in run.get("observations", []):
                 label = judgments.outcome(decisions, item["id"], head)
+                if label == "confirmed" and decisions[item["id"]]["source"] == "verified_repro":
+                    verified_fixes += 1
                 if bucket is not None and label in judgments.LABELS["finding"]:
                     bucket[label] += 1
                 grades[label] += 1
@@ -165,6 +168,7 @@ def report(root, jobs=None, events=None):
     skipped = sum(len(j.get("skipped", [])) for j in done)
     return dict(
         rows=rows,
+        verified_fixes=verified_fixes,
         delivered=len(done),
         partial=sum(bool(j.get("skipped")) for j in done),
         ci_grace=dict(

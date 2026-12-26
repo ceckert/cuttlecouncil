@@ -111,6 +111,10 @@ class LearningMenu(unittest.TestCase):
         data = d.snapshot(self.root, self.config)
         score, = data["performance"]["scores"]
         self.assertEqual((score["graded"], score["positives"]), (1, 1))
+        self.assertEqual(data["performance"]["verified_fixes"], 1)
+        self.assertEqual(data["performance"]["graded"], 1)
+        self.assertEqual(data["performance"]["audited"], 1)
+        self.assertIsNone(data["performance"]["turnaround"])
         self.assertNotIn(proof[-1], json.dumps(data))
         self.assertEqual(
             evaluation.report(self.root)["jev_outcomes"]["high"],

@@ -50,6 +50,8 @@ Start in **Jobs** to see the reason for each plan. **Performance** separates com
 - [Grade outcomes](docs/feedback.md), [replay paired examples](docs/evaluation.md) and [compare policies](docs/policy.md)
 - [Architecture](docs/specs/REVIEW-INTELLIGENCE.md), [delivery log](docs/specs/DELIVERY.md) and [Octogee worker handoff](AGENTS.md)
 
+[Repair agents](docs/feedback.md#automatic-repair-feedback) can automatically submit matched failing and passing test results for a finding. The local ledger counts a repeated proof once and preserves owner corrections.
+
 Run `cuttlecouncil evaluate report 100` to compare recent review times, skipped roles, calls and grades. The default planner uses local rules. The optional Jev planner sends structural metrics to TypeSafe and can change live depth and roles. Promoting a benchmark candidate changes only the private comparison baseline.
 
 ## Meet Quill

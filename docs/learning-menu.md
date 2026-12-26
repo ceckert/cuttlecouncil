@@ -8,7 +8,7 @@ In **Jobs**, look for the plan under a revision. The supervisor lists the reason
 
 ## Read the scores
 
-**Performance** counts completed and skipped passes on delivered reviews, including how many were reused from cache. It lists incomplete or interrupted jobs separately. A completed pass does not imply correctness.
+**Performance** counts completed and skipped passes on delivered reviews, including how many were reused from cache. It lists incomplete or interrupted jobs separately. The panel also shows median and p90 delivery times, graded findings, verified fixes and audited passes. Verified fixes count reproduced finding observations, including those submitted by [repair agents](feedback.md#automatic-repair-feedback). They contribute to precision. Recall requires separate audits.
 
 Each model and role has its own row. Precision uses explicitly graded findings. Recall uses audits with known defects. The ranges are descriptive 95% intervals. Repeated pushes can be correlated. A dash means the sample is missing. Cached answers never earn another independent grade. Earlier jobs may contribute completion counts while having no model attribution. The p90 measures the duration of a pass, not total PR turnaround.
 
