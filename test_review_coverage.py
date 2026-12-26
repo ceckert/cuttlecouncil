@@ -124,6 +124,59 @@ class ScopedChecks(unittest.TestCase):
         self.assertIn("older", check)
         self.assertLessEqual(len(check.encode()), 512)
 
+    def test_cleanup_claim_needs_evidence_even_in_an_ordering_test(self):
+        for contract in (
+            "// Open two leases concurrently.",
+            "// Open two leases concurrently. The second acquire may throw Busy.",
+            "// Open two leases concurrently. Both operations always succeed.",
+        ):
+            with self.subTest(contract=contract):
+                [check] = self.prompts(
+                    contract
+                    + "\na := pool.acquire()\nb := pool.acquire()\na.release()\nb.release()"
+                )
+                self.assertIn("Pending work can overlap", check)
+                self.assertIn("Never assume", check)
+                self.assertIn("reachable", check)
+                self.assertIn("API", check)
+                self.assertNotIn("Busy", check)
+
+    def test_exception_check_is_local_and_not_a_global_filter(self):
+        for source in (
+            "handle.close()",
+            "acquireSlot()",
+            "raise Busy()",
+            "throw err",
+            "finally: cleanup()",
+        ):
+            with self.subTest(source=source):
+                check, nearby, plain = self.prompts(
+                    source, "parse(row)", "disclosed = repurchased"
+                )
+                self.assertIn("exception", check)
+                self.assertNotIn("exception", nearby)
+                self.assertEqual(plain, "")
+
+    def test_ambiguous_resource_words_alone_do_not_trigger_guidance(self):
+        [check] = self.prompts("// Close the release notes after the lease ends.")
+        self.assertEqual(check, "")
+
+    def test_exception_check_preserves_all_topics_at_capacity(self):
+        [check] = self.prompts(
+            "legacy()\nretry()\nparse(payload)\n// concurrent\nres.release()"
+        )
+        for word in (
+            "older",
+            "retry",
+            "normalization",
+            "serial completion",
+            "reachable",
+            "exception",
+            "coverage",
+        ):
+            self.assertIn(word, check)
+        self.assertLessEqual(len(check.encode()), 512)
+
     def test_only_added_text_controls_selection(self):
         self.assertEqual(review.scoped_checks({("retry_test.go", 4): "return 3"}), "")
         self.assertEqual(review.scoped_checks({}), "")

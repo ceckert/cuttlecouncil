@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "scoped-checks-v2"
+REVIEW_VERSION = "scoped-checks-v3"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -795,6 +795,13 @@ _SCOPED_CHECKS = (
 )
 
 
+_EXCEPTION_TERMS = frozenset(
+    "acquire dispose cleanup unlock finally catch "
+    "exception exceptions raise raises throw throws".split()
+)
+_CHECK_GUARD = "Verify reachable states and guards. Distinguish concrete coverage gaps from runtime bugs."
+
+
 def scoped_checks(lines):
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", "\n".join(lines.values()))
     words = set(re.findall(r"[a-z]+", text.lower()))
@@ -809,12 +816,24 @@ def scoped_checks(lines):
     checks = [
         msg for terms, msg in _SCOPED_CHECKS if not words.isdisjoint(terms.split())
     ]
-    if not checks:
+    if not words.isdisjoint(_EXCEPTION_TERMS) or re.search(
+        r"\b(?:close|release)\s*\(", text, re.IGNORECASE
+    ):
+        # Keep all other checks when a fragment exercises several topics.
+        detailed = (
+            "Never assume opaque calls such as acquire or release can throw. "
+            "For an exception finding, show a reachable trigger from code, a contract "
+            "or known API semantics and trace its impact."
+        )
+        prompt = " ".join([*checks, detailed, _CHECK_GUARD]) + "\n"
+        if len(prompt.encode()) <= 512:
+            return prompt
+        guard = "Require reachable exceptions shown by code or API contract. Check guards and coverage."
+    elif checks:
+        guard = _CHECK_GUARD
+    else:
         return ""
-    return (
-        " ".join(checks)
-        + " Verify reachable states and guards. Distinguish concrete coverage gaps from runtime bugs.\n"
-    )
+    return " ".join([*checks, guard]) + "\n"
 
 
 _HINT_BYTES = 512
