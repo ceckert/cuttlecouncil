@@ -1,6 +1,20 @@
 # Evaluate reviewers locally
 
-Use `cuttlecouncil evaluate report` for a private scorecard. It reads existing local jobs and owner decisions. It never invokes a model, requests a hosted review, changes assignments or posts results.
+Run `cuttlecouncil evaluate report 100` for the 100 most recently updated delivered, incomplete or interrupted jobs. Omit the count for all history. The report reads local job records, owner decisions and [verified reproductions](feedback.md). It makes no provider calls, posts nothing and leaves routing unchanged.
+
+## Compare review runs
+
+| Field | Interpretation |
+| --- | --- |
+| `delivered`, `partial`, `failures` | Partial reviews are a subset of deliveries. Inspect `skipped_by_role` for missing passes. |
+| `timing` | Each recorded phase reports a sample count, median and p90 in seconds for delivered jobs. Total runs from queue entry through local completion or publication. Concurrent model time overlaps review time and is excluded from the total. |
+| `ci_grace` | Of the jobs that waited for CI, how many had a failure or patch coverage in their saved plan? Later retries can update the plan. |
+| `calls` | Recorded reviewer CLI attempts, including retries and failovers, and separate Jev requests. Cache hits add no calls. Check `jobs` for the number of instrumented jobs. Older histories without counters show null. Counts cannot establish token usage or charges. |
+| `jev_outcomes` | Distinct uncached passes by planned depth, with finding labels and known audit outcomes. Unknown counts ungraded or withdrawn findings. Multiple observations can refer to one bug. |
+
+Compare similar PR sizes and risk levels. Check a sample of unflagged changes as well as reported findings. Grading only successfully reproduced bugs biases precision upward. Keep separate clean controls for false alarms and independent known defects for misses.
+
+## Read the model rows
 
 - **Precision** counts confirmed and valid but deferred findings divided by those plus incorrect findings. Severity rows use that same definition. Duplicates and unknowns stay outside the denominator. Suggestions do not count as decisions.
 - **Recall** uses independently audited passes marked caught or missed. A clean receipt does not imply that the reviewer caught everything. Clean and false-alert audits produce a separate false-alert rate.

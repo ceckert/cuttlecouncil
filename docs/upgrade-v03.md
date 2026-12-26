@@ -56,7 +56,7 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 ~~~
 
-Setup reuses the existing repositories, queue and settings. The timer still uses the same launcher. Check the app version in About, then run `cuttlecouncil resume` only if the timer should run. Confirm fresh polls with `cuttlecouncil status`. The [classifier](shadow.md) defaults to off and only supports shadow comparisons when enabled.
+Setup reuses the existing repositories, queue and settings. The timer still uses the same launcher. Check the app version in About, then run `cuttlecouncil resume` only if the timer should run. Confirm fresh polls with `cuttlecouncil status`. For current builds see [planner status and controls](shadow.md). Older releases used a separate shadow sampler.
 
 If verification fails, leave reviews paused. Quit the app and stop the timer using the [maintenance instructions](setup.md#stop-or-uninstall). Keep the failed runtime and app aside. Restore the saved runtime, launcher and previous app to their original paths, verify the previous version and snapshot, then re-enable the timer as appropriate. Do not replace newer job records with an old backup after reviews have resumed.
 

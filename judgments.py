@@ -55,6 +55,33 @@ def latest(events):
     return {e["id"]: e for e in events if e["source"] in TRUSTED_SOURCES}
 
 
+def outcome(decisions, key, head):
+    """Recheck older records written before proofs were bound to a reviewed head."""
+    event = decisions.get(key)
+    if not event:
+        return "unknown"
+    if event["source"] == "verified_repro":
+        proof = event.get("proof") or {}
+        if not (
+            isinstance(proof, dict)
+            and isinstance(head, str)
+            and SHA.fullmatch(head)
+            and proof.get("before_sha") == head
+            and isinstance(proof.get("after_sha"), str)
+            and SHA.fullmatch(proof["after_sha"])
+            and proof["after_sha"] != head
+            and isinstance(proof.get("command_sha256"), str)
+            and HEX.fullmatch(proof["command_sha256"])
+            and type(proof.get("before_exit")) is int
+            and proof["before_exit"] != 0
+            and type(proof.get("after_exit")) is int
+            and proof["after_exit"] == 0
+            and event["label"] in ("confirmed", "caught", "missed")
+        ):
+            return "unknown"
+    return event["label"]
+
+
 def record_repro(
     root, key, label, before_sha, after_sha, before_exit, after_exit, command_sha256
 ):
@@ -68,13 +95,15 @@ def record_repro(
     if not HEX.fullmatch(command_sha256):
         raise ValueError("expected a 64-character lowercase hex command digest")
     b_exit, a_exit = int(before_exit), int(after_exit)
-    if label in ("confirmed", "caught") and (b_exit == 0 or a_exit != 0):
+    if b_exit == 0 or a_exit != 0:
         raise ValueError("proof must fail before (nonzero) and pass after (0)")
     with (root / "judgments.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         target = next((t for t in identities(records(root)) if t[0] == key), None)
         if target is None:
             raise ValueError("unknown or reused observation")
+        if before_sha != target[2].get("head"):
+            raise ValueError("before_sha must match the reviewed head")
         kind = target[1]
         if label not in LABELS[kind] or label not in ("confirmed", "caught", "missed"):
             raise ValueError("invalid verified_repro label for " + kind)
@@ -174,7 +203,7 @@ def inbox(jobs, events, limit=40):
                     head=head,
                     severity=row.get("severity"),
                     evidence=row.get("evidence"),
-                    label=grade.get("label", "unknown"),
+                    label=outcome(accepted, key, head),
                     revision=grade.get("revision", 0),
                     suggestion=hints.get(key, {}).get("label"),
                     followup=revisions[family] != head,
@@ -222,6 +251,13 @@ def command(root, args):
         return inspect(root, args[1])
     if not args or args == ["list"]:
         return inbox(records(root), history(root), limit=None)
+    if len(args) == 4 and args[0] == "list" and args[2].isdigit() and SHA.fullmatch(args[3]):
+        repo, number, head = args[1], int(args[2]), args[3]
+        family = (
+            job for job in records(root)
+            if job.get("repo") == repo and job.get("number") == number
+        )
+        return [row for row in inbox(family, history(root), limit=None) if row["head"] == head]
     if len(args) == 2 and args[0] == "history" and HEX.fullmatch(args[1]):
         return [e for e in history(root) if e["id"] == args[1]]
     if len(args) == 3 and args[0] == "suggest":
@@ -231,5 +267,5 @@ def command(root, args):
     if len(args) == 8 and args[0] == "record-repro":
         return record_repro(root, *args[1:])
     raise ValueError(
-        "feedback list | inspect ID | history ID | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
+        "feedback list [REPO NUMBER HEAD] | inspect ID | history ID | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
     )

@@ -10,6 +10,10 @@ CuttleCouncil is a **single-user workstation tool**. Only register trusted clone
 - Local JSON reports, caches, logs and provider history can contain private code or identifiers. There is no automatic history purge. The compact desktop snapshot omits finding text. It includes repository names, PR numbers and links.
 - GitHub posting is initially disabled. If enabled, findings appear under your GitHub account as an automated advisory review visible to everyone who can read the PR. The publisher rejects unsupported anchors, links and mentions, and checks author, repository, draft status and SHA before posting. False positives are possible.
 
+## Optional Jev planner
+
+The [Jev planner](docs/shadow.md) uses a separate TypeSafe API key and can incur usage outside the reviewer subscriptions. When configured, the supervisor can send structural counts, risk flags, language categories and CI metrics before the review patch scan. The adapter reads `TYPESAFE_API_KEY`, `SYSTEM_ONE_API_KEY` or the macOS Keychain. It does not pass the key to reviewer CLIs. Leave the planner on local rules if these metrics cannot leave the workstation.
+
 ## Account boundaries
 
 The service launches unmodified official CLIs. It passes an allowlist of environment variables that excludes provider API keys and GitHub tokens. It never reads OAuth token files or exports subscriptions as model endpoints. CLIs still use their own persisted configuration and account controls.

@@ -12,7 +12,7 @@ During a batch, a background thread polls GitHub at 45-second intervals. The mac
 
 ## Planner
 
-[planner.py](../planner.py) scores the whole PR before splitting it. Use `cuttlecouncil plan REPO NUMBER` to preview the same decision.
+[planner.py](../planner.py) scores the whole PR before splitting it. Use `cuttlecouncil plan REPO NUMBER` to preview the default rules. The [optional Jev planner](shadow.md) can change the live decision after the CI wait.
 
 | Signal | Points |
 | --- | ---: |

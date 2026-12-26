@@ -56,6 +56,16 @@ class Judgments(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.call(*args)
 
+    def test_feedback_for_exact_revision_only(self):
+        for field, value in (("repo", "other"), ("number", 2), ("head", "b" * 40)):
+            job = self.job | {field: value, "passes": [dict(id="f" * 64, role="regression", chunk=1)]}
+            (self.root / "jobs" / f"{field}.json").write_text(json.dumps(job))
+        rows = self.call("list", "reef", "1", "a" * 40)
+        self.assertEqual([row["id"] for row in rows], [self.obs, self.audit])
+        self.assertEqual(self.call("list", "reef", "3", "a" * 40), [])
+        with self.assertRaises(ValueError):
+            self.call("list", "reef", "1", "aaaa")
+
     def test_racing_grade_and_supersession(self):
         def save(label):
             try:
@@ -104,7 +114,7 @@ class Judgments(unittest.TestCase):
             self.call("inspect", key)
 
     def test_verified_repro_records_proof_and_never_overrides_owner(self):
-        before, after = "1" * 40, "2" * 40
+        before, after = self.job["head"], "2" * 40
         cmd_sha = "3" * 64
         # Reject invalid proof outcomes and identical SHAs.
         with self.assertRaises(ValueError):
@@ -113,6 +123,10 @@ class Judgments(unittest.TestCase):
             self.call("record-repro", self.obs, "confirmed", before, after, "1", "1", cmd_sha)
         with self.assertRaises(ValueError):
             self.call("record-repro", self.obs, "confirmed", before, before, "1", "0", cmd_sha)
+        with self.assertRaises(ValueError):
+            self.call("record-repro", self.obs, "confirmed", "1" * 40, after, "1", "0", cmd_sha)
+        with self.assertRaises(ValueError):
+            self.call("record-repro", self.audit, "missed", before, after, "0", "0", cmd_sha)
 
         event = self.call(
             "record-repro", self.obs, "confirmed", before, after, "1", "0", cmd_sha

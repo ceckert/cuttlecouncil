@@ -1,31 +1,21 @@
-# Compare Gemini with the review planner
+# Check the review planner
 
-CuttleCouncil can ask the signed-in Antigravity CLI for a second opinion **after** the regular review finishes. The result stays local. It cannot select a reviewer, change a role, delay publication of that review, release held content or create another receipt.
-
-## Opt in on one workstation
-
-Use a registered Gemini reviewer with supported [headless mode](https://antigravity.google/docs/cli/headless/). Check that `agy models` offers `gemini-helium-low` and confirm that paid overages and automatic credit purchases are disabled for the account. Read the [account and disclosure boundaries](../SECURITY.md) first. This option applies to eligible reviews in **all** configured repositories.
+CuttleCouncil defaults to local rules. The old Gemini shadow sampler was retired. On a workstation configured with `"planner": "jev"`, TypeSafe System One scores structural features for live reviews. Local code uses those scores to set depth and roles, always including correctness. The router still chooses eligible providers.
 
 ~~~sh
-cuttlecouncil classifier          # default off
-cuttlecouncil classifier shadow   # allow optional calls on subsequent idle polls
-cuttlecouncil classifier report   # aggregate saved comparisons, no model call
-cuttlecouncil classifier off      # stop future samples
+cuttlecouncil classifier          # jev or off
+cuttlecouncil classifier report   # saved decisions, fallbacks and thresholds
+cuttlecouncil evaluate report 100 # recent delivery, timing, calls and graded outcomes
 ~~~
 
-There is no live mode. A timed-out or malformed response consumes the attempt. Turning sampling off leaves local history intact. A call already started may still finish.
+These commands read local records. The `plan` preview uses rules only and can differ from a live Jev review. When CI grace applies, the worker waits for the next eligible poll before requesting a classification. Missing credentials or a failed classification request lead to a rule-based plan.
 
-## Limits and eligibility
+## Privacy and control
 
-- The supervisor checks only after a successful discovery with no review work. Pending publication, retry requests, waiting jobs, a pause or a busy provider prevent admission. A review must have passed the normal review checks, finished after opt-in and be less than an hour old. Held or specially approved revisions, low-effort work and unknown context are skipped.
-- Only one attempt per revision, at most one sample every 15 minutes across the installation. The timer selects the newest eligible revision. A preflight can skip an attempt without consuming it. The experiment uses the supervisor and provider locks. A 15-second budget covers checks and inference.
-- Both Gemini windows must be available and above the configured reserve or 3%, whichever is higher, plus two percentage points. This extra margin does not guarantee a specific cost. Active AGY cooldowns stop sampling. The adapter uses the same restricted environment, sign-in verification and no-credit session settings as Gemini reviews. It never retries with another model or an API key.
-- The supervisor rechecks open, same-repository, non-draft author eligibility, head and base before and after the call. A changed revision or configuration invalidates the result. The classifier cannot alter a production cooldown.
+Jev is a separate API request. The [adapter](../system_one.py) sends counts, language and risk categories, change flags and CI metrics. It omits repository names, paths, raw patches, findings and logs. The request can precede the review patch scan. Check [account boundaries](../SECURITY.md) before using it.
 
-## Data and interpretation
+To return to local rules, pause discovery, let the active batch finish, run `cuttlecouncil classifier off` and verify with `cuttlecouncil classifier`. Resume only if previously running. This keeps history and provider settings intact. Older builds may report only the retired sampler state. Check the `planner` field in the report on those builds.
 
-Only allowlisted language and risk categories, anonymous group numbers, structural counts, coverage percentages where known, and CI counts go into the scanned prompt. It contains no repository identifiers, paths, PR text, patches, findings, credentials or raw logs. The classifier receives the evidence available at review time. A response must use exactly the supplied groups, cite known fields, include correctness and preserve unknown test coverage. Partial counts are lower bounds.
+## Interpret the numbers
 
-The supervisor stores one private comparison in `~/.local/share/pr-supervisor/shadow/<job-id>.json`. It includes revision identities, fingerprint, rule-based depth and roles, duration, and the validated typed prediction when available. No free-form answer or provider error is retained. Attempt counts include these samples. A record left at `started` after interruption is never automatically retried.
-
-The report compares each group's depth and role set to the original whole-PR plan. A difference in any group counts once per revision. Abstentions, timeouts, rejected and stale replies are excluded from that comparison. **Disagreement does not establish accuracy.** Compare independent, graded outcomes across PR families before considering any policy change.
+The classifier report counts saved decisions and reviews with findings. One job can make several attempts. A finding still needs independent verification. Use [graded outcomes](evaluation.md) to compare passes at each depth. A missing grade is unknown. Neither scoring nor benchmark promotion changes the planner automatically.

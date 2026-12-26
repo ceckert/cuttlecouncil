@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,31 @@ def examples():
 
 
 class Evaluation(unittest.TestCase):
+    def test_recent_report_separates_wait_wall_time_and_parallel_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "jobs").mkdir()
+            for i, status in enumerate(("clear", "posted", "incomplete", "queued")):
+                job = dict(status=status, repo="private", number=1, updated=i,
+                           ci_deferred=True, plan=dict(ci=dict(failed=0, patch_percent=0 if i==1 else None)),
+                           seconds=dict(queue=2, ci=45, review=30, model=50, publish=3),
+                           reviewers=["codex", "claude"], skipped=[dict(role="resilience")])
+                path = root / "jobs" / f"{i}.json"
+                path.write_text(json.dumps(job))
+                os.utime(path, (i, i))
+            result = e.command(root, ["report", "2"])
+            self.assertEqual(result["failures"], 1)
+            self.assertEqual(result["delivered"], 1)
+            self.assertEqual(result["partial"], 1)
+            self.assertEqual(result["ci_grace"], dict(waited=2, failure_or_coverage=1))
+            self.assertEqual(result["calls"]["jobs"], 0)
+            self.assertIsNone(result["calls"]["reviewer"])
+            self.assertEqual(result["timing"]["total"], dict(n=1, median=80, p90=80))
+            self.assertEqual(result["timing"]["model"]["p90"], 50)
+            self.assertEqual(result["timing"]["ci"]["median"], 45)
+            self.assertEqual(result["skipped_by_role"], {"resilience": 1})
+            self.assertNotIn("private", json.dumps(result))
+
     def test_grade_corrections_cache_and_missing_labels(self):
         claim = dict(id="a" * 64, severity="P2")
         entry = dict(

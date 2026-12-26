@@ -22,14 +22,14 @@ When the head changes, check the new SHA. Never infer approval or test success f
 
 # Record verified reproduction outcomes
 
-When a repair agent actually reproduces and fixes a CuttleCouncil finding with a test or command, record the ground-truth outcome so Jev threshold calibration and provider precision/recall can improve from real evidence (not model opinions):
+When repairing a reported defect, record a reproduction only after verifying it independently.
 
-1. Run `~/.local/bin/cuttlecouncil feedback list` to find the observation `ID` for the finding or clean-pass audit slot.
-2. Run your reproduction command on `BEFORE_SHA` (recording `BEFORE_EXIT`) and again on `AFTER_SHA` after the fix (recording `AFTER_EXIT`), and compute the command's SHA-256 hex digest (`COMMAND_SHA256`).
-3. Record the result with:
+1. Run `~/.local/bin/cuttlecouncil feedback list REPO NUMBER BEFORE_SHA` with the short repository name and the full reviewed SHA. Match the observation `ID` to the defect using `feedback inspect ID` locally. Never assume the latest push is the reviewed commit.
+2. In trusted CI or an isolated runner without credentials, verify that the same command fails for this defect on `BEFORE_SHA` and passes on the isolated fix `AFTER_SHA`. Record both exit codes and the command’s SHA-256 hex digest. Stop if the failure was unrelated.
+3. Record the result locally.
 
    ```sh
    ~/.local/bin/cuttlecouncil feedback record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256
    ```
 
-   Use `confirmed`, `incorrect`, `duplicate`, `deferred`, or `unknown` for findings (`caught`, `missed`, `clean`, `false-alert`, or `unknown` for audit slots). Do not paste source code, patch text, or secrets into the command or digest inputs. Verified repro records never override an explicit owner decision.
+   Use `confirmed` for the matching finding. For an independently audited pass with relevant exposure, use `caught` or `missed`. Leave other labels for owner grading. Do not paste source code, patch text, or secrets into the command or digest inputs. Verified repro records never override an explicit owner decision.

@@ -2,7 +2,7 @@
 
 Start with one trusted GitHub.com repository. Use one active workstation per repository. Two machines have separate queues and can both spend quota or race to publish a comment. To try Omarchy beside an active Mac, use a separate sample repository or run only `plan` on Linux.
 
-## Performance and Learning
+## Performance and Routing
 
 Read the [menu and grading guide](learning-menu.md) for score interpretation, cached passes, private inspection and owner-confirmed judgments.
 
@@ -75,7 +75,7 @@ Pick an open, non-draft PR you authored from a branch in the same repository. Us
 cuttlecouncil plan my-app 42
 ~~~
 
-Expect a depth, roles, reasons, file counts and CI evidence. This reads GitHub and may fetch missing Git objects. It performs no inference, writes no review and leaves the worktree alone.
+Expect a depth, roles, reasons, file counts and CI evidence. The preview uses local rules, reads GitHub and may fetch missing Git objects. It performs no inference, writes no review and leaves the worktree alone. With [Jev](shadow.md) configured, the live review can choose a different depth, role set or follow-up scope.
 
 For a narrow first live test, register only the sample repository. Run the following with the timer still off.
 
@@ -142,7 +142,7 @@ No wait applies when check data is unavailable, a check already failed, or patch
 
 ## Follow-up reviews
 
-Run `cuttlecouncil plan my-app 42` on an eligible PR. The `follow_up_preview` object shows whether narrowing is enabled, which files would be sent in an eligible follow-up, the raw patch sizes and both chunk counts. A full plan includes a reason. Preview reads GitHub and local Git. It makes no model call, posts nothing and does not run a secret scan. The real review runs all safety checks.
+Run `cuttlecouncil plan my-app 42` on an eligible PR. The `follow_up_preview` object shows whether narrowing is enabled, which files would be sent in an eligible follow-up, the raw patch sizes and both chunk counts. A full plan includes a reason. Preview reads GitHub and local Git. It makes no model call and posts nothing. Some file types require local safety checks even during a preview. The real review runs all safety checks.
 
 Run `cuttlecouncil incremental on` to opt in for future reviews on this workstation. Use `cuttlecouncil incremental off` to return to full reviews. The first review after upgrading uses the full patch. The planner always assesses the whole PR. When a follow-up qualifies, each selected file gets its entire current PR diff, including any earlier changes. A file with a previous finding stays in scope even if the latest push left it untouched. See the [fallback rules](design.md#follow-up-scope).
 

@@ -628,6 +628,7 @@ def attempt(
 
     if timing is not None:
         timing["model"] = timing.get("model", 0) + duration
+        timing["calls"] = timing.get("calls", 0) + 1
 
     # Other providers may have written cooldowns or usage while the CLI ran.
     with _changed:
