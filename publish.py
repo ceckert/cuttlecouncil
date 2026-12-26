@@ -3,11 +3,282 @@
 import json
 import re
 import tempfile
+import time
 
 import review as r
 
+# Only the narrow review surface has equivalent GraphQL operations.
+_REVIEW_PATH = re.compile(
+    r"repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pulls/([1-9][0-9]*)(/reviews(?:\?per_page=100)?)?"
+)
+_CHECK_PATH = re.compile(
+    r"repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/commits/([a-f0-9]{40})/check-runs\?per_page=100"
+)
+_rest_reset = 0
+
 
 def api(path, body=None, paginate=False, *, timeout=45):
+    match = _REVIEW_PATH.fullmatch(path)
+    checks = _CHECK_PATH.fullmatch(path)
+    if not match and not checks and path != "user":
+        return _cli(path, body, paginate, timeout=timeout)
+    suffix = match[4] if match else None
+    if paginate != (bool(checks) or suffix == "/reviews?per_page=100") or (
+        body is not None
+    ) != (suffix == "/reviews"):
+        raise r.Failure("invalid review operation")
+    if time.time() >= _rest_reset:
+        pages = []
+        for page in range(1, 101):
+            result = _rest(path if page == 1 else path + f"&page={page}", body, timeout)
+            if result is None:
+                # Discard even complete earlier pages. Restart receipt lookup.
+                break
+            value, more = result
+            if not paginate:
+                return value
+            if not isinstance(value, dict if checks else list):
+                raise r.Failure("invalid review page")
+            pages.append(value)
+            if not more:
+                return pages
+        else:
+            raise r.Failure("too many review pages")
+    try:
+        if checks:
+            return _checks(checks, timeout)
+        return _fallback(match, body, timeout)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise r.Failure("invalid GraphQL review response") from None
+
+
+def _rest(path, body, timeout):
+    """Only a definite primary-limit rejection can switch a write to GraphQL."""
+    global _rest_reset
+    args = ["gh", "api", "--hostname", "github.com", path, "--include"]
+    if body is not None:
+        args += ["--method", "POST", "--input", "-"]
+    code, raw = r.run(
+        args,
+        env=r.environment(),
+        data=json.dumps(body).encode() if body else b"",
+        timeout=timeout,
+        with_status=True,
+    )
+    head, sep, payload = raw.replace(b"\r\n", b"\n").partition(b"\n\n")
+    status = re.match(rb"HTTP/[0-9.]+ (\d{3})\b", head)
+    if not sep or not status:
+        raise r.Failure("missing GitHub response headers")
+    headers = {}
+    for row in head.split(b"\n")[1:]:
+        field, _, value = row.partition(b":")
+        headers[field.lower()] = value.strip()
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        raise r.Failure("invalid GitHub response") from None
+    if code or not status[1].startswith(b"2"):
+        reset = headers.get(b"x-ratelimit-reset", b"")
+        if (
+            code == 1
+            and status[1] in (b"403", b"429")
+            and headers.get(b"x-ratelimit-resource") == b"core"
+            and headers.get(b"x-ratelimit-remaining") == b"0"
+            and b"retry-after" not in headers
+            and re.fullmatch(rb"[0-9]{1,12}", reset)
+            and int(reset) > time.time()
+            and isinstance(data, dict)
+            and str(data.get("message", "")).startswith("API rate limit exceeded for ")
+        ):
+            _rest_reset = int(reset)
+            return None
+        raise r.Failure("GitHub REST request failed")
+    return data, b'rel="next"' in headers.get(b"link", b"")
+
+
+_REVIEW_FIELDS = "fullDatabaseId state url body author { login } commit { oid }"
+_PR_FIELDS = """id number state isDraft headRefOid baseRefOid author { login }
+    headRepository { nameWithOwner } baseRepository { nameWithOwner }"""
+
+
+def _graphql(query, variables, timeout):
+    answer = _cli("graphql", dict(query=query, variables=variables), timeout=timeout)
+    if answer.get("errors") or not isinstance(answer.get("data"), dict):
+        raise r.Failure("GitHub GraphQL request failed")
+    return answer["data"]
+
+
+def _review(node):
+    return dict(
+        id=int(node["fullDatabaseId"]),
+        state=node["state"],
+        user=node["author"],
+        commit_id=(node["commit"] or {}).get("oid"),
+        body=node["body"],
+        html_url=node["url"],
+    )
+
+
+def _checks(match, timeout):
+    owner, name, oid = match.groups()
+    query = """query($owner:String!, $name:String!, $oid:GitObjectID!, $cursor:String) {
+      repository(owner:$owner,name:$name) {
+        object(oid:$oid) { ... on Commit {
+          oid statusCheckRollup { contexts(first:100,after:$cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { __typename ... on CheckRun {
+              name title summary externalId conclusion checkSuite { app { databaseId } }
+            } }
+          } }
+        } }
+      }
+    }"""
+    variables = dict(owner=owner, name=name, oid=oid)
+    pages = []
+    seen = set()
+    for _ in range(100):
+        node = _graphql(query, variables, timeout)["repository"]["object"]
+        if node["oid"] != oid:
+            raise r.Failure("unexpected check revision")
+        rollup = node["statusCheckRollup"]
+        if rollup is None and not pages:
+            return []
+        connection = rollup["contexts"]
+        runs = []
+        for run in connection["nodes"]:
+            if run["__typename"] == "StatusContext":
+                continue
+            if run["__typename"] != "CheckRun":
+                raise r.Failure("unknown check context")
+            app = (run["checkSuite"] or {}).get("app")
+            runs.append(
+                dict(
+                    name=run["name"],
+                    external_id=run["externalId"],
+                    app=dict(id=app["databaseId"]) if app else None,
+                    output=dict(title=run["title"], summary=run["summary"]),
+                    conclusion=run["conclusion"].lower() if run["conclusion"] else None,
+                )
+            )
+        pages.append(dict(check_runs=runs))
+        if not _advance(connection, variables, seen):
+            return pages
+    raise r.Failure("too many check pages")
+
+
+def _advance(connection, variables, seen):
+    info = connection["pageInfo"]
+    if info["hasNextPage"] is False:
+        return False
+    cursor = info["endCursor"]
+    if (
+        info["hasNextPage"] is not True
+        or not isinstance(cursor, str)
+        or not cursor
+        or cursor in seen
+    ):
+        raise r.Failure("incomplete GraphQL pagination")
+    seen.add(cursor)
+    variables["cursor"] = cursor
+    return True
+
+
+def _fallback(match, body, timeout):
+    if not match:
+        return _graphql("query { viewer { login } }", {}, timeout)["viewer"]
+    owner, name, number, suffix = match.groups()
+    variables = dict(owner=owner, name=name, number=int(number))
+    params = "$owner:String!, $name:String!, $number:Int!"
+    fields = _PR_FIELDS
+    if suffix:
+        params += ", $cursor:String"
+        fields += (
+            " reviews(first:100, after:$cursor) { pageInfo { hasNextPage endCursor } nodes { "
+            + _REVIEW_FIELDS
+            + " } }"
+        )
+    query = (
+        "query("
+        + params
+        + ") { viewer { login } repository(owner:$owner,name:$name) { "
+        "pullRequest(number:$number) { " + fields + " } } }"
+    )
+    pages = []
+    seen = set()
+    for _ in range(100):
+        data = _graphql(query, variables, timeout)
+        node = data["repository"]["pullRequest"]
+        if (
+            node["number"] != int(number)
+            or node["baseRepository"]["nameWithOwner"] != owner + "/" + name
+        ):
+            raise r.Failure("unexpected GraphQL pull request")
+        if not suffix:
+            return dict(
+                state="open" if node["state"] == "OPEN" else "closed",
+                draft=node["isDraft"],
+                number=node["number"],
+                user=node["author"],
+                head=dict(
+                    sha=node["headRefOid"],
+                    repo=(
+                        dict(full_name=node["headRepository"]["nameWithOwner"])
+                        if node["headRepository"]
+                        else None
+                    ),
+                ),
+                base=dict(
+                    sha=node["baseRefOid"], repo=dict(full_name=owner + "/" + name)
+                ),
+            )
+        connection = node["reviews"]
+        if not isinstance(connection["nodes"], list):
+            raise r.Failure("missing review nodes")
+        pages.append([_review(x) for x in connection["nodes"]])
+        if not _advance(connection, variables, seen):
+            break
+    else:
+        raise r.Failure("too many review pages")
+    if body is None:
+        return pages
+
+    # Recheck receipts and the live PR even when REST failed at the POST itself.
+    author = data["viewer"]["login"]
+    sha = body["commit_id"]
+    if (
+        not author
+        or node["author"]["login"] != author
+        or node["isDraft"] is not False
+        or node["state"] != "OPEN"
+        or not node["headRepository"]
+        or node["headRepository"]["nameWithOwner"] != owner + "/" + name
+        or node["headRefOid"] != sha
+        or not re.fullmatch("[0-9a-f]{40}", sha)
+        or body["event"] != "COMMENT"
+        or f"<!-- pr-supervisor:v1:{sha} -->" not in body["body"]
+    ):
+        raise r.Failure("review is no longer eligible")
+    if existing := receipt(pages, author, sha):
+        return existing
+    values = dict(
+        pullRequestId=node["id"], commitOID=sha, event="COMMENT", body=body["body"]
+    )
+    if body.get("comments"):
+        values["threads"] = body["comments"]
+    result = _graphql(
+        "mutation($input:AddPullRequestReviewInput!){ addPullRequestReview(input:$input) { pullRequestReview { "
+        + _REVIEW_FIELDS
+        + " } } }",
+        dict(input=values),
+        timeout,
+    )
+    review = _review(result["addPullRequestReview"]["pullRequestReview"])
+    if not receipt([[review]], author, sha) or not review["html_url"]:
+        raise r.Failure("unconfirmed GraphQL review")
+    return review
+
+
+def _cli(path, body=None, paginate=False, *, timeout=45):
     args = ["gh", "api", "--hostname", "github.com", path]
     if paginate:
         args += ["--paginate", "--slurp"]

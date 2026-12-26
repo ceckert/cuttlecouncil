@@ -137,7 +137,7 @@ esac
         self.fake(
             "gh",
             """case "$*" in
-          *check-runs*) echo '[{"check_runs":[{"conclusion":"success"}]}]';;
+          *check-runs*) printf 'HTTP/2.0 200 OK\\n\\n'; echo '{"check_runs":[{"conclusion":"success"}]}';;
           *) cat "$HOME/pr.json";;
         esac""",
         )
@@ -203,7 +203,7 @@ esac
         self.fake(
             "gh",
             """case "$*" in
-          *check-runs*) echo '[{"check_runs":[{"conclusion":"success"}]}]';;
+          *check-runs*) printf 'HTTP/2.0 200 OK\\n\\n'; echo '{"check_runs":[{"conclusion":"success"}]}';;
           *) cat "$HOME/pr.json";;
         esac""",
         )
@@ -356,6 +356,7 @@ esac
 
     def test_result_cli(self):
         self.run_pr()
+        self.fake("gh", """printf 'HTTP/2.0 200 OK\\n\\n'; cat "$HOME/pr.json" """)
         pr = dict(
             number=1,
             head=dict(sha=self.head),

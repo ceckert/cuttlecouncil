@@ -219,6 +219,12 @@ Run `cuttlecouncil quota` to see when an adapter can retry. A failed review show
 
 Each attempt also adds one line to `YYYY-MM-DD.outcomes` in the state folder with the provider, prompt size, effort, elapsed seconds and the same label. These labels omit exception text and provider output. Claude can keep reviewing after a measured warning while all reported windows are above your reserve and the CLI explicitly reports that usage credits are disabled and unused. A warning with missing or conflicting data still puts Claude on hold. Rejections, credit requirements, overage and reserve holds take precedence over a generic failure. Upgrades preserve existing holds because older versions stored the same reason for warnings and rejections. The router still tries another eligible subscription when possible.
 
+## GitHub review delivery during rate limits
+
+The supervisor normally uses GitHub REST for the signed-in user, PR details, review receipts, check runs and submitting reviews. When GitHub explicitly rejects a request because the [primary REST core limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) is exhausted, the process uses GraphQL through the same GitHub CLI login for those operations until the reported reset. It starts receipt pagination over, checks the author, repository and exact head again and preserves inline comments. The fallback cannot approve or merge a PR.
+
+A secondary rate limit, a permission error, a timeout or an ambiguous write does not trigger a second submission. Incomplete GraphQL data cannot authorize posting. Publication failures follow the usual pending-post retry schedule, which checks for an existing receipt before sending. Release verification and artifact downloads still require REST. There is no new token, provider login or model call.
+
 ## Troubleshooting and maintenance
 
 | Symptom | What to check |
