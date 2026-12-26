@@ -174,6 +174,25 @@ class Consolidation(unittest.TestCase):
                 self.helper["detail"] = text
                 self.assertEqual(len(self.review()[1]["findings"]), 2)
 
+    def test_expected_result_after_contrast_is_not_an_actual_result(self):
+        self.caller["detail"] = (
+            "For handed-off tasks Done evaluates to false, so Show hides the task "
+            "instead of returning true as documented."
+        )
+        self.assertEqual(
+            self.review()[1]["findings"], [dict(self.helper, related=self.caller)]
+        )
+        for text in (
+            "For handed-off tasks Done returns true instead of returning false.",
+            "For handed-off tasks Done never returns false instead of returning true.",
+            "For handed-off tasks Done returns false instead of returning true, but Show returns true.",
+            "Show hides handed-off tasks instead of returning true.",
+            "Show returns false for archived tasks instead of returning true.",
+        ):
+            with self.subTest(text=text):
+                self.caller["detail"] = text
+                self.assertEqual(len(self.review()[1]["findings"]), 2)
+
     def test_keep_more_severe_caller_and_both_locations(self):
         self.caller["severity"] = "P1"
         self.assertEqual(

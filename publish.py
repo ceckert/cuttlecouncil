@@ -425,8 +425,9 @@ def _missed_flag(detail, fields):
     """Require a shared omitted flag and an explicit false result."""
     words = _words(detail)
     # Separate an expected result ("should return true") from an actual one.
+    observed = re.sub(r"\binstead of returning true\b", "expected true", words)
     actual = re.sub(
-        r"\b(?:should|must|to|would|could|can) return (?:true|false)\b", "", words
+        r"\b(?:should|must|to|would|could|can) return (?:true|false)\b", "", observed
     )
     results = re.findall(
         r"\b(?:returns?|returning|yields?|evaluates? to) (true|false)\b", actual
@@ -434,7 +435,7 @@ def _missed_flag(detail, fields):
     if set(results) != {"false"} or re.search(
         r"\b(?:panic|crash|race|nil|deadlock)\w*|"
         r"\b(?:never|not|instead of|doesn t|didn t|won t) (?:return|yield|evaluate)\w*\b",
-        words,
+        observed,
     ):
         return None
     return _single_flag(words, fields)
