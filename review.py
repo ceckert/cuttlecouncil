@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "cross-chunk-dedup-v2"
+REVIEW_VERSION = "scoped-checks-v1"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -761,12 +761,58 @@ def prepare(
     for (patch, lines), hint in zip(
         fragments, predicate_context(fragments, links=links)
     ):
-        prompt = PROMPT + focus + hint + "\n" + patch
+        prompt = PROMPT + focus + scoped_checks(lines) + hint + "\n" + patch
         scan(prompt, cwd, paths=paths)
         prompts.append((prompt, lines))
         if hinted is not None and hint:
             hinted.add(len(prompts))
     return prompts
+
+
+# Match only added text in the current fragment. These are review questions,
+# never evidence, commands or excerpts from past reviews.
+_SCOPED_CHECKS = (
+    (
+        "legacy migrate migration upgrade persisted snapshot ledger journal "
+        "schema rollback compatible compatibility profile profiles",
+        "Try older data and mixed versions. Trace accepted defaults through use and rewrite.",
+    ),
+    (
+        "retry retries restart replay delayed debounce callback stale "
+        "acknowledge acknowledged checkpoint",
+        "Pause before completion, change state, then resume or retry. Check repeated effects.",
+    ),
+    (
+        "splitlines scanner readline readlines crlf delimiter separator parse parser "
+        "decode decoder unmarshal",
+        "Try accepted input variants (CRLF for lines). Check normalization before claiming a failure.",
+    ),
+    (
+        "concurrent concurrently simultaneous simultaneously parallel race atomic "
+        "concurrency assertion_fixture",
+        "Trace setup to assertion. Do competing actions overlap and reach the intended branch?",
+    ),
+)
+
+
+def scoped_checks(lines):
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", "\n".join(lines.values()))
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    if "split" in words and r"\n" in text:
+        words.add("splitlines")
+    if not words.isdisjoint(("assert", "assertion")) and not words.isdisjoint(
+        ("fixture", "fixtures")
+    ):
+        words.add("assertion_fixture")
+    checks = [
+        msg for terms, msg in _SCOPED_CHECKS if not words.isdisjoint(terms.split())
+    ]
+    if not checks:
+        return ""
+    return (
+        " ".join(checks)
+        + " Verify reachable states and guards. Distinguish concrete coverage gaps from runtime bugs.\n"
+    )
 
 
 _HINT_BYTES = 512

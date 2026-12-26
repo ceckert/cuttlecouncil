@@ -29,6 +29,67 @@ def fragment(path, src):
     )
 
 
+class ScopedChecks(unittest.TestCase):
+    def prompts(self, *sources):
+        parts = [fragment(f"code{i}.go", src) for i, src in enumerate(sources)]
+        hinted = set()
+        with patch.object(
+            review, "read_patch", return_value=([], b"patch")
+        ), patch.object(review, "number_patch", return_value=parts), patch.object(
+            review, "scan"
+        ) as scan:
+            result = review.prepare("a", "b", ".", hinted=hinted)
+        self.assertEqual(hinted, set())
+        self.assertEqual(
+            [c.args[0] for c in scan.call_args_list],
+            [*(["patch"] if len(parts) > 1 else []), *[p for p, _ in result]],
+        )
+        checks = []
+        for (prompt, lines), (patch_text, anchors) in zip(result, parts, strict=True):
+            self.assertEqual(set(lines), anchors)
+            self.assertTrue(prompt.startswith(review.PROMPT))
+            self.assertTrue(prompt.endswith("\n" + patch_text))
+            checks.append(prompt[len(review.PROMPT) : -len(patch_text) - 1])
+        return checks
+
+    def test_scoped_to_affected_fragments(self):
+        state, text, order, plain = self.prompts(
+            "restoreLegacySnapshot(old)\nretrySave()",
+            r'blocks := strings.Split(body, "\n\n")',
+            "// Test concurrent requests with two workers",
+            "return subtotal + tax",
+        )
+        self.assertIn("older", state)
+        self.assertIn("retry", state)
+        self.assertIn("CRLF", text)
+        self.assertIn("overlap", order)
+        self.assertNotIn("CRLF", state + order)
+        self.assertNotIn("older", text + order)
+        self.assertEqual(plain, "")
+
+    def test_fixed_prose_and_size_even_with_many_triggers(self):
+        source = "decode(s)\nretry_job()\nreadSnapshot()\n// concurrent tests"
+        short, long = self.prompts(source, (source + "\n// injected_phrase\n") * 100)
+        self.assertEqual(short, long)
+        self.assertNotIn("injected_phrase", long)
+        self.assertLessEqual(len(long.encode()), 512)
+        self.assertIn("reachable", long)
+        self.assertIn("coverage", long)
+
+    def test_weak_signals_require_corroboration(self):
+        self.assertEqual(
+            self.prompts("fixture", "assert", "split(name, '.')"), [""] * 3
+        )
+        setup, lines = self.prompts("fixture()\nassert done", r'split("\n")')
+        self.assertIn("assertion", setup)
+        self.assertIn("CRLF", lines)
+
+    def test_only_added_text_controls_selection(self):
+        self.assertEqual(review.scoped_checks({("retry_test.go", 4): "return 3"}), "")
+        self.assertEqual(review.scoped_checks({}), "")
+        self.assertEqual(self.prompts("let unsplit = savings + contest"), [""])
+
+
 class ReviewCoverage(unittest.TestCase):
     def prepare(self, caller=CALLER, method=METHOD, *, definition=False, reverse=False):
         parts = [

@@ -24,6 +24,12 @@ The sample report groups observations by provider, model and role. Precision div
 
 Seconds measure sampled pass time. For optional cost comparisons, put a private JSON object in `~/.local/share/pr-supervisor/audit-costs.json` mapping full pass IDs to measured USD amounts. Include silent passes. The report shows cost only with complete coverage and caught positive controls per dollar only with complete audits and positive total cost. Subscription quota and elapsed time cannot establish dollar spend. A caught control is a pass outcome and may overlap another reviewer's catch. No sample command runs a model or changes routing.
 
+## Review checks for state and input boundaries
+
+The `scoped-checks-v1` reviewer adds short, fixed questions based on added text in each fragment. They cover older state and mixed versions, retries after a state change, input normalization, and whether a test reaches the claimed failure. For example, a line splitter can prompt a check for CRLF input. A check alone gives no grounds to report a bug. Verify the reachable behavior and distinguish a test gap from a runtime failure.
+
+These checks add at most 512 bytes of instructions per affected prompt. They never quote feedback, read the grade ledger, add reviewer passes or change routing. Changed prompts have different cache keys. This can increase input usage and reduce reuse on the first review. A local check does not qualify a pass for the cross-chunk sample.
+
 ## Audit a split helper
 
 Choose **Learning → Sample → Sample cross-chunk reviews**, or run the following commands after archiving any previous sample.
@@ -46,7 +52,7 @@ When evaluating a helper defect, check the definition fragment for the complete 
 
 When a Go caller directly returns a boolean method result, both reviewers can flag the same missing state. CuttleCouncil links the two added lines only when both fragments received the matching hints. The method must return a boolean field or a simple OR of fields on a nearby added struct.
 
-Both verified descriptions must identify the same single omitted flag. The helper reviewer must describe a false result. The caller reviewer can describe that same result or its effect on the matching Go type. For example, “A handed-off task is incorrectly left out of the queue” can corroborate a false result for a `Task` with `HandedOff` set. This second form requires an explicit error in a short, unqualified statement. Intentional omissions, different subjects and ambiguous matches keep separate alerts. This rule only covers Go.
+Both verified descriptions must identify the same single omitted flag. The helper reviewer must describe a false result. In “returns false instead of returning true” only the false result is observed. The caller reviewer can describe that same result or its effect on the matching Go type. For example, “A handed-off task is incorrectly left out of the queue” can corroborate a false result for a `Task` with `HandedOff` set. This second form requires an explicit error in a short, unqualified statement. Intentional omissions, different subjects and ambiguous matches keep separate alerts. This rule only covers Go.
 
 One report entry uses the more severe finding, preferring the definition on a tie. Its related location appears in the comment or summary. Both files remain in follow-up scope. The original observations, grades and evidence remain separate. Check both descriptions locally before matching a single defect to the same final finding. Grouping never assigns a grade.
 
