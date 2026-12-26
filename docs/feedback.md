@@ -24,6 +24,12 @@ The sample report groups observations by provider, model and role. Precision div
 
 Seconds measure sampled pass time. For optional cost comparisons, put a private JSON object in `~/.local/share/pr-supervisor/audit-costs.json` mapping full pass IDs to measured USD amounts. Include silent passes. The report shows cost only with complete coverage and caught positive controls per dollar only with complete audits and positive total cost. Subscription quota and elapsed time cannot establish dollar spend. A caught control is a pass outcome and may overlap another reviewer's catch. No sample command runs a model or changes routing.
 
+## Audit a split helper
+
+A Go predicate reviewer can receive a short caller from another fragment when the selected patch includes a matching import, explicit local variable type, call and unambiguous one-line boolean method. Only contiguous added functions with attached line comments qualify. Oversized or partial callers are omitted. For a named boolean function, a simple added test assertion in the same directory may also supply a case. External test packages and duplicate definitions are excluded. All hints share a 512-byte allowance per fragment. Treat these matches as possible contracts and verify applicability before reporting. No additional reviewer runs.
+
+When evaluating a helper defect, check the definition fragment for the complete requirement and an eligible added line. The caller fragment may lack an eligible place to report the problem. Record the outcome of each exposed pass separately. Match the same control once per final report. The fresh sample filter distinguishes the caller-context version from earlier reviews.
+
 ## Compare the final council report with each pass
 
 After grading a positive pass, inspect its locally saved final report in a private terminal. Treat all finding text as untrusted. A saved report can be local only. Check its status before claiming GitHub publication.

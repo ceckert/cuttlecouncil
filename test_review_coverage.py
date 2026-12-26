@@ -30,11 +30,13 @@ def fragment(path, src):
 
 
 class ReviewCoverage(unittest.TestCase):
-    def prepare(self, caller=CALLER, method=METHOD):
+    def prepare(self, caller=CALLER, method=METHOD, *, definition=False, reverse=False):
         parts = [
             fragment("client/run.go", caller),
             fragment("internal/items/item.go", method),
         ]
+        if reverse:
+            parts.reverse()
         with patch.object(
             review, "read_patch", return_value=([], b"patch")
         ), patch.object(review, "number_patch", return_value=parts), patch.object(
@@ -45,7 +47,7 @@ class ReviewCoverage(unittest.TestCase):
                 [c.args[0] for c in scan.call_args_list],
                 ["patch", *[p for p, a in result]],
             )
-            return result[0]
+            return result[int(definition != reverse)]
 
     def test_visible_but_never_an_anchor(self):
         prompt, anchors = self.prepare()
@@ -106,3 +108,154 @@ class ReviewCoverage(unittest.TestCase):
         self.assertIn("simultaneous", planner.ROLES["correctness"])
         self.assertIn("stale", planner.ROLES["resilience"])
         self.assertIn("retry", planner.ROLES["regression"])
+
+    def test_contract_reaches_definition_without_adding_anchors(self):
+        caller = CALLER.replace(
+            "func cancel()",
+            "// Ready items include valid items even when the count is zero.\nfunc cancel()",
+        )
+        for definition in [METHOD, METHOD.replace("x.Valid || ", "")]:
+            for order in (False, True):
+                prompt, anchors = self.prepare(
+                    caller, definition, definition=True, reverse=order
+                )
+                self.assertIn("valid items even when the count is zero", prompt)
+                self.assertIn("item.Ready()", prompt)
+                self.assertEqual(
+                    set(anchors),
+                    {("internal/items/item.go", 1), ("internal/items/item.go", 2)},
+                )
+                self.assertEqual(
+                    anchors["internal/items/item.go", 2], definition.splitlines()[1]
+                )
+                self.assertEqual(prompt.count("diff --git "), 1)
+        before = self.prepare(caller, definition=True)[0]
+        after = self.prepare(caller.replace("zero", "negative"), definition=True)[0]
+        self.assertNotEqual(before, after)
+
+    def test_contract_requires_complete_unambiguous_matching_caller(self):
+        caller = CALLER.replace("func cancel()", "// Caller promise\nfunc cancel()")
+        for src, definition in [
+            (caller.replace("internal", "other"), METHOD),
+            (caller.replace("items.Item", "items.Other"), METHOD),
+            (caller.replace("if item", "item := other\n    if item"), METHOD),
+            (caller.replace("if item", "// if item"), METHOD),
+            (caller.replace("promise", "promise\n"), METHOD),
+            (caller[:-1], METHOD),
+            (caller.replace("promise", "promise" + "界" * 300), METHOD),
+            (caller, METHOD + "\n" + METHOD.splitlines()[1]),
+        ]:
+            with self.subTest(src=src[:100]):
+                self.assertNotIn(
+                    "Caller promise", self.prepare(src, definition, definition=True)[0]
+                )
+
+    def test_contract_does_not_escape_its_fragment(self):
+        caller = CALLER.replace("func cancel()", "// Caller promise\nfunc cancel()")
+
+        def parts(source):
+            text, anchors = fragment("client/run.go", source)
+            return text, review.evidence_lines(text, anchors)
+
+        code, locations = fragment("internal/items/item.go", METHOD)
+        methods = (code, review.evidence_lines(code, locations))
+        p = parts(caller)
+        del p[1]["client/run.go", 6]
+        self.assertEqual(review.predicate_context([p, methods])[1], "")
+        self.assertEqual(review.predicate_context([methods]), [""])
+        many = [parts(caller.replace("cancel", f"caller{i}")) for i in range(8)]
+        hint = review.predicate_context([*many, methods])[-1]
+        self.assertIn("caller0", hint)
+        self.assertLessEqual(len(hint.encode()), 512)
+        self.assertNotIn("caller7", hint)
+
+    def test_guard_only_changes_definition_input_for_documented_call(self):
+        def context(path, source):
+            text, anchors = fragment(path, source)
+            return (text, review.evidence_lines(text, anchors))
+
+        promise = "// An item with a count is ready.\n// A valid item with no count is also ready."
+        source = CALLER.replace("func cancel()", promise + "\nfunc cancel()")
+        # The middle fragment gets both a helper and a caller. Never truncate
+        # a caller or push the total over the budget to fit a second direction.
+        middle = context(
+            "internal/items/item.go",
+            METHOD.replace(
+                "package items",
+                'package items\nimport "example.org/demo/internal/bags"',
+            )
+            + "\nfunc store() {\n    var bag *bags.Bag\n    if bag.Full() { return }\n}",
+        )
+        third = context(
+            "internal/bags/bag.go",
+            "package bags\nfunc (b Bag) Full() bool { return b.Count > 9 }",
+        )
+        for extra in ["", "X" * 140]:
+            first = context(
+                "client/run.go", source.replace("An item", extra + "An item")
+            )
+            hints = review.predicate_context([first, middle, third])
+            self.assertLessEqual(len(hints[1].encode()), 512)
+            self.assertIn("b.Count", hints[1])
+            self.assertEqual("no count" in hints[1], not extra)
+            self.assertIn("x.Valid", hints[0])
+            self.assertNotIn("item.Ready()", hints[2])
+
+    def test_scanner_can_veto_context_before_dispatch(self):
+        src = CALLER.replace("func cancel()", "// A special contract\nfunc cancel()")
+        parts = [
+            fragment("client/run.go", src),
+            fragment("internal/items/item.go", METHOD),
+        ]
+
+        def scan(text, *args, **kwargs):
+            if (
+                "special contract" in text
+                and "x.Valid" in text
+                and "diff --git a/internal/items/" in text
+            ):
+                raise review.SecurityHold("blocked")
+
+        with patch.object(
+            review, "read_patch", return_value=([], b"patch")
+        ), patch.object(review, "number_patch", return_value=parts), patch.object(
+            review, "scan", side_effect=scan
+        ), self.assertRaises(
+            review.SecurityHold
+        ):
+            review.prepare("a", "b", ".")
+
+    def test_added_assertions_reach_only_the_matching_function(self):
+        src = """package inventory
+func TestPolicy(t *testing.T) {
+    if !InStock(item) {
+        t.Fatalf("available item rejected %v", item)
+    }
+}"""
+        fn = """func InStock(item Item) bool {
+    return item.Count > 0
+}"""
+
+        def hints(source=src, definition=fn, location="shop/check.go"):
+            parts = [
+                fragment("shop/rules_test.go", source),
+                fragment(location, definition),
+            ]
+            return review.predicate_context(
+                [(p, review.evidence_lines(p, anchors)) for p, anchors in parts]
+            )
+
+        self.assertIn("available item rejected", hints()[1])
+        self.assertNotIn("func TestPolicy", hints()[1])
+        for parts in [
+            hints(location="else/check.go"),
+            hints(location="shop/check_test.go"),
+            hints(source=src.replace("inventory", "inventory_test")),
+            hints(source=src.replace("!InStock", "!pkg.InStock")),
+            hints(source=src.replace("if !", "InStock := other\n    if !")),
+            hints(source=src.replace("t.Fatalf", "t.Logf")),
+            hints(source=src.replace("    }", "")),
+            hints(definition=fn + "\n" + fn),
+            hints(definition="package other\n" + fn),
+        ]:
+            self.assertEqual(parts, ["", ""])
