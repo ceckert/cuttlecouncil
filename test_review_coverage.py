@@ -1,5 +1,6 @@
 """Invented predicates and audit reports. No provider or network."""
 
+from itertools import product
 import sys
 import unittest
 from pathlib import Path
@@ -176,6 +177,34 @@ class ScopedChecks(unittest.TestCase):
         ):
             self.assertIn(word, check)
         self.assertLessEqual(len(check.encode()), 512)
+
+    def test_exception_rule_survives_every_topic_combination(self):
+        topics = ("legacy", "retry", "parse", "concurrent")
+        markers = ("older", "retry", "normalization", "serial completion")
+        for enabled in product((False, True), repeat=len(topics)):
+            with self.subTest(enabled=enabled):
+                signals = [word for word, on in zip(topics, enabled) if on]
+                [check] = self.prompts(" ".join(signals) + "\nlease.release()")
+                for marker, on in zip(markers, enabled):
+                    self.assertEqual(marker in check, on)
+                for word in (
+                    "Never assume",
+                    "reachable",
+                    "exception",
+                    "API",
+                    "coverage",
+                ):
+                    self.assertIn(word, check)
+                self.assertLessEqual(len(check.encode()), 512)
+
+    def test_combined_checks_respect_nonthrowing_contracts(self):
+        [dense, simple] = self.prompts(
+            "// Legacy snapshot retry for concurrent workers.\n"
+            "// Drain never throws.\ndrain()\nhandle.close()",
+            "handle.close()",
+        )
+        self.assertIn("no-throw guarantees unless code contradicts", dense)
+        self.assertIn("opaque calls such as acquire or release", simple)
 
     def test_only_added_text_controls_selection(self):
         self.assertEqual(review.scoped_checks({("retry_test.go", 4): "return 3"}), "")

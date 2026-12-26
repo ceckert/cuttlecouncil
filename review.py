@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "scoped-checks-v3"
+REVIEW_VERSION = "scoped-checks-v4"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -771,26 +771,31 @@ def prepare(
 
 # Match only added text in the current fragment. These are review questions,
 # never evidence, commands or excerpts from past reviews.
+# Each topic has trigger terms, full guidance and a shorter equivalent.
 _SCOPED_CHECKS = (
     (
         "legacy migrate migration upgrade persisted snapshot ledger journal "
         "schema rollback compatible compatibility profile profiles",
         "Try older data and mixed versions. Trace accepted defaults through use and rewrite.",
+        "Check older data and mixed versions.",
     ),
     (
         "retry retries restart replay delayed debounce callback stale "
         "acknowledge acknowledged checkpoint",
         "Pause before completion, change state, then resume or retry. Check repeated effects.",
+        "Change state before retry. Check repeat effects.",
     ),
     (
         "splitlines scanner readline readlines crlf delimiter separator parse parser "
         "decode decoder unmarshal",
         "Check valid inputs after normalization (CRLF). Respect nonempty rules. Skip invalid inputs unless validation is required.",
+        "Check valid inputs and CRLF normalization. Respect nonempty rules and required validation.",
     ),
     (
         "concurrent concurrently simultaneous simultaneously parallel race atomic "
         "concurrency assertion_fixture",
         "Trace setup to assertion. Pending work can overlap despite serial completion. Require parallel execution only if specified.",
+        "Pending work can overlap despite serial completion. Require parallel execution only if specified.",
     ),
 )
 
@@ -813,9 +818,12 @@ def scoped_checks(lines):
         ("fixture", "fixtures")
     ):
         words.add("assertion_fixture")
-    checks = [
-        msg for terms, msg in _SCOPED_CHECKS if not words.isdisjoint(terms.split())
-    ]
+    checks = []
+    compact = []
+    for terms, full, brief in _SCOPED_CHECKS:
+        if not words.isdisjoint(terms.split()):
+            checks.append(full)
+            compact.append(brief)
     if not words.isdisjoint(_EXCEPTION_TERMS) or re.search(
         r"\b(?:close|release)\s*\(", text, re.IGNORECASE
     ):
@@ -828,12 +836,20 @@ def scoped_checks(lines):
         prompt = " ".join([*checks, detailed, _CHECK_GUARD]) + "\n"
         if len(prompt.encode()) <= 512:
             return prompt
-        guard = "Require reachable exceptions shown by code or API contract. Check guards and coverage."
-    elif checks:
-        guard = _CHECK_GUARD
-    else:
+        # A generic reminder about reachability loses the no-throw rule.
+        # Shorten every selected topic instead of dropping that distinction.
+        compact.append(
+            "Never assume opaque calls throw. Respect no-throw guarantees unless code "
+            "contradicts them. For exception claims show a reachable trigger from "
+            "code, contract or known API semantics."
+        )
+        return (
+            " ".join([*compact, "Check guards. Separate coverage gaps from bugs."])
+            + "\n"
+        )
+    if not checks:
         return ""
-    return " ".join([*checks, guard]) + "\n"
+    return " ".join([*checks, _CHECK_GUARD]) + "\n"
 
 
 _HINT_BYTES = 512
