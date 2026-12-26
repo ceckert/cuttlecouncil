@@ -24,9 +24,9 @@ COVERAGE = re.compile(
     re.I,
 )
 ROLES = {
-    "correctness": "Trace concrete changed behavior through callers, edge inputs and failures. Check compatibility.",
-    "regression": "Independently try to falsify the change. Inspect assertions, vacuous tests and missing boundary cases. Give a reproducing input for a real defect.",
-    "resilience": "Trace multiple actors, ordering, isolation, partial failure, retries, rollback and resource lifetime.",
+    "correctness": "Trace concrete changed behavior through callers, edge inputs and failures. Check compatibility. For independent UI flags, test simultaneous states for hidden messages or blocked actions.",
+    "regression": "Independently try to falsify the change. Inspect assertions, vacuous tests and missing boundary cases. Test interruption between a durable write and its completion marker, then retry. Give a reproducing input for a real defect.",
+    "resilience": "Trace multiple actors, ordering, isolation, partial failure, retries, rollback and resource lifetime. Pause after a write, change intent in another operation, resume the stale writer and check every affected resource. Check recovery if interrupted before recording completion.",
 }
 
 
