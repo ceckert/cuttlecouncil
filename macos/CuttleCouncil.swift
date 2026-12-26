@@ -39,6 +39,17 @@ struct Snapshot: Decodable, Sendable {
             let by_depth: [String: JevDepth]
         }
         let planner: String?
+        struct Sample: Decodable, Sendable {
+            struct Scores: Decodable, Sendable {
+                let missed, false_alerts: Int
+                let precision, recall, false_alert_rate: Double?
+            }
+            let batch: String
+            let pending, missing, total: Int
+            let items: [Item]
+            let scores: Scores
+        }
+        let sample: Sample?
         let jev: Jev?
         let totals: [String: Int]
         let finding, audit, graded: [Item]
@@ -119,6 +130,20 @@ final class StateModel: ObservableObject {
             notice = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             notice = "Couldn’t update the acknowledgment. Refresh the queue and try again."
+        }
+        busy = false
+        await update()
+    }
+
+    func changeSample(closing batch: String? = nil) async {
+        guard !busy, !error else { return }
+        busy = true
+        do {
+            let action = batch.map { ["close", $0] } ?? ["start", "12"]
+            _ = try await service.run("evaluate", ["sample"] + action)
+            notice = batch == nil ? "Random sample saved locally." : "Sample archived. Grades preserved."
+        } catch {
+            notice = "Couldn’t change the audit sample. Check the local evaluation report."
         }
         busy = false
         await update()
@@ -624,7 +649,7 @@ private struct PerformanceView: View {
             Text("New reviews record each model and role. Older receipts have no individual grades.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("Reproduced findings count toward precision. Recall requires independent audits. Ranges show 95% intervals. A dash means insufficient evidence.")
+            Text("These scores include verified fixes, which favor positive results. See Learning → Sample for random audits. Ranges show 95% intervals.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(Array(data.scores.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 5) {
@@ -658,7 +683,16 @@ private struct GradeCard: View {
     @EnvironmentObject var model: StateModel
     let item: Snapshot.Learning.Item
     @State private var proposal: String?
-    @State private var copied = false
+    @State private var copied: String?
+
+    private func copyCommand(_ title: String, _ command: String) -> some View {
+        Button(copied == command ? "Copied" : title) {
+            NSPasteboard.general.clearContents()
+            if NSPasteboard.general.setString("~/.local/bin/cuttlecouncil feedback \(command) \(item.id)", forType: .string) {
+                copied = command
+            }
+        }.disabled(!item.validID)
+    }
 
     private func title(_ value: String) -> String {
         switch value {
@@ -695,12 +729,12 @@ private struct GradeCard: View {
                 }
             } else {
                 HStack {
-                    Button(copied ? "Copied" : item.kind == "finding" ? "Copy inspect command" : "Copy audit ID") {
-                        let value = item.kind == "finding"
-                            ? "~/.local/bin/cuttlecouncil feedback inspect \(item.id)" : item.id
-                        NSPasteboard.general.clearContents()
-                        copied = NSPasteboard.general.setString(value, forType: .string)
-                    }.disabled(!item.validID)
+                    copyCommand("Copy scope", "context")
+                    if item.kind == "finding" {
+                        copyCommand("Copy claim", "inspect")
+                    } else {
+                        copyCommand("Copy reveal", "reveal")
+                    }
                     Spacer()
                     Menu(item.revision > 0 ? "Revise…" : "Grade…") {
                         ForEach(item.choices, id: \.self) { value in
@@ -713,16 +747,65 @@ private struct GradeCard: View {
         .controlSize(.small).font(.caption)
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
         .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
-        .onDisappear { proposal = nil; copied = false }
+        .onDisappear { proposal = nil; copied = nil }
     }
 }
 
 private struct LearningView: View {
+    @EnvironmentObject var model: StateModel
     let data: Snapshot.Learning
-    @State private var section = "finding"
+    @State private var section = "sample"
+    @State private var closing: String?
+
+    private func rate(_ title: String, _ value: Double?) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).foregroundStyle(.secondary)
+            Text(value?.formatted(.percent.precision(.fractionLength(0))) ?? "—")
+                .font(.headline).monospacedDigit()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var samplePanel: some View {
+        if let sample = data.sample {
+            let done = sample.total - sample.pending - sample.missing
+            HStack {
+                Label("Random audit", systemImage: "shuffle").fontWeight(.semibold)
+                Spacer()
+                Text("\(done) of \(sample.total) resolved").monospacedDigit()
+            }
+            ProgressView(value: Double(done), total: Double(sample.total)).tint(.teal)
+            HStack {
+                rate("Precision", sample.scores.precision)
+                rate("Recall", sample.scores.recall)
+                rate("False alerts", sample.scores.false_alert_rate)
+            }.padding(9).background(.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            Text("\(sample.scores.missed) missed · \(sample.scores.false_alerts) false alerts · \(sample.missing) unavailable")
+            if sample.pending > 0 {
+                Text("Run copied commands in a private terminal. Check the scope independently before revealing a pass. Rates need complete grades and relevant controls.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if closing == sample.batch {
+                HStack {
+                    Button("Cancel") { closing = nil }
+                    Button("Archive and keep grades") {
+                        closing = nil
+                        Task { await model.changeSample(closing: sample.batch) }
+                    }.disabled(model.busy || model.error)
+                }
+            } else {
+                Button("Archive sample…") { closing = sample.batch }
+            }
+        } else {
+            Text("Randomly select up to 12 findings and 12 reviewer passes from the last 100 jobs. Silent passes are eligible. No model calls.")
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Start random audit") { Task { await model.changeSample() } }
+                .disabled(model.busy || model.error)
+        }
+    }
 
     var body: some View {
-        let rows = section == "finding" ? data.finding : section == "audit" ? data.audit : data.graded
+        let rows = section == "sample" ? data.sample?.items ?? [] :
+            section == "finding" ? data.finding : section == "audit" ? data.audit : data.graded
         let isJev = data.planner == "jev"
         VStack(alignment: .leading, spacing: 7) {
             Label(
@@ -747,14 +830,19 @@ private struct LearningView: View {
                     .foregroundStyle(.secondary)
             }
             Picker("Evidence", selection: $section) {
+                Text("Sample").tag("sample")
                 Text("Findings").tag("finding")
                 Text("Audits").tag("audit")
                 Text("Graded").tag("graded")
             }.pickerStyle(.segmented).labelsHidden()
-            Text("Showing \(rows.count) of \(data.totals[section] ?? 0) · last 100 jobs")
-                .foregroundStyle(.secondary).monospacedDigit()
+            if section == "sample" {
+                samplePanel
+            } else {
+                Text("Showing \(rows.count) of \(data.totals[section] ?? 0) · last 100 jobs")
+                    .foregroundStyle(.secondary).monospacedDigit()
+            }
         }.font(.caption)
-        if rows.isEmpty {
+        if rows.isEmpty && section != "sample" {
             Label("No items in this section", systemImage: "tray").foregroundStyle(.secondary)
         }
         ForEach(rows) { item in

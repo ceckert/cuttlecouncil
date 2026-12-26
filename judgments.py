@@ -308,7 +308,67 @@ def inspect(root, key):
     raise ValueError("original claim unavailable or changed")
 
 
+def pass_evidence(root, key, reveal):
+    """Inspect scope first. A missing answer cannot count as silence."""
+    if not HEX.fullmatch(key):
+        raise ValueError("invalid ID")
+    for identity, kind, job, run, _ in identities(records(root)):
+        if identity != key:
+            continue
+        if not reveal:
+            scope = job.get("scope") or {}
+            return dict(
+                repo=job["repo"],
+                number=job["number"],
+                head=job["head"],
+                merge_base=job.get("merge_base"),
+                role=run["role"],
+                chunk=run["chunk"],
+                chunks=job.get("chunks"),
+                mode=scope.get("mode"),
+                baseline=scope.get("baseline"),
+                context=run.get("context"),
+            )
+        digest = run.get("digest")
+        if kind != "audit" or not isinstance(digest, str) or not HEX.fullmatch(digest):
+            break
+        path = root / (digest + ".review.json")
+        if path.is_symlink() or not path.is_file():
+            break
+        answer = json.loads(path.read_text())
+        if not isinstance(answer, dict):
+            break
+        claims = answer.get("findings")
+        rows = run.get("observations")
+        if (
+            answer.get("attempt_id") != key
+            or not isinstance(claims, list)
+            or not isinstance(rows, list)
+            or len(claims) != len(rows)
+        ):
+            break
+        for i, (claim, row) in enumerate(zip(claims, rows)):
+            expected = hashlib.sha256(
+                json.dumps([key, i, claim], sort_keys=True).encode()
+            ).hexdigest()
+            if (
+                not isinstance(claim, dict)
+                or not isinstance(row, dict)
+                or type(row.get("index")) is not int
+                or row["index"] != i
+                or row.get("id") != expected
+            ):
+                raise ValueError("original pass changed")
+        return [
+            {k: claim[k] for k in ("path", "line", "severity", "detail")}
+            for claim in claims
+        ]
+    raise ValueError("original pass unavailable or changed")
+
+
 def command(root, args):
+    if len(args) == 2 and args[0] in ("context", "reveal"):
+        return pass_evidence(root, args[1], args[0] == "reveal")
     if len(args) == 2 and args[0] == "inspect":
         return inspect(root, args[1])
     if not args or args == ["list"]:
@@ -329,5 +389,5 @@ def command(root, args):
     if len(args) == 8 and args[0] == "record-repro":
         return record_repro(root, *args[1:])
     raise ValueError(
-        "feedback list [REPO NUMBER HEAD] | inspect ID | history ID | repair ID < proof.json | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
+        "feedback list [REPO NUMBER HEAD] | inspect ID | context ID | reveal PASS_ID | history ID | repair ID < proof.json | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
     )

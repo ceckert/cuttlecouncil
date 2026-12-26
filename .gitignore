@@ -4,6 +4,8 @@ build/
 *.attempts
 *.review.json
 settings.json
+audit-sample*.json
+audit-costs.json
 jobs/
 .build/
 .swiftpm/
