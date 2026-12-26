@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "scoped-checks-v1"
+REVIEW_VERSION = "scoped-checks-v2"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -785,12 +785,12 @@ _SCOPED_CHECKS = (
     (
         "splitlines scanner readline readlines crlf delimiter separator parse parser "
         "decode decoder unmarshal",
-        "Try accepted input variants (CRLF for lines). Check normalization before claiming a failure.",
+        "Check valid inputs after normalization (CRLF). Respect nonempty rules. Skip invalid inputs unless validation is required.",
     ),
     (
         "concurrent concurrently simultaneous simultaneously parallel race atomic "
         "concurrency assertion_fixture",
-        "Trace setup to assertion. Do competing actions overlap and reach the intended branch?",
+        "Trace setup to assertion. Pending work can overlap despite serial completion. Require parallel execution only if specified.",
     ),
 )
 
@@ -798,6 +798,8 @@ _SCOPED_CHECKS = (
 def scoped_checks(lines):
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", "\n".join(lines.values()))
     words = set(re.findall(r"[a-z]+", text.lower()))
+    if "pending" in words and "overlap" in words:
+        words.add("concurrency")
     if "split" in words and r"\n" in text:
         words.add("splitlines")
     if not words.isdisjoint(("assert", "assertion")) and not words.isdisjoint(

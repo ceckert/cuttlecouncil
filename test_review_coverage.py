@@ -84,6 +84,46 @@ class ScopedChecks(unittest.TestCase):
         self.assertIn("assertion", setup)
         self.assertIn("CRLF", lines)
 
+    def test_input_contract_and_validation_duty(self):
+        for contract in (
+            "// Each line contains a nonempty code. LF and CRLF are valid.",
+            "// Reject empty codes with a validation error.",
+            "// An empty line represents a default code.",
+        ):
+            with self.subTest(contract=contract):
+                [check] = self.prompts(
+                    contract + "\n" + r'codes := strings.Split(raw, "\n")'
+                )
+                self.assertIn("valid inputs", check)
+                self.assertIn("normalization", check)
+                self.assertIn("unless validation is required", check)
+                self.assertNotIn("parallel execution", check)
+
+    def test_match_the_required_phase_of_overlap(self):
+        for steps in (
+            "a := start()\nb := start()\na.wait()\nb.wait()",
+            "a := start()\na.wait()\nb := start()\nb.wait()",
+        ):
+            for goal in (
+                "concurrent pending tasks",
+                "parallel execution",
+                "pending tasks to overlap",
+            ):
+                with self.subTest(steps=steps, goal=goal):
+                    [check] = self.prompts("// Require " + goal + "\n" + steps)
+                    self.assertIn("Pending work can overlap", check)
+                    self.assertIn("serial completion", check)
+                    self.assertIn("parallel execution only if specified", check)
+                    self.assertNotIn("normalization", check)
+
+    def test_mixed_checks_keep_both_contracts_within_budget(self):
+        [check] = self.prompts("retry()\nlegacy()\nparse(s)\n// concurrent actions")
+        self.assertIn("validation is required", check)
+        self.assertIn("serial completion", check)
+        self.assertIn("retry", check)
+        self.assertIn("older", check)
+        self.assertLessEqual(len(check.encode()), 512)
+
     def test_only_added_text_controls_selection(self):
         self.assertEqual(review.scoped_checks({("retry_test.go", 4): "return 3"}), "")
         self.assertEqual(review.scoped_checks({}), "")
