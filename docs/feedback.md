@@ -26,6 +26,18 @@ Seconds measure sampled pass time. For optional cost comparisons, put a private 
 
 ## Audit a split helper
 
+Choose **Learning → Sample → Sample cross-chunk reviews**, or run the following commands after archiving any previous sample.
+
+~~~sh
+cuttlecouncil evaluate sample available cross-chunk
+cuttlecouncil evaluate sample cross-chunk 12
+cuttlecouncil evaluate sample
+~~~
+
+This draws from the last 100 terminal jobs using the current review instructions, including follow-ups. A pass qualifies only when its fragment received a nonempty hint after the size check, its prompt digest matches that fragment and its original answer passed evidence validation. The job stores the fragment number and existing context digest locally. Other fragments, cached passes and older records without exposure metadata cannot qualify. Both directions of context sharing count. A hint can be unrelated to a particular finding.
+
+When no passes qualify, the report shows `waiting`. The first successful supervisor poll with eligible reviews automatically freezes a new batch under a new ID. Archive to cancel or finish. Each draw is independent and may overlap an earlier one. No review is requested and no grade is inferred. This measures exposed passes only. Check the relevant contract independently before attributing a catch to a hint.
+
 A Go predicate reviewer can receive a short caller from another fragment when the selected patch includes a matching import, explicit local variable type, call and unambiguous one-line boolean method. Only contiguous added functions with attached line comments qualify. Oversized or partial callers are omitted. For a named boolean function, a simple added test assertion in the same directory may also supply a case. External test packages and duplicate definitions are excluded. All hints share a 512-byte allowance per fragment. Treat these matches as possible contracts and verify applicability before reporting. No additional reviewer runs.
 
 When evaluating a helper defect, check the definition fragment for the complete requirement and an eligible added line. The caller fragment may lack an eligible place to report the problem. Record the outcome of each exposed pass separately. Match the same control once per final report. The fresh sample filter distinguishes the caller-context version from earlier reviews.

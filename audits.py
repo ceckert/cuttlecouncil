@@ -34,7 +34,16 @@ def load(root):
         or set(batch["population"]) != set(KINDS)
         or any(type(n) is not int or n < 0 for n in batch["population"].values())
         or not isinstance(batch.get("items"), list)
-        or not 1 <= len(batch["items"]) <= 200
+        or type(batch.get("cross_chunk", False)) is not bool
+        or (
+            batch.get("cross_chunk")
+            and (type(batch.get("limit")) is not int or not 1 <= batch["limit"] <= 100)
+        )
+        or len(batch["items"]) > 200
+        or (
+            not batch["items"]
+            and (not batch.get("cross_chunk") or any(batch["population"].values()))
+        )
     ):
         raise ValueError("invalid audit sample")
     seen = set()
@@ -80,7 +89,24 @@ def records(root):
             yield job
 
 
-def eligible(jobs):
+def exposed(job, run):
+    """Bind the original pass to the exact fragment that received a hint."""
+    contexts = job.get("hint_contexts")
+    context = run.get("context")
+    return (
+        type(job.get("chunks")) is int
+        and job["chunks"] > 1
+        and 1 <= run["chunk"] <= job["chunks"]
+        and run.get("verified") is True
+        and run.get("cached") is False
+        and isinstance(context, str)
+        and j.HEX.fullmatch(context)
+        and isinstance(contexts, dict)
+        and contexts.get(str(run["chunk"])) == context
+    )
+
+
+def eligible(jobs, cross_chunk=False):
     seen = set()
     for key, kind, job, run, row in j.identities(jobs):
         if (
@@ -95,13 +121,14 @@ def eligible(jobs):
             or not isinstance(run.get("provider"), str)
             or run["provider"].split(":")[0] not in ("agy", "claude", "codex")
             or not isinstance(run.get("observations"), list)
+            or (cross_chunk and not exposed(job, run))
         ):
             continue
         seen.add(key)
         yield key, kind, job, run
 
 
-def pools_for(root, fresh):
+def pools_for(root, fresh, cross_chunk=False):
     import review
 
     terminal = (
@@ -123,9 +150,13 @@ def pools_for(root, fresh):
             if (job["repo"], job["number"]) not in previous
             and job.get("review_version") == review.REVIEW_VERSION
         ]
+    if cross_chunk:
+        recent = [
+            job for job in recent if job.get("review_version") == review.REVIEW_VERSION
+        ]
     pools = {k: [] for k in KINDS}
     families = set()
-    for key, kind, job, _ in eligible(recent):
+    for key, kind, job, _ in eligible(recent, cross_chunk):
         pools[kind].append(dict(id=key, kind=kind, head=job["head"]))
         families.add((job["repo"], job["number"]))
     return pools, len(families)
@@ -164,7 +195,7 @@ def final_report(root, batch, key):
     job = next(
         (
             job
-            for k, kind, job, _ in eligible(records(root))
+            for k, kind, job, _ in eligible(records(root), batch.get("cross_chunk"))
             if k == key and kind == "audit"
         ),
         None,
@@ -286,25 +317,44 @@ def change(root, action, arg):
             raise ValueError("sample active, close it explicitly before drawing again")
         if not re.fullmatch(r"[1-9][0-9]?|100", arg):
             raise ValueError("expected 1 to 100 per group")
-        pools, _ = pools_for(root, action == "fresh")
-        # Separate simple random samples. Include previously judged items and
-        # both silent and alerting passes, giving each pass equal probability.
-        rng = secrets.SystemRandom()
-        selected = [
-            rng.sample(pool, min(int(arg), len(pool))) for pool in pools.values()
-        ]
-        items = [row for pair in zip_longest(*selected) for row in pair if row]
-        if not items:
-            raise ValueError("no attributable observations or passes")
-        batch = dict(
-            version=1,
-            batch=secrets.token_hex(16),
-            items=items,
-            population={k: len(v) for k, v in pools.items()},
-        )
-        batch["fresh"] = action == "fresh"
+        batch = draw(root, action, int(arg))
         store(root, batch)
         return batch
+
+
+def draw(root, action, limit):
+    cross_chunk = action == "cross-chunk"
+    pools, _ = pools_for(root, action == "fresh", cross_chunk)
+    # Separate simple random samples. Include previously judged items and
+    # both silent and alerting passes, giving each pass equal probability.
+    rng = secrets.SystemRandom()
+    selected = [rng.sample(pool, min(limit, len(pool))) for pool in pools.values()]
+    items = [row for pair in zip_longest(*selected) for row in pair if row]
+    if not items and not cross_chunk:
+        raise ValueError("no attributable observations or passes")
+    batch = dict(
+        version=1,
+        batch=secrets.token_hex(16),
+        items=items,
+        population={k: len(v) for k, v in pools.items()},
+        fresh=action == "fresh",
+    )
+    if cross_chunk:
+        batch.update(cross_chunk=True, limit=limit)
+    return batch
+
+
+def collect(root):
+    """Freeze a waiting cross-chunk draw on the first eligible poll."""
+    if not (root / ACTIVE).exists():
+        return
+    with (root / "audit-sample.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        batch = load(root)
+        if batch and not batch["items"]:
+            frozen = draw(root, "cross-chunk", batch["limit"])
+            if frozen["items"]:
+                store(root, frozen)
 
 
 def metrics(items, costs, missing=()):
@@ -359,7 +409,9 @@ def resolve(batch, jobs, events):
     accepted = j.latest(events)
     want = {x["id"] for x in batch["items"]}
     index = {
-        key: (kind, job, run) for key, kind, job, run in eligible(jobs) if key in want
+        key: (kind, job, run)
+        for key, kind, job, run in eligible(jobs, batch.get("cross_chunk"))
+        if key in want
     }
     missing, items = [], []
     for row in batch["items"]:
@@ -380,7 +432,7 @@ def resolve(batch, jobs, events):
                 head=job["head"][:8],
                 role=run["role"],
                 chunk=run["chunk"],
-                followup=False,
+                followup=job.get("scope", {}).get("mode") == "incremental",
                 revision=accepted.get(key, {}).get("revision", 0),
                 label=j.outcome(accepted, key, job["head"]),
                 provider=run["provider"].split(":")[0],
@@ -416,8 +468,8 @@ def queue(items, include_resolved=False):
 
 
 def command(root, args):
-    if args == ["available"]:
-        pools, families = pools_for(root, True)
+    if args in (["available"], ["available", "cross-chunk"]):
+        pools, families = pools_for(root, len(args) == 1, len(args) == 2)
         return dict(families=families, population={k: len(v) for k, v in pools.items()})
     if len(args) == 2 and args[0] == "final":
         return final_report(root, load(root), args[1])
@@ -425,11 +477,11 @@ def command(root, args):
         return match_report(root, *args[1:])
     costs = {}
     path = root / "audit-costs.json"
-    if (not args or args[0] in ("start", "fresh")) and path.is_file():
+    if (not args or args[0] in ("start", "fresh", "cross-chunk")) and path.is_file():
         costs = json.loads(path.read_text())
         if not isinstance(costs, dict):
             raise ValueError("expected an object of per-pass USD costs")
-    if len(args) == 2 and args[0] in ("start", "fresh", "close"):
+    if len(args) == 2 and args[0] in ("start", "fresh", "cross-chunk", "close"):
         batch = change(root, *args)
         if args[0] == "close":
             return batch
@@ -439,7 +491,7 @@ def command(root, args):
             raise ValueError("start a sample first")
     else:
         raise ValueError(
-            "evaluate sample [start COUNT | available | fresh COUNT | queue | members | final ID | match ID REV REPORT TARGET INDEX confirm | close BATCH]"
+            "evaluate sample [start COUNT | available [cross-chunk] | cross-chunk COUNT | fresh COUNT | queue | members | final ID | match ID REV REPORT TARGET INDEX confirm | close BATCH]"
         )
     items, missing = resolve(batch, records(root), j.history(root))
     if args in (["queue"], ["members"]):
@@ -463,6 +515,8 @@ def command(root, args):
         families=len({x["family"] for x in items}),
         overall=metrics(items, costs, missing),
         fresh=batch.get("fresh", False),
+        cross_chunk=batch.get("cross_chunk", False),
+        waiting=not batch["items"],
         council=council(batch, items, missing),
         # A vanished record can belong to any model. Do not silently drop
         # it from one model's denominator and make that model look complete.

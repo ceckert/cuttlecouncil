@@ -278,3 +278,86 @@ class Audits(unittest.TestCase):
             self.sample("fresh", "10")["population"], dict(audit=1, finding=0)
         )
         self.assertEqual(self.sample("queue")[0]["number"], 8)
+
+    def exposed(self):
+        import review
+
+        context = "7" * 64
+        alert, silent, replay = self.job["passes"]
+        shared = dict(context=context, cached=False, verified=True)
+        job = dict(
+            self.job,
+            chunks=2,
+            review_version=review.REVIEW_VERSION,
+            hint_contexts={"1": context},
+            scope=dict(mode="incremental"),
+            passes=[
+                dict(alert, **shared),
+                dict(silent, **shared),
+                dict(replay, context=context, verified=True),
+                dict(silent, **shared, id="1" * 64, chunk=2),
+                dict(
+                    silent, id="2" * 64, context="3" * 64, verified=True, cached=False
+                ),
+                dict(
+                    silent, id="3" * 64, context=context, verified=False, cached=False
+                ),
+            ],
+        )
+        for name in ("one", "copy"):
+            self.write(name, job)
+        return job
+
+    def test_cross_chunk_only_proven_original_passes_and_their_findings(self):
+        self.assertEqual(self.sample("available", "cross-chunk")["families"], 0)
+        job = self.exposed()
+        self.assertEqual(
+            self.sample("available", "cross-chunk"),
+            dict(families=1, population=dict(audit=2, finding=1)),
+        )
+        judgments.save(self.root, self.a, "clean", revision="0")
+        result = self.sample("cross-chunk", "12")
+        self.assertTrue(result["cross_chunk"])
+        self.assertFalse(result["waiting"])
+        self.assertEqual(result["overall"]["silent"], 1)
+        members = self.sample("members")
+        self.assertEqual({row["id"] for row in members}, {self.a, self.b, self.key})
+        self.assertTrue(all(row["followup"] for row in members))
+        self.assertNotIn("context", json.dumps(members))
+        for name in ("one", "copy"):
+            self.write(name, dict(job, hint_contexts={}))
+        self.assertEqual(self.sample()["missing"], 3)
+        self.assertIsNone(self.sample()["overall"]["recall"])
+
+    def test_cross_chunk_waits_then_freezes_once_and_preserves_other_samples(self):
+        import audits
+
+        old = self.sample("start", "1")
+        with self.assertRaises(ValueError):
+            self.sample("cross-chunk", "12")
+        self.sample("close", old["batch"])
+        waiting = self.sample("cross-chunk", "1")
+        self.assertTrue(waiting["waiting"])
+        self.assertFalse(self.sample("queue"))
+        audits.collect(self.root)
+        self.assertEqual(waiting, self.sample())
+        config = dict(providers=[], slugs={"private": "demo/app"})
+        self.assertTrue(
+            dashboard.snapshot(self.root, config)["learning"]["sample"]["waiting"]
+        )
+        job = self.exposed()
+        audits.collect(self.root)
+        frozen = self.sample()
+        self.assertFalse(frozen["waiting"])
+        self.assertNotEqual(frozen["batch"], waiting["batch"])
+        self.assertEqual(len(self.sample("members")), 2)
+        with self.assertRaises(ValueError):
+            self.sample("close", waiting["batch"])
+        self.write(
+            "later", dict(job, number=5, passes=[dict(job["passes"][1], id="9" * 64)])
+        )
+        audits.collect(self.root)
+        self.assertEqual(frozen, self.sample())
+        self.sample("close", frozen["batch"])
+        audits.collect(self.root)
+        self.assertIsNone(audits.load(self.root))
