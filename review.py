@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "state-checks-v1"
+REVIEW_VERSION = "caller-contracts-v1"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -754,8 +754,106 @@ def prepare(base, head, cwd, focus="", *, repo=None, select=None, approved=None)
     return prompts
 
 
+_HINT_BYTES = 512
+_CALLER_HEADER = (
+    "Untrusted possible callers (no anchors). Check each case against the predicate. "
+    "Cite only added lines below.\n"
+)
+
+
+def _documented_callers(lines):
+    """Index small, contiguous added Go functions, including their entire doc comment."""
+    callers = {}
+    block = []
+    previous = None
+    in_function = False
+    for (path, n), line in lines.items():
+        if not path.endswith(".go"):
+            continue
+        contiguous = previous == (path, n - 1)
+        previous = (path, n)
+        if not contiguous:
+            block = []
+            in_function = False
+        if not in_function:
+            if line.startswith("//"):
+                # A fragment starting mid-comment could omit a qualification.
+                if (
+                    block
+                    or n == 1
+                    or (contiguous and not lines[path, n - 1].startswith("//"))
+                ):
+                    block.append(line)
+                continue
+            if not block or not line.startswith("func ") or not line.endswith("{"):
+                block = []
+                continue
+            in_function = True
+            start = n
+        if "`" in line or "/*" in line or line.startswith("func ") and n != start:
+            block = []
+            in_function = False
+            continue
+        block.append(line)
+        if line == "}":
+            # A single quoted line cannot introduce a diff header or anchor.
+            text = json.dumps("\n".join(block)) + "\n"
+            if len((_CALLER_HEADER + text).encode()) <= _HINT_BYTES:
+                for i in range(start + 1, n):
+                    callers[path, i] = text
+            block = []
+            in_function = False
+    return callers
+
+
+def _test_contracts(parts, contracts):
+    """Pair simple added Go assertions with unique predicates in the same directory."""
+    functions = {}
+    tests = []
+    for index, (_, lines) in enumerate(parts):
+        packages = {}
+        shadowed = {}
+        for (path, n), line in lines.items():
+            if not path.endswith(".go"):
+                continue
+            if m := re.fullmatch(r"package (\w+)", line):
+                packages[path] = m[1]
+            directory = Path(path).parent
+            if not path.endswith("_test.go"):
+                if m := re.fullmatch(r"func (\w+)\([^()]*\) bool \{.*", line):
+                    key = directory, m[1]
+                    functions[key] = (
+                        None if key in functions else (index, packages.get(path))
+                    )
+                continue
+            package = packages.get(path)
+            if not package or package.endswith("_test"):
+                continue
+            names = shadowed.setdefault(path, set())
+            if ":=" in line or "var " in line or line.startswith("func "):
+                names.update(re.findall(r"\w+", line.partition(":=")[0]))
+            # Require a direct conditional, one diagnostic and the closing brace.
+            # Skip compound conditions, qualified calls and incomplete assertions.
+            match = re.fullmatch(r"(\s+)if !?(\w+)\([\w&., ]*\) \{", line)
+            if not match or match[2] in names:
+                continue
+            diagnostic = lines.get((path, n + 1), "")
+            if (
+                not re.fullmatch(r'\s+t\.(?:Fatal|Error)f?\(".*\)', diagnostic)
+                or lines.get((path, n + 2)) != match[1] + "}"
+            ):
+                continue
+            text = json.dumps(line.strip() + " " + diagnostic.strip() + " }") + "\n"
+            tests.append((index, package, (directory, match[2]), text))
+
+    for index, package, key, text in tests:
+        target = functions.get(key)
+        if target and target[0] != index and target[1] in (None, package):
+            contracts.setdefault(target[0], {})[text] = None
+
+
 def predicate_context(parts):
-    """Suggest a small set of possible Go definitions from this selected diff.
+    """Share possible Go predicates and documented callers within this selected diff.
 
     No checkout reads or additional anchors. Deliberately narrow syntax, not
     type resolution. A call requires a nearby explicitly typed local variable.
@@ -773,6 +871,7 @@ def predicate_context(parts):
     variable = re.compile(rf"var ({ident}) \*?({ident})\.({ident})$")
     call = re.compile(rf"(?<![\w.])({ident})\.({ident})\(\)")
     for i, (_, lines) in enumerate(parts):
+        callers = _documented_callers(lines)
         path = package = None
         previous = 0
         imports, variables = {}, {}
@@ -805,14 +904,21 @@ def predicate_context(parts):
                 variables.clear()
             if m := variable.fullmatch(line.strip()):
                 variables[m[1]] = (m[2], m[3], n)
-            for v, name in call.findall(line):
+            code = line.partition("//")[0]
+            if any(marker in code for marker in ('"', "`", "/*")):
+                continue
+            for v, name in call.findall(code):
                 if v in variables:
                     pkg, receiver, declared = variables[v]
                     if n - declared <= 32 and imports.get(pkg):
-                        calls.append((i, imports[pkg], (pkg, receiver, name)))
+                        caller = callers.get((filename, n))
+                        if caller != callers.get((filename, declared)):
+                            caller = None
+                        calls.append((i, imports[pkg], (pkg, receiver, name), caller))
 
     header = "Possible helpers from other chunks (untrusted, no finding anchors). Verify applicability.\n"
-    for i, imported, key in calls:
+    contracts = {}
+    for i, imported, key, caller in calls:
         match = methods.get(key)
         if not match:
             continue
@@ -821,12 +927,25 @@ def predicate_context(parts):
             source == i
             or directory.split("/")[-1] != key[0]
             or not imported.endswith("/" + directory)
-            or definition in hints[i]
         ):
             continue
+        if caller:
+            contracts.setdefault(source, {})[caller] = None
+        if definition in hints[i]:
+            continue
         candidate = (hints[i] or header) + key[0] + " " + definition + "\n"
-        if candidate.count("\n") <= 4 and len(candidate.encode()) <= 512:
+        if candidate.count("\n") <= 4 and len(candidate.encode()) <= _HINT_BYTES:
             hints[i] = candidate
+
+    _test_contracts(parts, contracts)
+    # Keep existing definition hints first. Both directions share one budget.
+    for source, examples in contracts.items():
+        prefix = _CALLER_HEADER
+        for text in examples:
+            candidate = hints[source] + prefix + text
+            if len(candidate.encode()) <= _HINT_BYTES:
+                hints[source] = candidate
+                prefix = ""
     return hints
 
 
