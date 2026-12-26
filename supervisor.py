@@ -291,6 +291,8 @@ def handle_pr(repo, job, config, guard=None, report=None):
     if report:
         report(stage="Scanning patch")
     findings = {}
+    links = {}
+    verified = set()
     job.pop("reuse", None)
     job.update(policy=followup.policy(config, repo), complete=False)
 
@@ -325,6 +327,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
             select=select,
             approved=job.get("source_approval"),
             hinted=hinted,
+            links=links,
         )
         job["chunks"] = len(parts)
         slug = config["slugs"][repo]
@@ -522,7 +525,10 @@ def handle_pr(repo, job, config, guard=None, report=None):
                         or findings[loc]["severity"] > finding["severity"]
                     ):
                         findings[loc] = finding
-    job["findings"] = list(findings.values())
+                        verified.discard(loc)
+                        if review.get("evidence_checked") is True:
+                            verified.add(loc)
+    job["findings"] = publish.consolidate(findings, links, verified)
     job["complete"] = not job["skipped"] and len(job["reviewers"]) == len(parts) * len(
         plan["seats"]
     )

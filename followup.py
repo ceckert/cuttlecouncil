@@ -61,6 +61,15 @@ def usable(plan):
     )
 
 
+def finding_paths(prior):
+    paths = set()
+    for item in prior["findings"]:
+        paths.add(item["path"])
+        if "related" in item:
+            paths.add(item["related"]["path"])
+    return paths
+
+
 def select(root, config, job, paths, diff, *, preview=False):
     """Return safe-to-display metadata and the full or selected patch."""
     full = dict(mode="full", files=len(paths), full_bytes=len(diff))
@@ -113,7 +122,7 @@ def select(root, config, job, paths, diff, *, preview=False):
             cwd=directory,
         )
         changed = set(names.decode().split("\0")) - {""}
-        revisit = {f["path"] for f in prior["findings"]}
+        revisit = finding_paths(prior)
         keep = changed | revisit
         if not changed or not keep < set(paths) or b"Subproject commit " in diff:
             return fallback("no safe subset of current files")
@@ -257,7 +266,7 @@ def reusable_baseline(root, config, job):
             cwd=directory,
         )
         changed = set(names.decode().split("\0")) - {""}
-        revisit = {f["path"] for f in prior["findings"]}
+        revisit = finding_paths(prior)
         if changed:
             return prior, changed | revisit
     except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):

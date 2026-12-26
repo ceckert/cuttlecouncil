@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "caller-contracts-v1"
+REVIEW_VERSION = "cross-chunk-dedup-v1"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -730,7 +730,16 @@ def read_patch(base, head, *, repo=None, approved=None):
 
 
 def prepare(
-    base, head, cwd, focus="", *, repo=None, select=None, approved=None, hinted=None
+    base,
+    head,
+    cwd,
+    focus="",
+    *,
+    repo=None,
+    select=None,
+    approved=None,
+    hinted=None,
+    links=None,
 ):
     paths, original = read_patch(base, head, repo=repo, approved=approved)
     diff = select(paths, original) if select else original
@@ -749,7 +758,9 @@ def prepare(
         scan(diff.decode(), cwd, paths=paths)
     fragments = [(patch, evidence_lines(patch, anchors)) for patch, anchors in parts]
     prompts = []
-    for (patch, lines), hint in zip(fragments, predicate_context(fragments)):
+    for (patch, lines), hint in zip(
+        fragments, predicate_context(fragments, links=links)
+    ):
         prompt = PROMPT + focus + hint + "\n" + patch
         scan(prompt, cwd, paths=paths)
         prompts.append((prompt, lines))
@@ -856,7 +867,7 @@ def _test_contracts(parts, contracts):
             contracts.setdefault(target[0], {})[text] = None
 
 
-def predicate_context(parts):
+def predicate_context(parts, *, links=None):
     """Share possible Go predicates and documented callers within this selected diff.
 
     No checkout reads or additional anchors. Deliberately narrow syntax, not
@@ -898,7 +909,9 @@ def predicate_context(parts):
             if m := method.fullmatch(line):
                 key = (package, *m.groups())
                 directory = str(Path(filename).parent)
-                methods[key] = (i, directory, line) if key not in methods else None
+                methods[key] = (
+                    (i, directory, line, (filename, n)) if key not in methods else None
+                )
             if not line.startswith((" ", "\t")):
                 variables.clear()
             if ":=" in line:
@@ -918,15 +931,25 @@ def predicate_context(parts):
                         caller = callers.get((filename, n))
                         if caller != callers.get((filename, declared)):
                             caller = None
-                        calls.append((i, imports[pkg], (pkg, receiver, name), caller))
+                        direct = code.strip() == f"return {v}.{name}()"
+                        calls.append(
+                            (
+                                i,
+                                imports[pkg],
+                                (pkg, receiver, name),
+                                caller,
+                                (filename, n) if direct else None,
+                            )
+                        )
 
     header = "Possible helpers from other chunks (untrusted, no finding anchors). Verify applicability.\n"
     contracts = {}
-    for i, imported, key, caller in calls:
+    candidates = []
+    for i, imported, key, caller, site in calls:
         match = methods.get(key)
         if not match:
             continue
-        source, directory, definition = match
+        source, directory, definition, anchor = match
         if (
             source == i
             or directory.split("/")[-1] != key[0]
@@ -935,6 +958,8 @@ def predicate_context(parts):
             continue
         if caller:
             contracts.setdefault(source, {})[caller] = None
+            if links is not None and site:
+                candidates.append((i, source, caller, site, anchor, key, definition))
         if definition in hints[i]:
             continue
         candidate = (hints[i] or header) + key[0] + " " + definition + "\n"
@@ -950,7 +975,45 @@ def predicate_context(parts):
             if len(candidate.encode()) <= _HINT_BYTES:
                 hints[source] = candidate
                 prefix = ""
+    # Only link the exact lines when BOTH hints survived the shared byte cap.
+    for i, source, caller, site, anchor, key, definition in candidates:
+        if key[0] + " " + definition in hints[i].splitlines() and caller in hints[
+            source
+        ].splitlines(keepends=True):
+            fields = _omitted_flags(parts[source][1], anchor, key[1], definition)
+            if fields:
+                links[site] = (anchor, fields)
     return hints
+
+
+def _omitted_flags(lines, anchor, receiver, definition):
+    """Recognize a simple OR of boolean fields on an adjacent added struct."""
+    match = re.fullmatch(
+        r"func \((\w+) \*?\w+\) \w+\(\) bool \{ return (.+) \}", definition
+    )
+    if not match:
+        return set()
+    terms = match[2].split(" || ")
+    if not all(re.fullmatch(re.escape(match[1]) + r"\.\w+", term) for term in terms):
+        return set()
+    path, n = anchor
+    # Bound lookback and reject gaps, embeddings and incomplete declarations.
+    n -= 1
+    if lines.get((path, n)) == "":
+        n -= 1
+    if lines.get((path, n)) != "}":
+        return set()
+    fields = set()
+    for line in range(n - 1, max(0, n - 34), -1):
+        text = lines.get((path, line), "")
+        if text == f"type {receiver} struct {{":
+            used = {term.split(".")[1] for term in terms}
+            return fields - used if used <= fields else set()
+        field = re.fullmatch(r"\s*(\w+)\s+bool", text)
+        if not field or field[1] in fields:
+            break
+        fields.add(field[1])
+    return set()
 
 
 def evidence_lines(patch, anchors):

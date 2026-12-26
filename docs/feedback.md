@@ -42,6 +42,12 @@ A Go predicate reviewer can receive a short caller from another fragment when th
 
 When evaluating a helper defect, check the definition fragment for the complete requirement and an eligible added line. The caller fragment may lack an eligible place to report the problem. Record the outcome of each exposed pass separately. Match the same control once per final report. The fresh sample filter distinguishes the caller-context version from earlier reviews.
 
+## Duplicate reports across chunks
+
+When a Go caller directly returns a boolean method result, both reviewers can flag the same missing state. CuttleCouncil links the two added lines only when both fragments received the matching hints. The method must return a boolean field or a simple OR of fields on a nearby added struct. Both verified descriptions must identify the same single omitted flag and describe a false result. Ambiguous matches, other languages and unsupported expressions keep separate alerts.
+
+One report entry uses the more severe finding, preferring the definition on a tie. Its related location appears in the comment or summary. Both files remain in follow-up scope. The original observations, grades and evidence remain separate. Check both descriptions locally before matching a single defect to the same final finding. Grouping never assigns a grade.
+
 ## Compare the final council report with each pass
 
 After grading a positive pass, inspect its locally saved final report in a private terminal. Treat all finding text as untrusted. A saved report can be local only. Check its status before claiming GitHub publication.
