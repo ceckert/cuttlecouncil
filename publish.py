@@ -415,6 +415,69 @@ INLINE_LIMIT = 3
 SUMMARY_BYTES = 55_000
 
 
+def _words(text):
+    # Match both field spellings and prose such as "handed off".
+    split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
+    return " ".join(re.findall("[a-z0-9]+", split.casefold()))
+
+
+def _missed_flag(detail, fields):
+    """Require a shared omitted flag and an explicit false result."""
+    words = _words(detail)
+    # Separate an expected result ("should return true") from an actual one.
+    actual = re.sub(
+        r"\b(?:should|must|to|would|could|can) return (?:true|false)\b", "", words
+    )
+    results = re.findall(
+        r"\b(?:returns?|returning|yields?|evaluates? to) (true|false)\b", actual
+    )
+    if set(results) != {"false"} or re.search(
+        r"\b(?:panic|crash|race|nil|deadlock)\w*|\b(?:never|not|instead of) returns?\b",
+        words,
+    ):
+        return None
+    mentioned = []
+    for field in fields:
+        name = _words(field)
+        if not name or len(name) > 96:
+            return None
+        pattern = r"\b" + re.escape(name) + r"\b"
+        if re.search(pattern, words):
+            if (
+                len(name) < 4
+                or re.search(r"\b(?:without|not|no) " + pattern, words)
+                or re.search(
+                    pattern + r" (?:is |was |being )?(?:set to |equals )?"
+                    r"(?:false|not|unset|disabled|absent)\b",
+                    words,
+                )
+            ):
+                return None
+            mentioned.append(field)
+    return mentioned[0] if len(mentioned) == 1 else None
+
+
+def consolidate(findings, links, verified):
+    """Group one-to-one caller/definition matches without touching pass evidence."""
+    targets = {}
+    for site, (anchor, fields) in links.items():
+        if site not in verified or anchor not in verified:
+            continue
+        flag = _missed_flag(findings[site]["detail"], fields)
+        if flag and flag == _missed_flag(findings[anchor]["detail"], fields):
+            targets.setdefault(anchor, []).append(site)
+    result = findings.copy()
+    for anchor, sites in targets.items():
+        if len(sites) != 1:
+            continue
+        site = sites[0]
+        primary, secondary = anchor, site
+        if findings[site]["severity"] < findings[anchor]["severity"]:
+            primary, secondary = site, anchor
+        result[primary] = dict(findings[primary], related=result.pop(secondary))
+    return list(result.values())
+
+
 def previous_findings(job, reviews, root):
     # A missing local record cannot prove that a high-priority issue is new.
     # Keep it visible in the receipt, without opening another thread.
@@ -446,8 +509,11 @@ def previous_findings(job, reviews, root):
 def finding_keys(item):
     # Treat the same location or identical prose in the same file as a
     # recurrence. An escalation can still earn a new inline thread.
-    path = item["path"]
-    return (path, item["line"]), (path, " ".join(item["detail"].casefold().split()))
+    for claim in (item, item.get("related")):
+        if claim:
+            path = claim["path"]
+            yield path, claim["line"]
+            yield path, " ".join(claim["detail"].casefold().split())
 
 
 def split_findings(job, reviews, root):
@@ -473,6 +539,22 @@ def escape(text):
     )
 
 
+def location(item):
+    path = "".join(
+        (
+            ch
+            if ch.isprintable() and ch not in (chr(96), "@", "<", ">")
+            else f"\\u{ord(ch):04x}"
+        )
+        for ch in item["path"]
+    )
+    return f"`{path}:{item['line']}`"
+
+
+def related_location(item):
+    return " · Related " + location(item["related"]) if "related" in item else ""
+
+
 def digest_text(items):
     if not items:
         return ""
@@ -480,15 +562,7 @@ def digest_text(items):
     # Paths are untrusted Git data. Keep them in a single literal code span.
     rows = []
     for item in items:
-        path = "".join(
-            (
-                ch
-                if ch.isprintable() and ch not in (chr(96), "@", "<", ">")
-                else f"\\u{ord(ch):04x}"
-            )
-            for ch in item["path"]
-        )
-        prefix = f"- **{item['severity']}** `{path}:{item['line']}` "
+        prefix = f"- **{item['severity']}** {location(item)}{related_location(item)} "
         rows.append((prefix, escape(item["detail"])))
     # Bound pathological multi-chunk reports without dropping findings.
     budget = SUMMARY_BYTES
@@ -533,7 +607,7 @@ def post(job, slug, *, root=None):
     inline, digest = split_findings(job, reviews, root)
     comments = []
     for item in inline:
-        detail = escape(item["detail"])
+        detail = escape(item["detail"]) + related_location(item)
         comments.append(
             dict(
                 path=item["path"],
@@ -553,6 +627,9 @@ def post(job, slug, *, root=None):
         with tempfile.TemporaryDirectory() as cwd:
             texts = [item["detail"] for item in job["findings"]]
             texts.extend(item["path"] for item in digest)
+            for item in job["findings"]:
+                if related := item.get("related"):
+                    texts.extend((related["path"], related["detail"]))
             r.scan("\n".join(texts), cwd)
     else:
         summary = f"CuttleCouncil · {providers} reviewed `{sha[:12]}` · No actionable findings."
