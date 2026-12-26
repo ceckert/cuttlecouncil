@@ -395,6 +395,10 @@ def insights(root, jobs, config):
         scores = sorted(report["rows"], key=lambda x: -x["passes"])
         performance = dict(
             jobs=len(jobs),
+            verified_fixes=report["verified_fixes"],
+            graded=sum(r["graded"] for r in scores),
+            audited=sum(r["audited"] for r in scores),
+            turnaround=report["timing"].get("total"),
             scores=[scorecard(r) for r in scores[:24]],
             **{
                 k: report[k]

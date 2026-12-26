@@ -2,6 +2,12 @@ import SwiftUI
 
 struct Snapshot: Decodable, Sendable {
     struct Performance: Decodable, Sendable {
+        struct Timing: Decodable, Sendable {
+            let median, p90: Double
+            let n: Int
+        }
+        let turnaround: Timing?
+        let verified_fixes, graded, audited: Int?
         struct Score: Decodable, Sendable {
             let model, role, precision, recall, latency: String
             let passes, graded, positives: Int
@@ -98,6 +104,7 @@ actor Supervisor {
 final class StateModel: ObservableObject {
     @Published var snapshot: Snapshot?
     @Published var error = false
+    @Published var incompatibleSnapshot = false
     @Published var busy = false
     @Published var notice: String?
     private let service = Supervisor()
@@ -164,7 +171,9 @@ final class StateModel: ObservableObject {
             let data = try await service.run("snapshot")
             snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
             error = false
+            incompatibleSnapshot = false
         } catch {
+            incompatibleSnapshot = error is DecodingError
             self.error = true
         }
     }
@@ -566,22 +575,56 @@ private struct AboutPanel: View {
 private struct PerformanceView: View {
     let data: Snapshot.Performance
 
+    private func metric(_ title: String, _ value: Int) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(String(value)).font(.title2.weight(.semibold)).monospacedDigit()
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Recent performance · \(data.jobs) jobs").font(.headline)
+            if let timing = data.turnaround {
+                Label(
+                    "Median \(Int(timing.median.rounded()))s · p90 \(Int(timing.p90.rounded()))s · \(timing.n) deliveries",
+                    systemImage: "clock"
+                ).monospacedDigit()
+            }
             if data.planned > 0 {
-                ProgressView(value: Double(data.completed), total: Double(data.planned)).tint(.teal)
+                Capsule().fill(.secondary.opacity(0.15))
+                    .overlay(alignment: .leading) {
+                        GeometryReader { geometry in
+                            let fraction = min(1, max(0, Double(data.completed) / Double(data.planned)))
+                            Capsule().fill(.teal).frame(width: geometry.size.width * fraction)
+                        }
+                    }
+                    .frame(height: 6).padding(.vertical, 3).accessibilityHidden(true)
                 Text("\(data.completed) of \(data.planned) passes · \(data.skipped) skipped · \(data.cache_hits) cached")
                     .monospacedDigit()
             }
-            Text("\(data.failures) incomplete or interrupted jobs").foregroundStyle(.secondary)
+            if data.failures > 0 {
+                Text("Incomplete or interrupted · \(data.failures)").foregroundStyle(.secondary)
+            }
+            if let fixes = data.verified_fixes, let graded = data.graded, let audited = data.audited {
+                HStack(spacing: 10) {
+                    metric("Graded findings", graded)
+                    Divider()
+                    metric("Reproduced", fixes)
+                    Divider()
+                    metric("Pass audits", audited)
+                }.fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .background(.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            }
         }.font(.caption)
         if data.scores.isEmpty {
             Label("No attributed passes yet", systemImage: "chart.bar")
             Text("New reviews record each model and role. Older receipts have no individual grades.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("Precision uses graded findings. Recall uses independently audited defects. Ranges show 95% intervals. A dash means no evidence.")
+            Text("Reproduced findings count toward precision. Recall requires independent audits. Ranges show 95% intervals. A dash means insufficient evidence.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(Array(data.scores.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 5) {
@@ -629,7 +672,7 @@ private struct GradeCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("PR #\(item.number) · \(item.head)").fontWeight(.semibold)
+                Text("PR #\(String(item.number)) · \(item.head)").fontWeight(.semibold)
                 Spacer()
                 Text("\(item.kind.capitalized) \(item.id.prefix(8))").monospaced()
             }
@@ -695,12 +738,10 @@ private struct LearningView: View {
                 let low = jev.by_depth["low"]
                 Text("\(jev.decisions) decisions · \(fallbacks) fallbacks · avg risk \(avg)")
                     .monospacedDigit()
-                Text(
-                    "high \(high?.total ?? 0) (\(high?.findings ?? 0) findings) · "
-                    + "med \(med?.total ?? 0) (\(med?.findings ?? 0) findings) · "
-                    + "low \(low?.total ?? 0)"
-                )
-                .foregroundStyle(.secondary).monospacedDigit()
+                Text("Decisions by depth · High \(high?.total ?? 0) · Medium \(med?.total ?? 0) · Low \(low?.total ?? 0)")
+                    .foregroundStyle(.secondary).monospacedDigit()
+                Text("With findings · High \(high?.findings ?? 0) · Medium \(med?.findings ?? 0) · Low \(low?.findings ?? 0)")
+                    .foregroundStyle(.secondary).monospacedDigit()
             } else {
                 Text("Enable \"planner\": \"jev\" in settings.json to route with TypeSafe Jev.")
                     .foregroundStyle(.secondary)
@@ -759,7 +800,12 @@ struct Panel: View {
                 }
             }
             if model.error {
-                Text("Couldn’t read the service. Displayed data may be stale.").foregroundStyle(.orange)
+                Label(model.incompatibleSnapshot
+                      ? "Can’t read this snapshot. Relaunch the app and check that the runtime matches."
+                      : "Service unavailable. Data may be stale. Refresh to retry.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if model.snapshot == nil && model.error {
                 Button("Quit") { NSApplication.shared.terminate(nil) }

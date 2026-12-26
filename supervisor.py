@@ -1531,7 +1531,14 @@ def main():
         print(retry_current(config, *args.values[:2]))
     elif action == "feedback":
         import judgments
-        print(json.dumps(judgments.command(ROOT, args.values), indent=2))
+
+        if len(args.values) == 2 and args.values[0] == "repair":
+            result_data = judgments.repair(
+                ROOT, args.values[1], sys.stdin.buffer.read(2049), config["repos"]
+            )
+        else:
+            result_data = judgments.command(ROOT, args.values)
+        print(json.dumps(result_data, indent=2))
     elif action == "service":
         services.install(ROOT)
     elif action in ("posting", "receipts", "ci-wait", "incremental"):

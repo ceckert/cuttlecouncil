@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -82,8 +83,62 @@ def outcome(decisions, key, head):
     return event["label"]
 
 
+def repair(root, key, data, repos):
+    """Accept two local runner attestations. Never execute the test or read its output."""
+    if len(data) > 2048:
+        raise ValueError("oversized repair proof")
+    try:
+        pair = json.loads(data)
+    except (ValueError, UnicodeError, RecursionError):
+        raise ValueError("invalid repair proof") from None
+    if not isinstance(pair, list) or len(pair) != 2:
+        raise ValueError("expected a before/after result pair")
+    for row in pair:
+        if not (
+            isinstance(row, dict)
+            and row.keys() == {"sha", "exit", "command_sha256"}
+            and type(row["exit"]) is int
+            and isinstance(row["sha"], str)
+            and isinstance(row["command_sha256"], str)
+        ):
+            raise ValueError("expected sha, integer exit and command_sha256 only")
+    before, after = pair
+    if not 0 < before["exit"] < 124 or after["exit"] != 0:
+        raise ValueError("expected a test failure followed by a pass")
+    if before["command_sha256"] != after["command_sha256"]:
+        raise ValueError("test commands differ")
+    event = record_repro(
+        root, key, "confirmed", before["sha"], after["sha"],
+        before["exit"], after["exit"], before["command_sha256"], repos=repos,
+    )
+    return dict(label=event["label"], revision=event["revision"])
+
+
+def check_fix(directory, before, after):
+    """Only local commit objects in the registered clone, including linked worktrees."""
+    if not directory or not Path(directory).is_dir():
+        raise ValueError("registered clone unavailable")
+    env = dict(PATH=os.environ["PATH"], GIT_NO_LAZY_FETCH="1",
+               GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args], cwd=directory, env=env, timeout=10, stderr=subprocess.DEVNULL,
+        ).strip()
+
+    try:
+        for sha in (before, after):
+            if git("cat-file", "-t", sha) != b"commit":
+                raise ValueError("expected commit objects")
+        git("merge-base", "--is-ancestor", before, after)
+        if git("rev-parse", before + "^{tree}") == git("rev-parse", after + "^{tree}"):
+            raise ValueError("the fix must change the reviewed tree")
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("fix must descend from the reviewed commit in the registered clone") from None
+
+
 def record_repro(
-    root, key, label, before_sha, after_sha, before_exit, after_exit, command_sha256
+    root, key, label, before_sha, after_sha, before_exit, after_exit, command_sha256,
+    *, repos=None,
 ):
     """Record objective failing-before/passing-after proof. Never overrides an owner grade."""
     if not HEX.fullmatch(key):
@@ -127,6 +182,13 @@ def record_repro(
                 command_sha256=command_sha256,
             ),
         )
+        if repos is not None:
+            inspect(root, key)
+            check_fix(repos.get(target[2]["repo"]), before_sha, after_sha)
+        if old.get("proof") == event["proof"] and old.get("label") == label:
+            return old
+        if repos is not None and old:
+            raise ValueError("different proof already recorded, review locally")
         events.append(event)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as staging:
             json.dump(dict(version=1, events=events), staging)
@@ -267,5 +329,5 @@ def command(root, args):
     if len(args) == 8 and args[0] == "record-repro":
         return record_repro(root, *args[1:])
     raise ValueError(
-        "feedback list [REPO NUMBER HEAD] | inspect ID | history ID | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
+        "feedback list [REPO NUMBER HEAD] | inspect ID | history ID | repair ID < proof.json | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
     )
