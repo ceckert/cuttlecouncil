@@ -46,6 +46,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(collector.nearest("a.go", {"go.mod"}, "go.mod"), ".")
         self.assertIsNone(collector.nearest("web/a.ts", set(), "package.json"))
 
+    def test_tool_dirs_includes_node_for_go_only_runs_when_available(self):
+        both = {"go": "/opt/go/bin/go", "node": "/opt/node/bin/node"}
+        self.assertEqual(
+            collector.tool_dirs({}, which=both.get),
+            ["/opt/go/bin", "/opt/node/bin"],
+        )
+        same_dir = {"go": "/usr/local/bin/go", "node": "/usr/local/bin/node"}
+        self.assertEqual(
+            collector.tool_dirs({}, which=same_dir.get),
+            ["/usr/local/bin"],
+        )
+        go_only = {"go": "/opt/go/bin/go"}
+        self.assertEqual(collector.tool_dirs({}, which=go_only.get), ["/opt/go/bin"])
+        with self.assertRaises(FileNotFoundError):
+            collector.tool_dirs({"web": ["web/a.ts"]}, which=go_only.get)
+
     @unittest.skipUnless(shutil.which("go"), "requires Go")
     def test_real_go_profile_and_untaken_branch(self):
         with tempfile.TemporaryDirectory() as d:
