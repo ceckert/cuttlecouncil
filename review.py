@@ -729,7 +729,9 @@ def read_patch(base, head, *, repo=None, approved=None):
     return [path for path in paths if path], diff
 
 
-def prepare(base, head, cwd, focus="", *, repo=None, select=None, approved=None):
+def prepare(
+    base, head, cwd, focus="", *, repo=None, select=None, approved=None, hinted=None
+):
     paths, original = read_patch(base, head, repo=repo, approved=approved)
     diff = select(paths, original) if select else original
     if diff != original:
@@ -751,6 +753,8 @@ def prepare(base, head, cwd, focus="", *, repo=None, select=None, approved=None)
         prompt = PROMPT + focus + hint + "\n" + patch
         scan(prompt, cwd, paths=paths)
         prompts.append((prompt, lines))
+        if hinted is not None and hint:
+            hinted.add(len(prompts))
     return prompts
 
 

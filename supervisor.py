@@ -282,6 +282,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
         models=[],
         skipped=[],
         passes=[],
+        hint_contexts={},
         review_version=r.REVIEW_VERSION,
     )
     focus = (
@@ -314,6 +315,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
         return selected
 
     with tempfile.TemporaryDirectory() as cwd:
+        hinted = set()
         parts = r.prepare(
             base,
             head,
@@ -322,6 +324,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
             repo=directory,
             select=select,
             approved=job.get("source_approval"),
+            hinted=hinted,
         )
         job["chunks"] = len(parts)
         slug = config["slugs"][repo]
@@ -345,6 +348,8 @@ def handle_pr(repo, job, config, guard=None, report=None):
             context = hashlib.sha256(
                 (config["slugs"][repo] + "\0" + prompt).encode()
             ).hexdigest()
+            if index in hinted:
+                job["hint_contexts"][str(index)] = context
             panels = followup.unchanged_panels(baseline, index, prompt, anchors)
             matched = None
             for panel in panels:
@@ -939,6 +944,13 @@ def tick(config, seed=False):
         if todo:
             with poll_while_busy(config, latest):
                 run_batch(todo, config, latest)
+        # Optional local measurement must never block delivery or polling.
+        try:
+            import audits
+
+            audits.collect(ROOT)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
+            pass
 
 
 def run_batch(paths, config, latest):

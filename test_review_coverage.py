@@ -259,3 +259,57 @@ func TestPolicy(t *testing.T) {
             hints(definition="package other\n" + fn),
         ]:
             self.assertEqual(parts, ["", ""])
+
+    def test_only_delivered_hinted_fragments_reach_the_automatic_draw(self):
+        import audits
+        import supervisor as s
+        import tempfile
+
+        plan = dict(
+            ci={}, depth="low", seats=[dict(preferred=None, role="correctness")]
+        )
+        config = dict(repos={"toy": "."}, slugs={"toy": "org/toy"}, providers=["codex"])
+        job = dict(repo="toy", number=7, head="a" * 40, base="b" * 40)
+        parts = [
+            fragment("client/run.go", CALLER),
+            fragment("internal/items/item.go", METHOD),
+            fragment("other.go", "// " + review._CALLER_HEADER),
+        ]
+
+        def answer(*args, trace, **kwargs):
+            trace.update(cached=False, digest="d" * 64)
+            return dict(
+                provider="codex",
+                findings=[],
+                evidence_checked=True,
+                attempt_id=str(dispatch.call_count) * 64,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            s, "ROOT", Path(tmp)
+        ), patch.object(s, "inspect_pr", return_value=("base", plan)), patch.object(
+            review, "plan", return_value=[]
+        ), patch.object(
+            review, "read_patch", return_value=([], b"patch")
+        ), patch.object(
+            review, "number_patch", return_value=parts
+        ), patch.object(
+            review, "scan"
+        ), patch.object(
+            s.planner, "instruction", return_value=""
+        ), patch.object(
+            s.routing, "dispatch", side_effect=answer
+        ) as dispatch:
+            (s.ROOT / "jobs").mkdir()
+            audits.command(s.ROOT, ["cross-chunk", "12"])
+            job["status"] = s.handle_pr("toy", job, config)
+            self.assertEqual(dispatch.call_count, 3)
+            self.assertEqual(job["hint_contexts"], {"1": job["passes"][0]["context"]})
+            s.save(s.ROOT / "jobs" / "fixture.json", job)
+            with patch.object(s, "discover", return_value=({}, {})), patch.object(
+                s, "reconcile_stale_jobs"
+            ), patch.object(s, "ready", return_value=[]):
+                s.tick(config)
+            self.assertEqual(
+                [row["chunk"] for row in audits.command(s.ROOT, ["queue"])], [1]
+            )

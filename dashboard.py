@@ -459,6 +459,8 @@ def insights(root, jobs, config, batch=None, selected=()):
                 batch=batch["batch"],
                 council=audits.council(batch, items, missing),
                 fresh=batch.get("fresh", False),
+                cross_chunk=batch.get("cross_chunk", False),
+                waiting=not batch["items"],
                 items=pending[:12], pending=len(pending), missing=len(missing),
                 total=len(batch["items"]), scores=audits.metrics(items, {}, missing),
             )
