@@ -644,53 +644,73 @@ def cached_go_sum(module, version, checksum):
         return False
 
 
+GO_SUM_MASK = "[verified Go checksum withheld]"
+GO_MODULE_VERSION = (
+    r"([a-z0-9][a-z0-9.-]*(?:/[a-z0-9][a-z0-9_.-]*)+) "
+    r"(v[0-9]+\.[0-9]+\.[0-9]+) "
+)
+GO_ARCHIVE = re.compile(GO_MODULE_VERSION + r"(h1:[A-Za-z0-9+/]{43}=)")
+MASKED_GO_ROW = re.compile(GO_MODULE_VERSION + re.escape(GO_SUM_MASK))
+
+
+def go_checksum_rows(hits, line_count):
+    """Return only line indices. Never retain match text in hold metadata."""
+    if not 1 <= len(hits) <= 32:
+        return set()
+    indices = set()
+    for hit in hits:
+        if not isinstance(hit, dict) or hit.get("RuleID") != "generic-api-key":
+            return set()
+        line = hit.get("StartLine")
+        end = hit.get("EndLine")
+        if type(line) is not int or type(end) is not int or end != line:
+            return set()
+        if not 1 <= line <= line_count or line - 1 in indices:
+            return set()
+        indices.add(line - 1)
+    return indices
+
+
 def scan_go_context(diff, paths, cwd):
-    """Mask a single corroborated checksum in unchanged context, then rescan."""
+    """Require independent local proof for every hit before masking any hash."""
+    indices = set()
+    text = diff.decode()
     try:
-        scan(diff.decode(), cwd, paths=paths)
+        scan(text, cwd, paths=paths, go_rows=indices)
         return diff
-    except SecurityHold as hold:
-        info = hold.details
-        path = info.get("path", "")
-        if (
-            info.get("rule") != "generic-api-key"
-            or info.get("count") != 1
-            or path not in paths
-            or path.split("/")[-1] != "go.sum"
-        ):
+    except SecurityHold:
+        if not indices:
             raise
-        rows = diff.decode().split("\n")
-        index = info["input_line"] - 1
-        # Require a canonical two-sided Git section and an unchanged hunk row.
-        header = next(
-            (i for i in range(index - 1, -1, -1) if rows[i].startswith("diff --git ")),
-            None,
-        )
-        if header is None or rows[header] != f"diff --git a/{path} b/{path}":
+        rows = text.split("\n")
+        verified = {}
+        header = None
+        for index, row in enumerate(rows):
+            if row.startswith("diff --git "):
+                header = index
+            if index not in indices:
+                continue
+            if header is None or index < header + 5 or row[:1] not in (" ", "+"):
+                raise
+            path = rows[header + 3].removeprefix("+++ b/")
+            if (
+                path not in paths
+                or path.split("/")[-1] != "go.sum"
+                or rows[header] != f"diff --git a/{path} b/{path}"
+                or not re.fullmatch(r"index [a-f0-9]+\.\.[a-f0-9]+ 100644", rows[header + 1])
+                or rows[header + 2] != "--- a/" + path
+                or rows[header + 3] != "+++ b/" + path
+                or not HUNK.match(rows[header + 4])
+            ):
+                raise
+            match = GO_ARCHIVE.fullmatch(row[1:])
+            if not match or not cached_go_sum(*match.groups()):
+                raise
+            verified[index] = match[3]
+        for index, checksum in verified.items():
+            rows[index] = rows[index].removesuffix(checksum) + GO_SUM_MASK
+        masked = "\n".join(rows)
+        if any(checksum in masked for checksum in verified.values()):
             raise
-        section = rows[header + 1 : index]
-        if (
-            len(section) < 4
-            or not re.fullmatch(r"index [a-f0-9]+\.\.[a-f0-9]+ 100644", section[0])
-            or section[1:3] != ["--- a/" + path, "+++ b/" + path]
-            or not HUNK.match(section[3])
-        ):
-            raise
-        match = re.fullmatch(
-            r"([a-z0-9][a-z0-9.-]*(?:/[a-z0-9][a-z0-9_.-]*)+) "
-            r"(v[0-9]+\.[0-9]+\.[0-9]+) (h1:[A-Za-z0-9+/]{43}=)",
-            rows[index][1:],
-        )
-        if (
-            not rows[index].startswith(" ")
-            or not match
-            or not cached_go_sum(*match.groups())
-        ):
-            raise
-        rows[index] = (
-            rows[index][: 1 + match.start(3)] + "[verified Go checksum withheld]"
-        )
-    masked = "\n".join(rows)
     scan(masked, cwd, paths=paths)
     return masked.encode()
 
@@ -766,7 +786,10 @@ def prepare(
     for (patch, lines), hint in zip(
         fragments, predicate_context(fragments, links=links)
     ):
-        prompt = PROMPT + focus + scoped_checks(lines) + hint + "\n" + patch
+        note = ""
+        if GO_SUM_MASK in patch:
+            note = f"Do not cite go.sum rows marked {GO_SUM_MASK}.\n"
+        prompt = PROMPT + focus + note + scoped_checks(lines) + hint + "\n" + patch
         scan(prompt, cwd, paths=paths)
         prompts.append((prompt, lines))
         if hinted is not None and hint:
@@ -1121,7 +1144,14 @@ def evidence_lines(patch, anchors):
             lines[key] = match[2]
     if lines.keys() != anchors:
         raise Failure("inconsistent evidence locations")
-    return lines
+    # Keep numbering stable, but never accept a synthetic marker as evidence.
+    return {
+        key: value
+        for key, value in lines.items()
+        if not (
+            key[0] and key[0].split("/")[-1] == "go.sum" and MASKED_GO_ROW.fullmatch(value)
+        )
+    }
 
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -1334,7 +1364,7 @@ def number_patch(diff):
     return parts
 
 
-def scan(text, cwd, *, paths=(), timeout=30, **details):
+def scan(text, cwd, *, paths=(), timeout=30, go_rows=None, **details):
     try:
         code, report = run(
             [
@@ -1361,6 +1391,8 @@ def scan(text, cwd, *, paths=(), timeout=30, **details):
         try:
             hits = json.loads(report)
             if isinstance(hits, list) and hits:
+                if go_rows is not None:
+                    go_rows.update(go_checksum_rows(hits, text.count("\n") + 1))
                 hit = hits[0]
                 rule, line = hit["RuleID"], hit["StartLine"]
                 if (
