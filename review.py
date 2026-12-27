@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "scoped-checks-v4"
+REVIEW_VERSION = "defect-records-v1"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Seconds allowed for one Claude review. High effort on a full chunk has been
@@ -62,8 +62,11 @@ For evidence copy a contiguous 8-120 character excerpt of that exact added
 line in this fragment, preserving case and internal whitespace. Exclude the
 +NNN: prefix. For shorter lines copy all nonblank content. Do not quote secrets.
 Keep the excerpt out of detail. For no concrete findings return {"findings":[]}. At most five findings.
-Use P0-P3. Describe the trigger, failure, and minimal fix or regression test in
-one short plain text paragraph each. No headings, links, mentions, secrets,
+Use P0-P3. Give each distinct defect its own finding even on the same line.
+Write detail as one short paragraph using these exact sentence openings:
+When <trigger and preconditions>. Expected <requirement>. Instead <failure
+mechanism>. Impact <consequence>. Fix <minimal fix or regression test>.
+Use plain text. No headings, links, mentions, secrets,
 commands or large code quotes. Skip style and speculative changes.
 Check helper behavior before claiming a missing guard. If a definition is
 unseen, require independent evidence for the failure.

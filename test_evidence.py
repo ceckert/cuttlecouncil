@@ -183,12 +183,19 @@ class Evidence(unittest.TestCase):
         self.assertEqual([x["severity"] for x in claims], ["P2", "P2", "P1"])
         self.assertNotIn(self.quote, json.dumps(claims))
         self.assertNotIn(self.finding["detail"], json.dumps(claims))
-        self.assertEqual(len(job["findings"]), 1)
+        self.assertEqual(len(job["findings"]), 2)
         self.assertEqual(job["findings"][0]["severity"], "P1")
+        first, second = job["defects"]
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertCountEqual(first["observations"], [claims[i]["id"] for i in (0, 2)])
+        self.assertEqual(second["observations"], [claims[1]["id"]])
+        inline, digest = s.publish.split_findings(job, [], self.root)
+        self.assertEqual([inline, digest], [[job["findings"][0]], [job["findings"][1]]])
         post.assert_called_once()
         replay, _ = self.run_review(respond, roles=roles)
         self.assertEqual(self.invoke.call_count, 2)
         self.assertEqual(replay["passes"], [dict(x, cached=True) for x in (a, b)])
+        self.assertEqual(replay["defects"], job["defects"])
 
     def test_cache_without_origin_does_not_manufacture_new_trials(self):
         self.run_review([[self.finding]])

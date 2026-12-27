@@ -106,6 +106,40 @@ class Consolidation(unittest.TestCase):
         s.save(root / "jobs" / "test.json", job)
         return root, job
 
+    def test_structured_claims_preserve_preconditions_and_ignore_fix_wording(self):
+        text = "When input is CRLF. Expected a single row. Instead splits twice. Impact lost row. Fix normalize."
+        rows = [
+            (dict(self.helper, detail=detail), dict(id=str(i), evidence="line"), True)
+            for i, detail in enumerate(
+                (text, text.replace("normalize", "trim"), text.replace("CRLF", "LF"))
+            )
+        ]
+        report, defects = s.publish.defect_report(rows, {})
+        self.assertEqual(len(report), 2)
+        self.assertEqual(defects[0]["observations"], ["0", "1"])
+        self.assertEqual(defects[0]["trigger"], "input is CRLF")
+        self.assertEqual(defects[1]["consequence"], "lost row")
+        self.assertNotEqual(defects[0]["id"], defects[1]["id"])
+
+    def test_no_ambiguous_cross_chunk_suppression(self):
+        anchor = (self.helper["path"], self.helper["line"])
+        site = (self.caller["path"], self.caller["line"])
+        rows = [
+            (claim, dict(id=str(i), evidence="line"), True)
+            for i, claim in enumerate(
+                (
+                    self.helper,
+                    self.caller,
+                    dict(self.helper, detail="Separate cancellation defect."),
+                )
+            )
+        ]
+        report, defects = s.publish.defect_report(
+            rows, {site: (anchor, ["HandedOff"], "Task")}
+        )
+        self.assertEqual(len(report), 3)
+        self.assertTrue(all(x["reason"] == "distinct" for x in defects))
+
     def test_one_report_both_original_observations(self):
         for reverse in (True, False):
             before = deepcopy([self.caller, self.helper])
@@ -116,6 +150,8 @@ class Consolidation(unittest.TestCase):
             self.assertEqual(report["population"], dict(finding=2, audit=2))
             keys = [p["observations"][0]["id"] for p in job["passes"]]
             self.assertCountEqual([judgments.inspect(root, k) for k in keys], before)
+            self.assertCountEqual(job["defects"][0]["observations"], keys)
+            self.assertEqual(len(job["defects"][0]["locations"]), 2)
 
     def test_caller_describes_the_effect_of_the_missing_flag(self):
         for text in (

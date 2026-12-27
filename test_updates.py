@@ -191,3 +191,9 @@ class Releases(unittest.TestCase):
                 self.assertEqual((backup / name).read_text(), "old")
                 expected = manifest if name == "updates.py" else "new"
                 self.assertEqual((root / name).read_text(), expected)
+
+    def test_upgrade_from_runtime_without_family_audits(self):
+        source = Path(u.__file__).parent
+        previous = tuple(name for name in u.RUNTIME if name != "families.py")
+        with patch.object(u, "RUNTIME", previous):
+            self.assertIn("families.py", u.target_runtime(source))

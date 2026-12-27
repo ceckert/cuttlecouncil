@@ -492,7 +492,9 @@ func TestPolicy(t *testing.T) {
             with patch.object(s, "discover", return_value=({}, {})), patch.object(
                 s, "reconcile_stale_jobs"
             ), patch.object(s, "ready", return_value=[]):
-                s.tick(config)
+                # Holdout families are intentionally unavailable to specialist draws.
+                with patch("families.lane", return_value="discovery"):
+                    s.tick(config)
             self.assertEqual(
                 [row["chunk"] for row in audits.command(s.ROOT, ["queue"])], [1]
             )
