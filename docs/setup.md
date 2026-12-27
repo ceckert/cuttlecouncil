@@ -263,7 +263,7 @@ Remove the Waybar module if installed. After stopping the timer, you can remove 
 
 Run `cuttlecouncil inspect JOB_ID` for local hold metadata. The first scanner finding includes its rule, line in the scanner input and filename when available. The command omits matched text. A `security_hold` stops review or publication. Scanner errors also block review. Fix the cause before manually retrying.
 
-Supported source names such as secret_store.go or credentials.ts trigger extra local scans. The service checks each committed version where present and the entire patch. If those pass, the review continues automatically with normal prompt scans. The next eligible batch requeues older filename-only holds for the same checks. Hard holds, including credential files, scanner findings and scanner errors, remain withheld.
+Supported source names such as `secret_store.go`, `credentials.ts` and `rotate-secrets.sh` trigger extra local scans. The service reads each committed version where present without running the script and scans the entire patch. If those pass, the review continues automatically with normal prompt scans. The next eligible batch requeues older inspection requests for the same checks. Existing hard holds stay withheld. For a prior shell filename block, verify the exact current revision and repeat the local checks before retrying. Credential files, scanner findings and scanner errors still block review.
 
 ### Parallel review passes
 

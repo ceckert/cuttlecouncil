@@ -428,6 +428,34 @@ esac
             self.assertTrue(any(line.startswith("diff --git") for line in scans))
             self.assertTrue((self.root / "calls").exists())
 
+    def test_sensitive_shell_script_requires_all_scans_without_execution(self):
+        name = "rotate-secrets.sh"
+        self.commit("echo change-old", name)
+        self.base = self.git("rev-parse", "HEAD")
+        self.commit('echo change-new; touch "$HOME/executed"', name)
+        self.fake("gitleaks", 'cat >>"$HOME/scanned"\necho >>"$HOME/scanned"')
+        self.assertEqual(self.run_pr()["status"], "clear")
+        scans = (self.root / "scanned").read_text()
+        self.assertIn("\necho change-new", scans)
+        self.assertIn("echo change-old", scans.splitlines())
+        self.assertIn("diff --git", scans)
+        self.assertIn("+1:echo change-new", scans)
+        self.assertFalse((self.root / "executed").exists())
+
+    def test_sensitive_shell_script_scan_failure_stops_before_provider(self):
+        name = "credentials.sh"
+        self.commit("echo change-old", name)
+        self.base = self.git("rev-parse", "HEAD")
+        self.commit("echo change-new", name)
+        markers = ("^echo change-old$", "^echo change-new$", "^diff --git", "^[+]1:")
+        for number, marker in enumerate(markers, 1):
+            with self.subTest(marker=marker):
+                self.fake("gitleaks", f"if grep -q '{marker}'; then exit 1; fi")
+                job = self.run_pr(number)
+                self.assertEqual(job["status"], "security_hold")
+                self.assertEqual(job["error"], "gitleaks scan failed")
+                self.assertFalse((self.root / "calls").exists())
+
     def test_upgrade_requeues_legacy_filename_hold_through_full_scans(self):
         self.commit("change", "credentials.go")
         head = self.git("rev-parse", "HEAD")
@@ -499,6 +527,9 @@ exit 42""",
             r.source_paths(["secrets.json"])
         with self.assertRaises(r.SecurityHold):
             r.source_paths(["credentials.yaml"])
+        for name in (".env.secrets.sh", "secrets.sh.key", "credentials.sh.bak"):
+            with self.assertRaises(r.SecurityHold):
+                r.source_paths([name])
 
     def test_submodule_pointer_no_checkout(self):
         self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},platform")
