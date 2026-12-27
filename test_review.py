@@ -168,6 +168,41 @@ esac
         self.assertEqual([p["chunk"] for p in fresh], [2, 2])
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 6)
 
+    def test_reuse_across_unstarted_superseded_push(self):
+        first = self.large_review()
+        abandoned = dict(
+            kind="review",
+            repo="widget",
+            number=1,
+            head="e" * 40,
+            base=self.base,
+            status="superseded",
+            updated=first["updated"] + 1,
+            seconds=dict(queue=5),
+        )
+        path = self.state / "jobs" / ("widget-1-" + abandoned["head"] + ".json")
+        path.write_text(json.dumps(abandoned))
+        later = self.run_pr()
+        self.assertEqual(later["reuse"]["baseline"], first["head"])
+        self.assertEqual(later["reuse"]["chunks"], [1])
+
+    def test_only_fresh_panel_from_previous_revision_is_reusable(self):
+        first = self.large_review()
+        # Fast runners can finish both fixtures in the same second. History
+        # deliberately refuses to guess which of two tied jobs is newer.
+        first["updated"] -= 10
+        path = self.state / "jobs" / f"widget-1-{first['head']}.json"
+        path.write_text(json.dumps(first))
+        second = self.run_pr()
+        self.assertEqual(second["reuse"]["chunks"], [1])
+        self.commit(("change " + "x" * 72 + "\n") * 701, "alpha.py")
+        third = self.run_pr()
+        self.assertEqual(third["reuse"]["baseline"], second["head"])
+        self.assertEqual(third["reuse"]["chunks"], [2])
+        self.assertEqual(
+            [p["cached"] for p in third["passes"]], [False] * 2 + [True] * 2
+        )
+
     def test_corrupt_proof_rechecks_entire_panel(self):
         first = self.large_review()
         digest = first["passes"][1]["digest"]
@@ -322,6 +357,12 @@ esac
 
         self.assertIn("GitHub findings False", installed("status"))
         self.assertFalse((self.root / "Library/LaunchAgents").exists())
+        settings = (self.state / "settings.json").read_bytes()
+        installed("drain", "on")
+        self.assertIn("drain True", installed("status"))
+        installed("drain", "off")
+        self.assertIn("drain False", installed("status"))
+        self.assertEqual(settings, (self.state / "settings.json").read_bytes())
         installed("providers", "claude", "agy")
         installed("incremental", "on")
         self.assertIn("incremental True", installed("status"))

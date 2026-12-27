@@ -300,6 +300,81 @@ class Evidence(unittest.TestCase):
             self.assertNotIn(self.quote, file.read_text())
             self.assertNotIn("made-up evidence", file.read_text())
 
+    def test_held_alternate_can_use_free_sibling_for_validation(self):
+        self.config["pass_capacity"] = lambda: 1
+        with patch.object(
+            s.routing,
+            "snapshot",
+            side_effect=lambda key, *args: dict(
+                weight=0 if key.startswith("agy") else 1, reason="probe"
+            ),
+        ):
+            job, post = self.run_review(
+                [[], self.bad_quote(), [self.finding]],
+                roles=("correctness", "regression"),
+            )
+        self.assertEqual(job["status"], "posted")
+        self.assertEqual(job["evidence_retry"], "verified")
+        self.assertEqual(len(set(job["reviewers"])), 1)
+        self.assertEqual(self.invoke.call_count, 3)
+        post.assert_called_once()
+
+    def test_malformed_mandatory_output_defers_once_without_posting(self):
+        self.config["providers"] = ["codex"]
+        job, post = self.run_review([s.r.InvalidReview("malformed")])
+        self.assertEqual(job["status"], "queued")
+        self.assertTrue(job["validation_deferred"])
+        self.assertGreater(job["retry_after"], s.time.time())
+        self.assertNotIn("evidence_retry", job)
+        post.assert_not_called()
+
+    def test_malformed_recovery_requires_new_poll_and_successful_validation(self):
+        self.config["providers"] = ["codex"]
+        (self.root / "jobs").mkdir()
+        pr = dict(number=1, baseRefOid="a" * 40, headRefOid="b" * 40)
+        path = s.jobfile("toy", pr)
+        plan = dict(
+            ci={}, depth="low", seats=[dict(role="correctness", preferred=None)]
+        )
+        self.invoke.side_effect = [s.r.InvalidReview("bad"), [self.finding]]
+        with patch.object(s, "prs", return_value=[pr]), patch.object(
+            s, "inspect_pr", return_value=("base", plan)
+        ), patch.object(s.r, "plan", return_value=[]), patch.object(
+            s.r, "prepare", return_value=[("patch", self.lines)]
+        ), patch.object(
+            s.planner, "instruction", return_value="review"
+        ), patch.object(
+            s.publish, "post", return_value="receipt"
+        ) as post:
+            s.tick(self.config)
+            s.tick(self.config)
+            self.invoke.assert_called_once()
+            post.assert_not_called()
+            with patch.object(
+                s.time, "time", return_value=s.load(path)["retry_after"] + 1
+            ):
+                s.tick(self.config)
+            self.assertEqual(s.load(path)["status"], "posted")
+            self.assertEqual(self.invoke.call_count, 2)
+            post.assert_called_once()
+
+    def test_unconfirmed_sibling_replacement_still_blocks_publication(self):
+        self.config["pass_capacity"] = lambda: 1
+        with patch.object(
+            s.routing,
+            "snapshot",
+            side_effect=lambda key, *args: dict(
+                weight=0 if key.startswith("agy") else 1, reason="probe"
+            ),
+        ):
+            job, post = self.run_review(
+                [[], self.bad_quote(), []], roles=("correctness", "regression")
+            )
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(job["evidence_retry"], "unconfirmed")
+        self.assertEqual(self.invoke.call_count, 3)
+        post.assert_not_called()
+
     def test_bad_quote_cannot_become_clean_via_fallback(self):
         job, post = self.run_review([self.bad_quote(), []])
         self.assertEqual(job["status"], "incomplete")
