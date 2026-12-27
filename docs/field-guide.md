@@ -19,7 +19,8 @@ Run `cuttlecouncil result my-app 42` from the supervisor host. Check the full he
 | Partial review, 2/3 passes | Read which role was skipped. If resilience was missing on a refund change, manually check what happens when a worker retries after a timeout. |
 | Pending publication | Give delivery time to retry. Check the current head again before intervening. |
 | Incomplete or interrupted | Inspect the local job with `cuttlecouncil show JOB_ID`. Check Git access, scanner availability and citation failures. Fix the cause before a manual retry. |
-| Security or source inspection hold | Follow [local inspection instructions](setup.md#inspect-a-withheld-review). Avoid copying the blocked patch into another reviewer. |
+| Legacy filename hold | The next eligible batch repeats local scans automatically. |
+| Security hold | Follow [local inspection instructions](setup.md#inspect-a-withheld-review). Avoid copying the blocked patch into another reviewer. |
 
 A receipt records work performed. It cannot establish that a bug is fixed. One role can require several calls if a patch spans multiple chunks, and a provider can time out after consuming quota.
 

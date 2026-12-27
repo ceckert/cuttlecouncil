@@ -298,7 +298,7 @@ def intervention(job):
     if status == "posted":
         advice = "An agent can validate findings, fix confirmed defects, test and push to this PR."
     elif status == "inspection_required":
-        advice = "Inspect both committed versions and the diff locally. Only a human can decide whether to allow this exact source revision."
+        advice = "Legacy filename hold. The next eligible batch repeats all scans automatically."
     elif status == "security_hold":
         advice = "Keep this revision withheld. Check the scanner and blocked content locally. Fix the cause before another review."
     elif job.get("post_attempts") or job.get("review_result"):

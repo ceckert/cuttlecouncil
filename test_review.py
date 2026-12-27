@@ -400,24 +400,52 @@ esac
         self.assertIn("withheld", self.run_pr()["error"])
         self.assertFalse((self.root / "calls").exists())
 
-    def test_source_approval_is_local_and_revision_bound(self):
-        self.commit("change", "handleSecrets.ts")
-        job = self.run_pr()
-        self.assertEqual(job["status"], "inspection_required")
-        ident = f"widget-1-{job['head']}"
-        info = json.loads(self.cli("inspect", ident))
-        self.assertEqual(info["security"]["paths"], ["handleSecrets.ts"])
-        self.assertFalse((self.root / "calls").exists())
-        self.cli("approve-source", ident)
-        self.assertEqual(self.run_pr()["status"], "clear")
-        self.commit("change again", "handleSecrets.ts")
-        self.assertEqual(self.run_pr()["status"], "inspection_required")
+    def test_sensitive_source_auto_reviews_each_clean_head_after_scans(self):
+        self.fake("gitleaks", 'cat >>"$HOME/scanned"\necho >>"$HOME/scanned"')
+        self.commit("change old", "handleSecrets.ts")
+        self.base = self.git("rev-parse", "HEAD")
+        for text in ("change new", "change again"):
+            (self.root / "scanned").write_text("")
+            self.commit(text, "handleSecrets.ts")
+            job = self.run_pr()
+            self.assertEqual(job["status"], "clear")
+            self.assertNotIn("source_approval", job)
+            scans = (self.root / "scanned").read_text().splitlines()
+            self.assertIn("change old", scans)
+            self.assertIn(text, scans)
+            self.assertTrue(any(line.startswith("diff --git") for line in scans))
+            self.assertTrue((self.root / "calls").exists())
 
-    def test_recheck_entire_source_after_approval(self):
+    def test_upgrade_requeues_legacy_filename_hold_through_full_scans(self):
         self.commit("change", "credentials.go")
+        head = self.git("rev-parse", "HEAD")
+        path = self.state / "jobs" / f"widget-1-{head}.json"
+        old = dict(
+            kind="review",
+            repo="widget",
+            number=1,
+            head=head,
+            base=self.base,
+            merge_base=self.base,
+            status="inspection_required",
+            updated=1,
+            security=dict(paths=["credentials.go"]),
+            error="source filename requires local inspection",
+        )
+        path.write_text(json.dumps(old))
         job = self.run_pr()
-        ident = f"widget-1-{job['head']}"
-        self.cli("approve-source", ident)
+        self.assertEqual(job["status"], "clear")
+        self.assertNotIn("security", job)
+        self.assertNotIn("source_approval", job)
+        path.write_text(json.dumps(old))
+        self.fake("gitleaks", "exit 1")
+        self.assertEqual(self.run_pr()["status"], "security_hold")
+        self.fake("gitleaks", "cat >/dev/null")
+        self.assertEqual(self.run_pr()["status"], "security_hold")
+
+    def test_block_sensitive_source_before_review_on_full_file_hit(self):
+        self.commit("change", "credentials.go")
+        ident = "widget-1-" + self.git("rev-parse", "HEAD")
         self.fake(
             "gitleaks",
             """cat >/dev/null
@@ -432,6 +460,15 @@ exit 42""",
         self.cli("approve-source", ident, success=False)
         self.assertFalse((self.root / "calls").exists())
 
+    def test_sensitive_source_base_and_patch_failures_stop_review(self):
+        self.commit("change before", "secret_store.go")
+        self.base = self.git("rev-parse", "HEAD")
+        for number, marker in enumerate(("^change before$", "^diff --git"), 1):
+            self.commit(f"change after {number}", "secret_store.go")
+            self.fake("gitleaks", f"if grep -q '{marker}'; then exit 1; fi")
+            self.assertEqual(self.run_pr(number)["status"], "security_hold")
+            self.assertFalse((self.root / "calls").exists())
+
     def test_hard_block_wins_over_inspectable_source(self):
         self.commit("change", "credentials.ts")
         self.commit("change", "private.key")
@@ -441,7 +478,7 @@ exit 42""",
         self.cli("approve-source", f"widget-1-{job['head']}", success=False)
         self.assertFalse((self.root / "calls").exists())
 
-    def test_declaration_files_require_inspection_not_hard_hold(self):
+    def test_declaration_files_require_full_scan_not_hard_hold(self):
         import review as r
 
         for name in ("setup-secrets.d.mts", "setup-secrets.d.cts"):

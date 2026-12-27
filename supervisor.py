@@ -325,7 +325,6 @@ def handle_pr(repo, job, config, guard=None, report=None):
             focus,
             repo=directory,
             select=select,
-            approved=job.get("source_approval"),
             hinted=hinted,
             links=links,
         )
@@ -633,11 +632,7 @@ def execute(path, config, guard=None):
         job["error"] = str(exc)
         status = "incomplete"
     except r.SecurityHold as exc:
-        status = (
-            "inspection_required"
-            if isinstance(exc, r.InspectionRequired)
-            else "security_hold"
-        )
+        status = "security_hold"
         job.update(error=str(exc), security=exc.details)
     except Superseded:
         status = "superseded"
@@ -663,7 +658,6 @@ def execute(path, config, guard=None):
         "incomplete",
         "posted",
         "security_hold",
-        "inspection_required",
     ):
         notify(config, f"{repo} {job['number']} {status} — cuttlecouncil latest")
     return status
@@ -909,6 +903,18 @@ def ready(snapshot, seen, *, recover=False):
             continue
         if recover and job["status"] == "running":
             record(path, job, "interrupted")
+        # Previous versions paused after successful source scans. Re-admit
+        # only a currently eligible head, through the normal full scan path.
+        if (
+            recover
+            and path in valid
+            and type(health.get(job["repo"])) is int
+            and job["status"] == "inspection_required"
+            and path == ROOT / "jobs" / f"{job['repo']}-{job['number']}-{job['head']}.json"
+        ):
+            job.pop("security", None)
+            job.pop("error", None)
+            record(path, job, "queued")
         if job["status"] not in ("queued", "waiting", "pending-post"):
             continue
         if type(health.get(job["repo"])) is not int:
@@ -1165,21 +1171,19 @@ def diagnose(config, number, sha):
         if base != job["merge_base"]:
             return dict(action="stop", reason="Merge base changed")
         try:
-            r.read_patch(base, sha, repo=directory)
-        except r.InspectionRequired as hold:
-            # Raised only after both sides where present and the patch pass.
-            if hold.details["paths"] != job["security"]["paths"]:
-                return dict(action="stop", reason="Flagged paths changed")
-            data.update(
-                action="human_inspection",
-                flagged_paths=len(hold.details["paths"]),
-                scan="Committed versions where present and patch passed Gitleaks",
-                reason="Sensitive source filename. Inspect locally before release.",
-            )
+            paths, _ = r.read_patch(base, sha, repo=directory)
+            flagged = r.source_paths(paths)
         except r.SecurityHold:
             data.update(reason="Source checks blocked. Keep withheld.")
         else:
-            data.update(reason="Could not reproduce the hold. Keep withheld.")
+            if not flagged or flagged != job["security"]["paths"]:
+                return dict(action="stop", reason="Flagged paths changed")
+            data.update(
+                action="automatic_rescan",
+                flagged_paths=len(flagged),
+                scan="Committed versions where present and patch passed Gitleaks",
+                reason="Legacy filename hold. The next eligible batch repeats all scans automatically.",
+            )
     elif status == "security_hold":
         data.update(reason="Hard hold. Keep withheld and inspect locally.")
     elif status in ("incomplete", "interrupted"):

@@ -263,7 +263,7 @@ Remove the Waybar module if installed. After stopping the timer, you can remove 
 
 Run `cuttlecouncil inspect JOB_ID` for local hold metadata. The first scanner finding includes its rule, line in the scanner input and filename when available. The command omits matched text. A `security_hold` stops review or publication. Scanner errors also block review. Fix the cause before manually retrying.
 
-An `inspection_required` job changed source with a sensitive name. Inspect both committed versions and the diff locally. If appropriate, run `cuttlecouncil approve-source JOB_ID` to queue just that merge base and head. The next eligible poll repeats the checks, including full file scans, and scans each prompt. Approval never overrides Gitleaks or a blocked credential file. Neither hold retries automatically.
+Supported source names such as secret_store.go or credentials.ts trigger extra local scans. The service checks each committed version where present and the entire patch. If those pass, the review continues automatically with normal prompt scans. The next eligible batch requeues older filename-only holds for the same checks. Hard holds, including credential files, scanner findings and scanner errors, remain withheld.
 
 ### Parallel review passes
 
@@ -275,7 +275,7 @@ There is still only one live call per provider family across the batch. Each chu
 
 An exclamation bubble in the menu bar means a review needs attention. Select **Jobs → Needs attention → Inspect**. Ordinary cards open the PR. Inspection shows the exact revision and guidance without starting a model. For a hold, **Reveal local scanner details** can display private paths and rule metadata on this screen. Review path strings as untrusted data. Use `cuttlecouncil inspect JOB_ID` for the full list. Neither action releases the hold.
 
-**Run read-only diagnosis** checks GitHub and the local job. For an inspection-required revision it checks the pinned merge base, reruns the existing local scanner over the flagged source versions where present and the patch, and reports a count and outcome. A hard hold stays withheld. A passing scan alone cannot release a revision. The diagnosis checks for an existing receipt and rejects stale or ambiguous jobs.
+**Run read-only diagnosis** checks GitHub and the local job. For a legacy filename hold it checks the pinned merge base, reruns the existing local scanner over the flagged source versions where present and the patch, and reports a count and outcome. A hard hold stays withheld. Diagnosis does not queue work. The diagnosis checks for an existing receipt and rejects stale or ambiguous jobs.
 
 **Agent handoff** previews a request to run `~/.local/bin/cuttlecouncil diagnose PR_NUMBER FULL_HEAD_SHA` on this host. For blocked jobs the agent should use only this command and its sanitized output, then explain what actually happened, any decision you face and its recommendation. The command never calls a model, sends source, queues work, edits files or posts. Do not give a remote agent held content. Open a fresh session outside your repository if your CLI automatically reads workspace context.
 

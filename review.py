@@ -576,11 +576,8 @@ class SecurityHold(Failure):
         self.details = details
 
 
-class InspectionRequired(SecurityHold):
-    pass
-
-
 def source_paths(paths):
+    """Require whole-file scans for sensitive source names. Block credential files."""
     inspect = []
     for path in paths:
         name = path.rsplit("/", 1)[-1].lower()
@@ -694,7 +691,7 @@ def scan_go_context(diff, paths, cwd):
     return masked.encode()
 
 
-def read_patch(base, head, *, repo=None, approved=None):
+def read_patch(base, head, *, repo=None):
     paths = (
         git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
         .decode()
@@ -725,10 +722,6 @@ def read_patch(base, head, *, repo=None, approved=None):
         with tempfile.TemporaryDirectory() as cwd:
             inspect_sources(inspect, base, head, repo, cwd)
             scan(diff.decode(), cwd, paths=paths)
-        if approved != [base, head]:
-            raise InspectionRequired(
-                "source filename requires local inspection", paths=inspect
-            )
     return [path for path in paths if path], diff
 
 
@@ -740,11 +733,10 @@ def prepare(
     *,
     repo=None,
     select=None,
-    approved=None,
     hinted=None,
     links=None,
 ):
-    paths, original = read_patch(base, head, repo=repo, approved=approved)
+    paths, original = read_patch(base, head, repo=repo)
     diff = select(paths, original) if select else original
     if diff != original:
         scan(original.decode(), cwd, paths=paths)
