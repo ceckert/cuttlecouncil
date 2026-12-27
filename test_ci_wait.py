@@ -165,7 +165,7 @@ class WaitForCI(unittest.TestCase):
         self.assertEqual(self.dispatch.call_count, 6)
         self.assertEqual(
             [s.load(path)["status"] for path in paths],
-            ["clear", "queued"] + ["clear"] * 5 + ["queued"],
+            ["clear", "superseded"] + ["clear"] * 5 + ["queued"],
         )
         self.assertEqual(s.load(paths[2])["plan"]["ci"]["patch_percent"], 90)
 

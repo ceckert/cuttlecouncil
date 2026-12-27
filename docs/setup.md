@@ -269,11 +269,17 @@ Run `cuttlecouncil inspect JOB_ID` for local hold metadata. The first scanner fi
 
 Supported source names such as `secret_store.go`, `credentials.ts` and `rotate-secrets.sh` trigger extra local scans. The service reads each committed version where present without running the script and scans the entire patch. If those pass, the review continues automatically with normal prompt scans. The next eligible batch requeues older inspection requests for the same checks. Existing hard holds stay withheld. For a prior shell filename block, verify the exact current revision and repeat the local checks before retrying. Credential files, scanner findings and scanner errors still block review.
 
+### Clear a backlog
+
+Use `cuttlecouncil queue` to see queued jobs in scheduling order. The supervisor prioritizes due publication, aged jobs and confirmed operator retries, then merge-ready PRs and smaller changes. After ten minutes waiting, a job competes by arrival time. A successful poll retires obsolete queued revisions even during a batch. The local history stays available.
+
+Run `cuttlecouncil drain on` to overlap one extra job's preparation and delivery with model work. Check `cuttlecouncil status` for the setting. Use `cuttlecouncil drain off` to return to normal. Both changes apply to the next batch and persist across restarts. Drain mode can use the remaining subscription allowance faster. It preserves provider limits, reserve, cooldowns, scanning, evidence validation and posting settings. It never enables purchasing or paid fallback.
+
 ### Parallel review passes
 
 When a single revision has several planned roles, the supervisor can run up to three independent passes on the same chunk at once. Each has a separate temporary directory. The Jobs view shows the most recent activity. CLI time adds up the calls and can exceed wall time. As more PRs become active, subsequent chunks use one pass at a time to share capacity across revisions.
 
-There is still only one live call per provider family across the batch. Each chunk requires distinct providers, including cached responses. One evidence retry is shared across the entire head. A failed validation blocks publication. Findings are combined in plan order after all passes settle.
+There is still only one live call per provider family across the batch. Primary passes require distinct providers, including cached responses. If unused families are unavailable, a different eligible reviewer already assigned to the chunk can verify a failed citation. One evidence retry is shared across the entire head. A failed validation blocks publication. Findings are combined in plan order after all passes settle.
 
 ### Daily triage in the Mac app
 
@@ -287,7 +293,7 @@ For a current review in **Recent** with posted findings, choose **Fix findings�
 
 The clipboard may sync across devices. Prompts contain the PR number, full commit ID, status and instructions. They omit repository names, filenames, code and findings. Copying never launches an agent. CLI access and usage after you send the prompt are outside the scheduler. Prompt instructions are not a sandbox.
 
-For an incomplete or interrupted job, **Retry… → Queue once** asks for a new review of that head. This can use several subscription calls and publish on GitHub. A fresh review cannot validate the original failed citations. The extra evidence retry budget stays spent. When a batch is busy the supervisor saves your confirmation locally, once per revision. **Retry queued for verification** means you can close the app. The next batch checks that the job, settings, current author and commit still match. It drops stale requests, declines drafts, forks and already delivered heads, and keeps requests through a pause or temporary GitHub outage. `cuttlecouncil result my-app 42` reports `retry_pending: true` while a confirmation is waiting. Do not submit it again. Requeueing preserves normal scans, quota policy and cache checks. There is one menu retry per head. An existing receipt, a hold, a previous source approval or a delivery failure requires separate inspection. GitHub can change after a check, so the timer and publisher still apply their usual guards.
+For an incomplete or interrupted job, **Retry… → Queue once** asks for a new review of that head. This can use several subscription calls and publish on GitHub. A fresh review cannot validate the original failed citations. The extra evidence retry budget stays spent. When a batch is busy the supervisor saves your confirmation locally, once per revision. **Retry queued for verification** means you can close the app. The next batch checks that the job, settings, current author and commit still match. Drain mode can also check saved retries on a fresh poll during a busy batch. It drops stale requests, declines drafts, forks and already delivered heads, and keeps requests through a pause or temporary GitHub outage. `cuttlecouncil result my-app 42` reports `retry_pending: true` while a confirmation is waiting. Do not submit it again. Requeueing preserves normal scans, quota policy and cache checks. There is one menu retry per head. An existing receipt, a hold, a previous source approval or a delivery failure requires separate inspection. GitHub can change after a check, so the timer and publisher still apply their usual guards.
 
 ## Local review evidence
 

@@ -35,7 +35,11 @@ ROOT = Path.home() / ".local/share/pr-supervisor"
 CONFIG = ROOT / "settings.json"
 POLL_INTERVAL = services.POLL_INTERVAL
 PUBLISH_LOCK = threading.Lock()
-FIELDS = "number,isDraft,isCrossRepository,headRefOid,baseRefOid,headRepository"
+FIELDS = (
+    "number,isDraft,isCrossRepository,headRefOid,baseRefOid,headRepository,"
+    "mergeStateStatus,additions,deletions,changedFiles"
+)
+MAX_PRIORITY_WAIT = 600
 DEFAULTS = ["codex", "claude:opus", "agy:gemini-helium-medium"]
 SLUG = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+")
 
@@ -79,13 +83,16 @@ def prs(repo, *, timeout=60):
             "--json",
             FIELDS,
             "--limit",
-            "200",
+            "1000",
         ],
         cwd=ROOT,
         env=r.environment(),
         timeout=timeout,
     )
-    return [pr for pr in json.loads(out) if eligible(repo, pr)]
+    rows = json.loads(out)
+    if not isinstance(rows, list) or len(rows) >= 1000:
+        raise r.Failure("incomplete PR listing")
+    return [pr for pr in rows if eligible(repo, pr)]
 
 
 def jobfile(repo, pr):
@@ -499,6 +506,15 @@ def handle_pr(repo, job, config, guard=None, report=None):
                             results.append(future.result())
                         except routing.Deferred:
                             if i == 0:
+                                attempts = timings[i].get("calls", 0)
+                                if (
+                                    attempts
+                                    and timings[i].get("malformed") == attempts
+                                    and not job.get("validation_deferred")
+                                    and not job.get("evidence_retry")
+                                    and not job.get("operator_retry")
+                                ):
+                                    raise MalformedResponse from None
                                 raise
                             results.append(None)
             for seat, review in zip(seats, results):
@@ -572,6 +588,10 @@ def result(config, repo, number):
     return data
 
 
+class MalformedResponse(r.Failure):
+    """All attempted mandatory reviewers returned malformed output."""
+
+
 class Superseded(Exception):
     """A successful background poll no longer includes this revision."""
 
@@ -625,6 +645,15 @@ def execute(path, config, guard=None):
                 job["url"] = url
         job.pop("error", None)
         job.pop("retry_after", None)
+    except MalformedResponse:
+        # Recover once after the short response cooldown. Evidence failures
+        # never enter this path and a new poll must still admit this revision.
+        job.update(
+            validation_deferred=True,
+            retry_after=int(time.time()) + routing.RESPONSE_BACKOFF[0],
+        )
+        record(path, job, "queued")
+        return "validation_deferred"
     except CommitFetchFailed as exc:
         if not job.get("fetch_deferred") and not job.get("chunks"):
             job.update(fetch_deferred=True, fetch_pending=True)
@@ -749,6 +778,7 @@ def approval_snapshot(slug, candidates):
 def discover(config, seed=False):
     """Only create missing jobs. Each existing job belongs to one worker."""
     valid = set()
+    priorities = {}
     health = {}
     # Keep the last successful poll per repo if a later poll fails.
     health_path = ROOT / "health.json"
@@ -765,6 +795,7 @@ def discover(config, seed=False):
             for pr in found:
                 path = jobfile(repo, pr)
                 valid.add(path)
+                priorities[path.name] = queue_hint(pr)
                 if not path.exists():
                     job = dict(
                         kind="review",
@@ -789,7 +820,13 @@ def discover(config, seed=False):
             health[repo] = str(exc)
     save(
         health_path,
-        dict(time=int(time.time()), eligible=health, heads=heads, approvals=approvals),
+        dict(
+            time=int(time.time()),
+            eligible=health,
+            heads=heads,
+            approvals=approvals,
+            priorities=priorities,
+        ),
     )
     if health != previous_eligible:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -797,7 +834,7 @@ def discover(config, seed=False):
     return valid, health
 
 
-def reconcile_stale_jobs(valid, health):
+def reconcile_stale_jobs(valid, health, *, unowned=None):
     """Mark queued/running jobs whose PRs are no longer eligible as superseded.
 
     Only runs under supervisor.lock and only for repos whose latest poll
@@ -807,7 +844,9 @@ def reconcile_stale_jobs(valid, health):
     if not jobs_dir.is_dir():
         return 0
     marked = 0
-    for path in jobs_dir.glob("*.json"):
+    # During a batch the scheduler supplies only paths it still owns.
+    candidates = jobs_dir.glob("*.json") if unowned is None else unowned
+    for path in candidates:
         if path in valid:
             continue
         try:
@@ -818,7 +857,10 @@ def reconcile_stale_jobs(valid, health):
         if (
             type(health.get(repo)) is int
             and job.get("kind") == "review"
-            and job.get("status") in ("queued", "running")
+            and (
+                job.get("status") in ("queued", "waiting", "pending-post")
+                or (unowned is None and job.get("status") == "running")
+            )
         ):
             record(path, job, "superseded")
             marked += 1
@@ -893,9 +935,47 @@ def poll_while_busy(config, latest):
         thread.join()
 
 
+def queue_hint(pr):
+    """Keep only small ordering hints. Never infer eligibility from them."""
+    hint = dict(state=pr.get("mergeStateStatus"))
+    sizes = [pr.get(k) for k in ("additions", "deletions", "changedFiles")]
+    if all(type(n) is int and n >= 0 for n in sizes):
+        hint.update(lines=sizes[0] + sizes[1], files=sizes[2])
+    return hint
+
+
+def queue_priority(job, hint, now):
+    updated = job.get("updated", now)
+    if job.get("status") == "pending-post":
+        return (0, updated)
+    if now - updated >= MAX_PRIORITY_WAIT or job.get("operator_retry") is True:
+        return (1, updated)
+    plan = job.get("plan") or {}
+    ci = plan.get("ci") or {}
+    state = hint.get("state")
+    if state == "CLEAN":
+        tier = 2
+    elif state in ("BLOCKED", "DIRTY", "BEHIND", "UNSTABLE") or ci.get("failed"):
+        tier = 4
+    elif ci.get("checks") and not ci.get("pending"):
+        tier = 2
+    else:
+        tier = 3
+    lines = hint.get("lines", plan.get("changed_lines"))
+    files = hint.get("files", plan.get("files"))
+    return (
+        tier,
+        lines if type(lines) is int else 10**9,
+        files if type(files) is int else 10**9,
+        updated,
+    )
+
+
 def ready(snapshot, seen, *, recover=False):
     valid, health = snapshot
     todo = []
+    priorities = dashboard.read(ROOT / "health.json").get("priorities", {})
+    now = time.time()
     for path in ((ROOT / "jobs").glob("*.json") if recover else valid):
         if path in seen:
             continue
@@ -911,10 +991,21 @@ def ready(snapshot, seen, *, recover=False):
             and path in valid
             and type(health.get(job["repo"])) is int
             and job["status"] == "inspection_required"
-            and path == ROOT / "jobs" / f"{job['repo']}-{job['number']}-{job['head']}.json"
+            and path
+            == ROOT / "jobs" / f"{job['repo']}-{job['number']}-{job['head']}.json"
         ):
             job.pop("security", None)
             job.pop("error", None)
+            record(path, job, "queued")
+        # A draft can become eligible again at the same head. Never revive a
+        # started job, delivery, approval or failed review through this path.
+        if (
+            path in valid
+            and type(health.get(job["repo"])) is int
+            and followup.unstarted(job)
+            and path
+            == ROOT / "jobs" / f"{job['repo']}-{job['number']}-{job['head']}.json"
+        ):
             record(path, job, "queued")
         if job["status"] not in ("queued", "waiting", "pending-post"):
             continue
@@ -922,8 +1013,8 @@ def ready(snapshot, seen, *, recover=False):
             continue
         if path not in valid:
             record(path, job, "superseded")
-        elif job.get("retry_after", 0) <= time.time():
-            todo.append((job["updated"], path))
+        elif job.get("retry_after", 0) <= now:
+            todo.append((queue_priority(job, priorities.get(path.name, {}), now), path))
     return [path for _, path in sorted(todo)]
 
 
@@ -955,33 +1046,52 @@ def tick(config, seed=False):
 
 
 def run_batch(paths, config, latest):
-    """Refill free workers in arrival order. Recheck deferrals on a later poll."""
+    """Refill from the ranked queue. Keep family limits in the router."""
     width = max(1, len({p.partition(":")[0] for p in config.get("providers", [])}))
+    # A single extra pipeline slot overlaps Git, CI, scans and posting with
+    # inference. It confers no provider claim or permission to bypass quota.
+    drain = (ROOT / "drain").is_file()
+    slots = width + int(drain)
+    window = 12 if drain else 6
     snapshot = latest.snapshot
+    tracked = set(snapshot[0]).union(paths)
     pending = iter(paths)
     active = {}
-    # Offer spare capacity only to a lone revision. Re-evaluate each chunk.
-    config = dict(config, pass_capacity=lambda: width if len(active) <= 1 else 1)
+
+    # Re-evaluate spare capacity for each chunk. Keep the original config
+    # untouched so saved operator confirmations can be verified mid-batch.
+    def pass_capacity():
+        if drain:
+            return max(1, width - max(0, len(active) - 1))
+        return width if len(active) <= 1 else 1
+
+    worker_config = dict(config, pass_capacity=pass_capacity)
     seen = set()
     deferred_on = {}
     # Reserve before submission so concurrent workers cannot overrun the cap.
     # Only pre-review deferrals return a slot.
-    remaining = 6
+    remaining = window
     # Drain periodically so service upgrades and source approvals can obtain
     # the supervisor lock even with a continuous stream of new revisions.
     renewals = 8
     accepting = True
     with futures.ThreadPoolExecutor(
-        max_workers=width, thread_name_prefix="review"
+        max_workers=slots, thread_name_prefix="review"
     ) as workers:
         while True:
             if latest.snapshot is not snapshot:
                 snapshot = latest.snapshot
+                tracked.update(snapshot[0])
+                reconcile_stale_jobs(
+                    *snapshot, unowned=tracked.difference(active.values())
+                )
+                if drain and accepting and (remaining or renewals):
+                    admit_retries(config, snapshot, exclude=active.values())
                 if renewals and any(type(v) is int for v in snapshot[1].values()):
                     renewals -= 1
                     # Keep in-flight reservations. Never carry idle credits
                     # forward or rerun an already admitted revision.
-                    remaining = 6 - len(active)
+                    remaining = window - len(active)
                 # A poll published during inspection may predate the deferral.
                 # Only release the head on a subsequent complete snapshot.
                 for path, poll in list(deferred_on.items()):
@@ -989,7 +1099,7 @@ def run_batch(paths, config, latest):
                         seen.remove(path)
                         del deferred_on[path]
                 pending = iter(ready(snapshot, seen))
-            while accepting and len(active) < width and remaining > 0:
+            while accepting and len(active) < slots and remaining > 0:
                 if (ROOT / "paused").exists():
                     accepting = False
                     break
@@ -999,17 +1109,12 @@ def run_batch(paths, config, latest):
                 seen.add(path)
                 guard = RevisionGuard(latest, path, config)
                 remaining -= 1
-                active[workers.submit(execute, path, config, guard)] = path
+                active[workers.submit(execute, path, worker_config, guard)] = path
             if not active:
                 return
-            # A new discovery snapshot can supply work while other jobs run.
-            timeout = (
-                1
-                if accepting and len(active) < width and (remaining or renewals)
-                else None
-            )
+            # Even with all slots occupied, process newly obsolete heads.
             done, _ = futures.wait(
-                active, timeout=timeout, return_when=futures.FIRST_COMPLETED
+                active, timeout=1, return_when=futures.FIRST_COMPLETED
             )
             for future in done:
                 path = active.pop(future)
@@ -1017,6 +1122,9 @@ def run_batch(paths, config, latest):
                 if outcome in ("ci_deferred", "fetch_deferred"):
                     deferred_on[path] = latest.snapshot
                     remaining += 1
+                elif outcome == "validation_deferred":
+                    # Unlike CI grace, a malformed answer consumed a slot.
+                    deferred_on[path] = latest.snapshot
                 elif outcome == "waiting":
                     accepting = False
 
@@ -1325,7 +1433,7 @@ def save_retry(config, job_id, updated):
                 fingerprint=dashboard.job_fingerprint(job, config),
             ),
         )
-        return "Retry saved. Eligibility and receipts will be checked after this batch."
+        return "Retry saved. The supervisor will check eligibility and receipts."
 
 
 def save_source_approval(path):
@@ -1372,12 +1480,14 @@ def admit_approvals():
             request.unlink(missing_ok=True)
 
 
-def admit_retries(config, snapshot):
+def admit_retries(config, snapshot, *, exclude=()):
     """Only the batch owner admits requests, following fresh discovery."""
     valid, health = snapshot
     for request in sorted((ROOT / "retry-requests").glob("*.json")):
         if (ROOT / "paused").exists():
             break
+        if ROOT / "jobs" / request.name in exclude:
+            continue
         try:
             pending = load(request)
             target = retry_target(config, request.stem, pending["updated"])
@@ -1455,6 +1565,7 @@ def main():
             "classifier",
             "ci-wait",
             "incremental",
+            "drain",
             "plan",
             "result",
             "tick",
@@ -1594,6 +1705,14 @@ def main():
         print(json.dumps(result_data, indent=2))
     elif action == "service":
         services.install(ROOT)
+    elif action == "drain":
+        # A scheduling switch, like pause. Keep existing retry fingerprints valid.
+        if args.values == ["on"]:
+            (ROOT / "drain").touch(mode=0o600)
+        elif args.values == ["off"]:
+            (ROOT / "drain").unlink(missing_ok=True)
+        else:
+            p.error("use drain on or drain off")
     elif action in ("posting", "receipts", "ci-wait", "incremental"):
         if args.values not in (["on"], ["off"]):
             p.error(f"use {action} on or {action} off")
@@ -1697,6 +1816,8 @@ def main():
                 config.get("ci_wait", False),
                 "incremental",
                 config.get("incremental", False),
+                "drain",
+                (ROOT / "drain").is_file(),
                 "clean receipts",
                 bool(config.get("receipts") and config.get("post_findings")),
             )
@@ -1713,6 +1834,8 @@ def main():
                 print(dashboard.project_retry(ROOT, path, load(path), config)["status"], path.stem)
             return
         if action == "queue":
+            priorities = dashboard.read(ROOT / "health.json").get("priorities", {})
+            now = time.time()
             rows = []
             for path in jobs:
                 job = load(path)
@@ -1720,30 +1843,50 @@ def main():
                     continue
                 plan = job.get("plan") or {}
                 ci = plan.get("ci") or {}
-                lines = plan.get("changed_lines")
-                files = plan.get("files")
+                hint = priorities.get(path.name, {})
+                lines = hint.get("lines", plan.get("changed_lines"))
+                files = hint.get("files", plan.get("files"))
                 failed = ci.get("failed")
                 pending = ci.get("pending")
                 checks = ci.get("checks")
-                rows.append((
-                    1 if (failed or 0) > 0 else 0,
-                    lines if type(lines) is int else 10**9,
-                    files if type(files) is int else 10**9,
-                    str(job.get("repo", "")),
-                    int(job.get("number", 0)),
-                    (job.get("head") or "")[:8],
-                    plan.get("depth") or "unplanned",
-                    files,
-                    lines,
-                    checks,
-                    failed,
-                    pending,
-                ))
+                rows.append(
+                    (
+                        queue_priority(job, hint, now),
+                        str(job.get("repo", "")),
+                        int(job.get("number", 0)),
+                        (job.get("head") or "")[:8],
+                        plan.get("depth") or "unplanned",
+                        files,
+                        lines,
+                        checks,
+                        failed,
+                        pending,
+                    )
+                )
             rows.sort()
             print(f"{len(rows)} queued")
-            for _, _, _, repo, number, head8, depth, files, lines, checks, failed, pending in rows:
-                size = f"{files}f/{lines}L" if type(files) is int and type(lines) is int else "unplanned"
-                ci_text = f"ci={checks}/fail={failed}/pend={pending}" if checks is not None else "ci=unknown"
+            for (
+                _,
+                repo,
+                number,
+                head8,
+                depth,
+                files,
+                lines,
+                checks,
+                failed,
+                pending,
+            ) in rows:
+                size = (
+                    f"{files}f/{lines}L"
+                    if type(files) is int and type(lines) is int
+                    else "unplanned"
+                )
+                ci_text = (
+                    f"ci={checks}/fail={failed}/pend={pending}"
+                    if checks is not None
+                    else "ci=unknown"
+                )
                 print(f"{repo} #{number} ({head8}) {depth} {size} {ci_text}")
             return
         if action != "latest":

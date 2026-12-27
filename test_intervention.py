@@ -230,6 +230,27 @@ class Intervention(unittest.TestCase):
         self.assertEqual(job["evidence_retry"], "unconfirmed")
         self.assertEqual(job["status"], "clear")
 
+    def test_drain_checks_saved_retry_while_busy(self):
+        (self.root / "drain").touch()
+        self.config.update(reserve=0.03)
+        s.save(s.CONFIG, self.config)
+        other = self.path.with_name("other.json")
+        s.record(other, dict(repo="reef", kind="review"), "queued")
+        paths = {other, self.path}
+        latest = s.LatestPoll((paths, {"reef": 2}))
+
+        def execute(path, config, guard):
+            if path == other:
+                self.busy_request()
+                latest.snapshot = (paths, {"reef": 2})
+            return "clear"
+
+        with patch.object(s, "execute", side_effect=execute) as calls:
+            s.run_batch([other], self.config, latest)
+        self.assertEqual([c.args[0] for c in calls.call_args_list], [other, self.path])
+        self.assertTrue(s.load(self.path)["operator_retry"])
+        self.assertEqual(s.load(self.path)["evidence_retry"], "unconfirmed")
+
     def test_pending_request_rechecks_receipts_and_survives_outage(self):
         request = self.busy_request()
         snapshot = ({self.path}, {"reef": 1})

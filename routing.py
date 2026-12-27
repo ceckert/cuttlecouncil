@@ -487,6 +487,7 @@ def dispatch(
         raise Deferred("no distinct provider available")
     digest = prompt_digest(scope, effort, prompt)
     recovery = None
+    tried_siblings = False
     if claimed is None:
         claimed = set()
     while pool:
@@ -499,6 +500,7 @@ def dispatch(
         if recovery:
             with _changed:
                 if all(key.partition(":")[0] in claimed for key in pool):
+                    tried_siblings = True
                     claimed = set()
         try:
             selected, cached = reserve(
@@ -515,6 +517,20 @@ def dispatch(
                 claimed,
             )
         except Deferred:
+            # The unclaimed alternatives may all be on hold. A sibling
+            # family can still verify the same lines independently. This
+            # retries admission only, never a spent verification call.
+            if (
+                recovery
+                and not tried_siblings
+                and claimed
+                and not (root / "paused").exists()
+            ):
+                with _changed:
+                    pool = [key for key in pool if key.partition(":")[0] in claimed]
+                tried_siblings = True
+                claimed = set()
+                continue
             if recovery:
                 raise recovery
             raise
@@ -629,6 +645,8 @@ def attempt(
     if timing is not None:
         timing["model"] = timing.get("model", 0) + duration
         timing["calls"] = timing.get("calls", 0) + 1
+        if isinstance(failure, r.InvalidReview):
+            timing["malformed"] = timing.get("malformed", 0) + 1
 
     # Other providers may have written cooldowns or usage while the CLI ran.
     with _changed:

@@ -34,6 +34,17 @@ def policy(config, repo):
     return digest.hexdigest()
 
 
+def unstarted(prior):
+    """Only skip a bare queue entry retired before inspection or inference."""
+    return (
+        prior.get("status") == "superseded"
+        and set(prior)
+        == {"kind", "repo", "number", "head", "base", "updated", "status", "seconds"}
+        and isinstance(prior["seconds"], dict)
+        and set(prior["seconds"]) == {"queue"}
+    )
+
+
 def previous(root, job):
     candidates = []
     for path in (root / "jobs").glob(f"{job['repo']}-{job['number']}-*.json"):
@@ -43,6 +54,7 @@ def previous(root, job):
             and prior["kind"] == "review"
             and prior["repo"] == job["repo"]
             and prior["number"] == job["number"]
+            and not unstarted(prior)
         ):
             candidates.append(prior)
     candidates.sort(key=lambda j: j["updated"], reverse=True)
@@ -178,6 +190,23 @@ def context_signature(record):
     return context["version"], context["status"], context["coverage"], groups
 
 
+def valid_reuse(prior):
+    """Reused panels cannot be replayed again. Other original panels can."""
+    if "reuse" not in prior:
+        return True
+    info = prior["reuse"]
+    chunks = info["chunks"]
+    return (
+        isinstance(chunks, list)
+        and chunks
+        and re.fullmatch("[0-9a-f]{40}", info["baseline"])
+        and all(type(i) is int and 1 <= i <= prior["chunks"] for i in chunks)
+        and len(chunks) == len(set(chunks))
+        and info["passes"] == len(chunks) * len(prior["plan"]["seats"])
+        and all(p["cached"] is (p["chunk"] in chunks) for p in prior["passes"])
+    )
+
+
 def reusable_baseline(root, config, job):
     """A full, current, successful panel is the only source of extra hits."""
     if (
@@ -215,7 +244,7 @@ def reusable_baseline(root, config, job):
             or type(prior.get("chunks")) is not int
             or prior["chunks"] < 2
             or prior["skipped"]
-            or prior.get("reuse")
+            or not valid_reuse(prior)
             or prior["review_result"] not in ("clear", "findings")
             or any(f["severity"] in ("P0", "P1") for f in prior["findings"])
             or not all(
@@ -294,8 +323,12 @@ def unchanged_panels(baseline, index, prompt, anchors):
     ]
     panels = []
     for cid in ordered:
+        if cid in prior.get("reuse", {}).get("chunks", ()):
+            continue
         panel = [p for p in prior["passes"] if p["chunk"] == cid]
-        if panel and len({p["provider"].partition(":")[0] for p in panel}) == len(panel):
+        if panel and len({p["provider"].partition(":")[0] for p in panel}) == len(
+            panel
+        ):
             panels.append(panel)
     return panels
 
