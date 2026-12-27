@@ -51,10 +51,84 @@ class GoContext(unittest.TestCase):
         )
         self.assertEqual(r.number_patch(masked)[0][1], r.number_patch(self.text)[0][1])
 
-    def test_changed_lines_noncanonical_versions_and_paths_remain_blocked(self):
+    def paired(self):
+        other = "h1:" + "b" * 43 + "="
+        self.cache.with_name("v1.2.4.ziphash").write_text(other)
+        text = self.text.replace("+after", "+example.org/api v1.2.4 " + other)
+        added = dict(self.hit, StartLine=8, EndLine=8)
+        return text, other, added
+
+    def test_verified_addition_and_context_scanned_before_followup(self):
+        text, other, added = self.paired()
+        report = (42, json.dumps([added, self.hit]).encode())
+        extra = self.text.replace("lib/go.sum", "lib/a.txt").replace(self.checksum, "ok")
+        with patch.object(r, "git", side_effect=[
+            b"lib/go.sum\0lib/a.txt\0", (text + extra).encode()
+        ]), patch.object(r, "run", side_effect=[report] + [(0, b"")] * 3) as scanner:
+            parts = r.prepare("base", "head", self.root, select=lambda _, raw: raw[:-len(extra)])
+        prompt, lines = parts[0]
+        self.assertEqual(scanner.call_count, 4)
+        for call in scanner.call_args_list[1:]:
+            for value in (self.checksum, other):
+                self.assertNotIn(value.encode(), call.kwargs["data"])
+        self.assertIn("example.org/api v1.2.4", prompt)
+        self.assertIn("Do not cite go.sum rows", prompt)
+        self.assertNotIn(("lib/go.sum", 2), lines)
+        self.assertNotIn("lib/a.txt", prompt)
+
+    def test_unverified_checksum_blocks_before_subset_selection(self):
+        text, other, added = self.paired()
+        extra = self.text.replace("lib/go.sum", "lib/a.txt").replace(self.checksum, "ok")
+        raw = (text.replace(other, other.replace("b", "x")) + extra).encode()
+        report = (42, json.dumps([self.hit, added]).encode())
+        with patch.object(r, "git", side_effect=[
+            b"lib/go.sum\0lib/a.txt\0", raw
+        ]), patch.object(r, "run", return_value=report):
+            with self.assertRaises(r.SecurityHold):
+                r.prepare("base", "head", self.root, select=lambda *_: self.fail("selected"))
+
+    def test_multiple_hits_require_independent_proof(self):
+        text, other, added = self.paired()
+        for bad, hits in [
+            (text.replace(other, other.replace("b", "x")), [self.hit, added]),
+            (text, [self.hit, dict(added, RuleID="other")]),
+            (text, [self.hit, dict(added, EndLine=9)]),
+            (text, [self.hit, dict(added, StartLine=0, EndLine=0)]),
+            (text, [self.hit, None]),
+            (text, [self.hit, dict(added, EndLine=None)]),
+            (text, [self.hit, dict(added, StartLine=True, EndLine=True)]),
+            (text.replace("-before", "-" + other), [self.hit, added]),
+        ]:
+            with self.subTest(hits=hits), self.assertRaises(r.SecurityHold):
+                self.scan(bad, [(42, json.dumps(hits).encode()), (0, b"")])
+
+    def test_single_added_checksum_preserves_following_anchor(self):
+        added = dict(self.hit, StartLine=8, EndLine=8)
+        text = self.text.replace(" example.org/api v1.2.3 " + self.checksum, " before")
+        text = text.replace("+1,2 @@", "+1,3 @@").replace(
+            "+after", "+example.org/api v1.2.3 " + self.checksum + "\n+after"
+        )
+        masked = self.scan(text, [(42, json.dumps([added]).encode()), (0, b"")])
+        self.assertNotIn(self.checksum, masked)
+        self.assertEqual(
+            r.evidence_lines(*r.number_patch(masked)[0]), {("lib/go.sum", 3): "after"}
+        )
+
+    def test_bounded_report_and_final_scan_fail_closed(self):
+        hits = [dict(self.hit, StartLine=i, EndLine=i) for i in range(1, 34)]
+        self.assertEqual(r.go_checksum_rows(hits, 33), set())
+        self.assertEqual(r.go_checksum_rows(hits[:-1], 32), set(range(32)))
+        text, _, added = self.paired()
+        report = (42, json.dumps([self.hit, added]).encode())
+        with patch.object(r, "git", side_effect=[
+            b"lib/go.sum\0", text.encode()
+        ]), patch.object(r, "run", side_effect=[report, (0, b""), self.report]):
+            with self.assertRaises(r.SecurityHold):
+                r.prepare("base", "head", self.root)
+
+    def test_deleted_lines_noncanonical_versions_and_paths_remain_blocked(self):
         for text in [
-            self.text.replace(" example.org", sign + "example.org") for sign in "+-"
-        ] + [
+            self.text.replace(" example.org", "-example.org"),
             self.text.replace("v1.2.3", "v1.2.3/go.mod"),
             self.text.replace("api", "../api"),
             self.text.replace("lib/go.sum", "other/go.sum"),
