@@ -403,7 +403,7 @@ def read_patch(base, head, *, repo=None):
     diff = r.git(
         *opts, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, cwd=repo
     )
-    if len(diff) > 4 * r.LIMIT:
+    if len(diff) > r.MAX_PATCH_BYTES:
         raise r.Failure("oversized patch")
     return stats, diff.decode()
 
