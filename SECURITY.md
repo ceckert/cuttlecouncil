@@ -41,6 +41,8 @@ Run untrusted contributions only on GitHub-hosted CI using the offline fixtures.
 
 For a patch touching `go.sum`, the raw patch is scanned before splitting or selecting files. Up to 32 distinct single-line `generic-api-key` hits on unchanged or added archive checksum rows can be handled locally. Each hash must match the workstation's existing `~/go/pkg/mod/cache/download` entry for that exact module and version. Keep that cache trusted. No tool fetches a module or sends its name to a lookup service.
 
+For a new regular `go.sum`, the patch must have a canonical creation header and a single additions-only hunk. Uppercase letters in module path components use Go's escaped cache spelling. A lowercase module's cache entry cannot validate a mixed-case module.
+
 Only the verified hashes are replaced in memory. Masked additions retain their line numbers but cannot be cited as evidence. The resulting full patch and each prompt must pass Gitleaks. Removed checksum matches, duplicate locations, copies of a matched hash left in the patch, ambiguous headers, missing or linked cache entries, other findings and scanner failures remain blocked. There is no file-wide exemption.
 
 ## Source updates

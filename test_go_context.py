@@ -102,6 +102,42 @@ class GoContext(unittest.TestCase):
             with self.subTest(hits=hits), self.assertRaises(r.SecurityHold):
                 self.scan(bad, [(42, json.dumps(hits).encode()), (0, b"")])
 
+    def new_file(self):
+        return (
+            "diff --git a/lib/go.sum b/lib/go.sum\n"
+            "new file mode 100644\nindex 0000000..bbbbbbb\n"
+            "--- /dev/null\n+++ b/lib/go.sum\n@@ -0,0 +1,2 @@\n"
+            "+example.org/api v1.2.3 " + self.checksum + "\n"
+            "+example.org/API v1.2.3 " + self.checksum + "\n"
+        )
+
+    def test_new_file_requires_exact_escaped_cache_for_each_module(self):
+        report = (42, json.dumps([
+            dict(self.hit, StartLine=i, EndLine=i) for i in (7, 8)
+        ]).encode())
+        with self.assertRaises(r.SecurityHold):
+            self.scan(self.new_file(), [report])
+        mixed = self.cache.parents[2] / "!a!p!i/@v/v1.2.3.ziphash"
+        mixed.parent.mkdir(parents=True)
+        mixed.write_text(self.checksum)
+        masked = self.scan(self.new_file(), [report, (0, b"")])
+        self.assertNotIn(self.checksum, masked)
+        self.assertIn("+example.org/API v1.2.3 ", masked)
+        self.assertEqual(r.evidence_lines(*r.number_patch(masked)[0]), {})
+        for before, after in [
+            ("100644", "120000"),
+            ("0000000", "aaa0000"),
+            ("--- /dev/null", "--- a/lib/go.sum"),
+            ("+++ b/lib/go.sum", "+++ b/other/go.sum"),
+            ("-0,0", "-1,1"),
+            ("+1,2", "+1,1"),
+            ("+example.org/API", "-example.org/API"),
+            ("+example.org/API", " example.org/API"),
+            ("example.org/API", "example.org/!a!p!i"),
+        ]:
+            with self.subTest(after=after), self.assertRaises(r.SecurityHold):
+                self.scan(self.new_file().replace(before, after), [report])
+
     def test_single_added_checksum_preserves_following_anchor(self):
         added = dict(self.hit, StartLine=8, EndLine=8)
         text = self.text.replace(" example.org/api v1.2.3 " + self.checksum, " before")
