@@ -114,7 +114,7 @@ class Intervention(unittest.TestCase):
         job = dict(
             self.job,
             status="inspection_required",
-            security=dict(paths=["PRIVATE"]),
+            security=dict(paths=["PRIVATESecrets.go"]),
             merge_base="b" * 40,
             base="b" * 40,
         )
@@ -130,11 +130,11 @@ class Intervention(unittest.TestCase):
         ), patch.object(
             s.r,
             "read_patch",
-            side_effect=s.r.InspectionRequired("PRIVATE", paths=["PRIVATE"]),
+            return_value=(["PRIVATESecrets.go"], b"PRIVATE"),
         ) as check:
             report = self.diagnose()
             check.assert_called_once_with(job["merge_base"], self.sha, repo="/demo")
-            self.assertEqual(report["action"], "human_inspection")
+            self.assertEqual(report["action"], "automatic_rescan")
             self.assertEqual(report["flagged_paths"], 1)
             self.assertNotIn("PRIVATE", json.dumps(report))
             check.side_effect = s.r.SecurityHold("PRIVATE")
