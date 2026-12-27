@@ -75,7 +75,7 @@ struct Snapshot: Decodable, Sendable {
     struct Intervention: Decodable, Sendable {
         let id, revision, advice, handoff: String
         let retry: Bool
-        let acknowledge: Bool?
+        let acknowledge, waive: Bool?
         let number: Int?
     }
     struct Job: Decodable, Sendable {
@@ -126,16 +126,18 @@ final class StateModel: ObservableObject {
     @Published var notice: String?
     private let service = Supervisor()
 
-    func acknowledge(_ action: Snapshot.Intervention, updated: Int, restore: Bool) async {
+    func acknowledge(_ action: Snapshot.Intervention, updated: Int, restore: Bool, waiver: Bool = false) async {
         guard !busy else { return }
         busy = true
         notice = restore ? "Restoring attention…" : "Checking the current revision…"
         do {
-            let command = restore ? "restore-attention" : "acknowledge"
+            let command = waiver
+                ? (restore ? "restore-hold" : "waive-hold")
+                : (restore ? "restore-attention" : "acknowledge")
             let data = try await service.run(command, [action.id, String(updated), "confirm"])
             notice = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
-            notice = "Couldn’t update the acknowledgment. Refresh the queue and try again."
+            notice = "Couldn’t update the alert. Refresh the queue and try again."
         }
         busy = false
         await update()
@@ -409,6 +411,16 @@ private struct InterventionTools: View {
                     if !inspection.isEmpty {
                         Text(verbatim: inspection).font(.caption.monospaced()).textSelection(.enabled)
                     }
+                    if action.waive == true, !confirming {
+                        if job.acknowledgment == "waived" {
+                            Button("Undo waiver") {
+                                Task { await model.acknowledge(action, updated: updated, restore: true, waiver: true) }
+                            }.disabled(model.busy || model.error)
+                        } else {
+                            Button("Waive review…") { confirming = true }
+                                .disabled(model.busy || model.error)
+                        }
+                    }
                 }
                 if preview {
                     Text(verbatim: action.handoff).textSelection(.enabled)
@@ -422,7 +434,16 @@ private struct InterventionTools: View {
                     }
                     Text("Paste in a trusted CLI. Sending it uses your account.").foregroundStyle(.secondary)
                 }
-                if confirming {
+                if confirming, action.waive == true {
+                    Text("Waive \(job.label) at \(action.revision.prefix(8))? Only this local alert closes. The review stays withheld. No code is sent and no receipt is posted.")
+                    HStack {
+                        Button("Cancel") { confirming = false }
+                        Button("Waive this revision") {
+                            confirming = false
+                            Task { await model.acknowledge(action, updated: updated, restore: false, waiver: true) }
+                        }.disabled(model.busy || model.error)
+                    }
+                } else if confirming, action.retry {
                     Text("Retry \(job.label) at \(action.revision.prefix(8)) once? A fresh review may use multiple subscription calls and post to GitHub.")
                     HStack {
                         Button("Cancel") { confirming = false }

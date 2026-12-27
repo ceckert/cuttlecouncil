@@ -545,6 +545,7 @@ def result(config, repo, number):
         job = dashboard.project_retry(ROOT, path, load(path), config)
         data.update(
             retry_pending=job.get("retry_pending", False),
+            waived=dashboard.waived(ROOT, path, job, slug),
             job_id=path.stem,
             status=job["status"],
             updated=job["updated"],
@@ -1217,6 +1218,41 @@ def diagnose(config, number, sha):
     return data
 
 
+def waive_hold(config, job_id, updated, *, restore=False):
+    """Close only the local alert. Never release a held patch or edit a job."""
+    path = next((p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None)
+    if not path:
+        return "Unknown job."
+    job = load(path)
+    repo = job["repo"]
+    if (
+        not dashboard.can_waive(job)
+        or repo not in config["repos"]
+        or job_id != f"{repo}-{job['number']}-{job['head']}"
+        or str(job["updated"]) != updated
+    ):
+        return "Job changed or unavailable."
+    slug = config["slugs"][repo]
+    target = ROOT / "waivers" / path.name
+    if restore:
+        if not dashboard.waived(ROOT, path, job, slug):
+            return "No matching waiver."
+        target.unlink(missing_ok=True)
+        return "Local alert restored. Review remains withheld."
+    # Diagnosis verifies eligibility twice and checks every page for receipts.
+    report = diagnose(config, str(job["number"]), job["head"])
+    if (
+        report.get("status") != "security_hold"
+        or report.get("receipt") is not False
+        or load(path) != job
+        or load(CONFIG) != config
+    ):
+        return "Unable to verify an unreviewed current hold. Refresh before waiving."
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    save(target, dict(fingerprint=dashboard.job_fingerprint(job, slug), time=int(time.time())))
+    return "Waived locally. Review remains withheld. No receipt was issued."
+
+
 def acknowledge(config, job_id, updated, *, restore=False):
     """A local, reversible inbox action. Do not mutate the job or receipt state."""
     path = next((p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None)
@@ -1432,6 +1468,8 @@ def main():
             "retry",
             "retry-current",
             "acknowledge",
+            "waive-hold",
+            "restore-hold",
             "restore-attention",
             "diagnose",
             "inspect",
@@ -1532,6 +1570,10 @@ def main():
         except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
             report = dict(action="stop", reason="GitHub or local checks unavailable")
         print(json.dumps(report, indent=2))
+    elif action in ("waive-hold", "restore-hold"):
+        if len(args.values) != 3 or args.values[-1] != "confirm":
+            p.error(f"{action} JOB_ID UPDATED confirm")
+        print(waive_hold(config, *args.values[:2], restore=action == "restore-hold"))
     elif action in ("acknowledge", "restore-attention"):
         if len(args.values) != 3 or args.values[-1] != "confirm":
             p.error(f"{action} JOB_ID UPDATED confirm")
