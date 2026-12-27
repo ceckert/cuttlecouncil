@@ -632,7 +632,9 @@ def cached_go_sum(module, version, checksum):
     """Consult only an existing local Go archive checksum. Never fetch a module."""
     cache = Path.home() / "go/pkg/mod/cache/download"
     try:
-        file = cache / module / "@v" / (version + ".ziphash")
+        # Go encodes each uppercase path letter as ! followed by its lowercase form.
+        escaped = re.sub(r"[A-Z]", lambda m: "!" + m[0].lower(), module)
+        file = cache / escaped / "@v" / (version + ".ziphash")
         if (
             file.resolve(strict=True) != file
             or not file.is_file()
@@ -646,7 +648,7 @@ def cached_go_sum(module, version, checksum):
 
 GO_SUM_MASK = "[verified Go checksum withheld]"
 GO_MODULE_VERSION = (
-    r"([a-z0-9][a-z0-9.-]*(?:/[a-z0-9][a-z0-9_.-]*)+) "
+    r"([a-z0-9][a-z0-9.-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.-]*)+) "
     r"(v[0-9]+\.[0-9]+\.[0-9]+) "
 )
 GO_ARCHIVE = re.compile(GO_MODULE_VERSION + r"(h1:[A-Za-z0-9+/]{43}=)")
@@ -671,6 +673,43 @@ def go_checksum_rows(hits, line_count):
     return indices
 
 
+def go_sum_header(rows, header, index, paths):
+    """Bind the hit to a tracked, regular go.sum in the original Git patch."""
+    if header is None or index < header + 5:
+        return False
+    new_file = rows[header + 1] == "new file mode 100644"
+    target = header + (4 if new_file else 3)
+    path = rows[target].removeprefix("+++ b/")
+    if (
+        path not in paths
+        or path.split("/")[-1] != "go.sum"
+        or rows[header] != f"diff --git a/{path} b/{path}"
+        or rows[target] != "+++ b/" + path
+    ):
+        return False
+    if not new_file:
+        return (
+            re.fullmatch(r"index [a-f0-9]+\.\.[a-f0-9]+ 100644", rows[header + 1])
+            and rows[header + 2] == "--- a/" + path
+            and HUNK.match(rows[header + 4])
+        )
+    # A newly added regular file has exactly one additions-only hunk.
+    hunk = re.fullmatch(r"@@ -0,0 \+1(?:,([1-9][0-9]{0,5}))? @@", rows[header + 5])
+    if (
+        not hunk
+        or not re.fullmatch(r"index 0+\.\.[a-f0-9]+", rows[header + 2])
+        or rows[header + 3] != "--- /dev/null"
+    ):
+        return False
+    start = header + 6
+    stop = start + int(hunk[1] or 1)
+    return (
+        start <= index < stop <= len(rows)
+        and all(line.startswith("+") for line in rows[start:stop])
+        and (stop == len(rows) or not rows[stop] or rows[stop].startswith("diff --git "))
+    )
+
+
 def scan_go_context(diff, paths, cwd):
     """Require independent local proof for every hit before masking any hash."""
     indices = set()
@@ -689,18 +728,7 @@ def scan_go_context(diff, paths, cwd):
                 header = index
             if index not in indices:
                 continue
-            if header is None or index < header + 5 or row[:1] not in (" ", "+"):
-                raise
-            path = rows[header + 3].removeprefix("+++ b/")
-            if (
-                path not in paths
-                or path.split("/")[-1] != "go.sum"
-                or rows[header] != f"diff --git a/{path} b/{path}"
-                or not re.fullmatch(r"index [a-f0-9]+\.\.[a-f0-9]+ 100644", rows[header + 1])
-                or rows[header + 2] != "--- a/" + path
-                or rows[header + 3] != "+++ b/" + path
-                or not HUNK.match(rows[header + 4])
-            ):
+            if row[:1] not in (" ", "+") or not go_sum_header(rows, header, index, paths):
                 raise
             match = GO_ARCHIVE.fullmatch(row[1:])
             if not match or not cached_go_sum(*match.groups()):
