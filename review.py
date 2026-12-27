@@ -593,7 +593,7 @@ def source_paths(paths):
             raise SecurityHold("sensitive filename, entire review withheld", path=path)
         if re.search(r"credentials|secret", name):
             if not re.fullmatch(
-                r"[\w.-]+\.(ts|tsx|mts|cts|js|jsx|go|py|swift|rs|java|kt)", name
+                r"[\w.-]+\.(ts|tsx|mts|cts|js|jsx|go|py|swift|rs|java|kt|sh)", name
             ):
                 raise SecurityHold(
                     "sensitive filename, entire review withheld", path=path
