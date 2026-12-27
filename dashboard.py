@@ -204,6 +204,10 @@ def failure_label(job):
         "Git fetch failed": "Git fetch failed",
         "git exited 128": "Git failed",
         "empty, oversized or binary patch": "Unsupported patch",
+        "empty or binary patch": "Empty or binary patch",
+        "binary patch": "Binary patch",
+        "oversized patch": "Patch exceeds byte limit",
+        "large patch exceeds fragment limit": "Patch exceeds fragment limit",
     }.get(job.get("error"), "Incomplete review")
 
 

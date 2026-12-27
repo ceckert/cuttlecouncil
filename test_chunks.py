@@ -10,6 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review as r
 import publish
+import planner
+import context_index
 
 HEADER = "diff --git a/file b/file\n--- a/file\n+++ b/file\n"
 
@@ -151,11 +153,77 @@ class Chunks(unittest.TestCase):
                 r.prepare("base", "head", ".")
             scan.assert_not_called()
 
+    def test_large_patch_full_scan_and_all_anchors(self):
+        rows = [f"+row {i} " + "🦑" * 24 + "\n" for i in range(4100)]
+        diff = HEADER + f"@@ -0,0 +1,{len(rows)} @@\n" + "".join(rows)
+        raw = diff.encode()
+        self.assertGreater(len(raw), 384_000)
+        self.assertLess(len(raw), 768_000)
+        with patch.object(r, "git", side_effect=[b"4100\t0\tfile\0", raw]):
+            self.assertEqual(planner.read_patch("base", "head")[1], diff)
+        with patch.object(r, "git", side_effect=[b"file\0", raw]), patch.object(
+            r, "scan"
+        ) as scan:
+            parts = r.prepare("base", "head", ".")
+        self.assertGreater(len(parts), 4)
+        self.assertEqual(
+            [call.args[0] for call in scan.call_args_list],
+            [diff] + [prompt for prompt, _ in parts],
+        )
+        self.assertTrue(
+            all(len(text.encode()) <= r.LIMIT for text, _ in r.number_patch(diff))
+        )
+        self.assertEqual(
+            [
+                (line, text)
+                for _, lines in parts
+                for (path, line), text in lines.items()
+            ],
+            [(i, row[1:-1]) for i, row in enumerate(rows, 1)],
+        )
+        self.assertEqual(
+            len(context_index.changes(["file"], raw)["file"]["added"]), len(rows)
+        )
+        with patch.object(r, "git", side_effect=[b"file\0", raw]), patch.object(
+            r, "scan", side_effect=[None] * len(parts) + [r.SecurityHold("blocked")]
+        ):
+            with self.assertRaises(r.SecurityHold):
+                r.prepare("base", "head", ".")
+
+    def test_large_patch_limit_counts_fragments_after_numbering(self):
+        # Each file is just over half a fragment and cannot share with the next.
+        files = [
+            HEADER.replace("file", f"file{i}")
+            + "@@ -0,0 +1 @@\n+"
+            + "x" * 49_000
+            + "\n"
+            for i in range(13)
+        ]
+        for count in (12, 13):
+            raw = "".join(files[:count]).encode()
+            paths = b"\0".join(f"file{i}".encode() for i in range(count))
+            with patch.object(r, "git", side_effect=[paths, raw]), patch.object(
+                r, "scan"
+            ):
+                if count == 12:
+                    self.assertEqual(len(r.prepare("base", "head", ".")), 12)
+                else:
+                    with self.assertRaisesRegex(r.Failure, "fragment limit"):
+                        r.prepare("base", "head", ".")
+
+    def test_raw_byte_boundary_shared_by_planner_and_review(self):
+        for reader in (planner.read_patch, r.read_patch):
+            with patch.object(r, "git", side_effect=[b"file", b"a" * 768_000]):
+                self.assertEqual(len(reader("base", "head")[1]), 768_000)
+            with patch.object(r, "git", side_effect=[b"file", b"a" * 768_001]):
+                with self.assertRaisesRegex(r.Failure, "oversized patch"):
+                    reader("base", "head")
+
     def test_rejects_oversized_line_and_total_diff(self):
         with self.assertRaisesRegex(r.Failure, "single diff line"):
             r.number_patch(HEADER + "@@ -1 +1 @@\n-old\n+" + "x" * r.LIMIT + "\n")
         with patch.object(
-            r, "git", side_effect=[b"file", b"a" * (4 * r.LIMIT + 1)]
+            r, "git", side_effect=[b"file", b"a" * (r.MAX_PATCH_BYTES + 1)]
         ), patch.object(r, "scan") as scan:
             with self.assertRaisesRegex(r.Failure, "oversized"):
                 r.prepare("base", "head", ".")

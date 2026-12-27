@@ -54,7 +54,7 @@ def require(value):
 def changes(paths, raw):
     # Parse the exact prepared Git patch. A deletion still has a hunk and churn,
     # but no new executable line to compare against a head coverage report.
-    require(0 < len(paths) <= 256 and len(raw) <= 4 * r.LIMIT)
+    require(0 < len(paths) <= 256 and len(raw) <= r.MAX_PATCH_BYTES)
     files = {}
     sections = re.split(r"(?m)^diff --git ", raw.decode())[1:]
     for path, section in zip(paths, sections, strict=True):

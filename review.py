@@ -15,6 +15,10 @@ import time
 REVIEW_VERSION = "defect-records-v1"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
+# Keep per-call and full-source inspection budgets independent of PR size.
+STANDARD_PATCH_BYTES = 384_000
+MAX_PATCH_BYTES = 768_000
+MAX_LARGE_PATCH_FRAGMENTS = 12
 # Seconds allowed for one Claude review. High effort on a full chunk has been
 # measured at 130 to 160 seconds, so 240 left too little room for a slow response.
 CLAUDE_TIMEOUT = {"low": 240, "medium": 360, "high": 600}
@@ -713,8 +717,10 @@ def read_patch(base, head, *, repo=None):
         head,
         cwd=repo,
     )
-    if not diff or len(diff) > 4 * LIMIT or re.search(rb"^Binary files ", diff, re.M):
-        raise Failure("empty, oversized or binary patch")
+    if len(diff) > MAX_PATCH_BYTES:
+        raise Failure("oversized patch")
+    if not diff or re.search(rb"^Binary files ", diff, re.M):
+        raise Failure("empty or binary patch")
     if any(p.split("/")[-1] == "go.sum" for p in paths):
         with tempfile.TemporaryDirectory() as cwd:
             diff = scan_go_context(diff, paths, cwd)
@@ -748,6 +754,10 @@ def prepare(
     if b"Subproject commit " in diff:
         focus += "Only gitlink revisions are available. Do not infer the contents of submodules.\n"
     parts = number_patch(diff.decode())
+    # Numbering and repeated headers can expand a patch considerably. Limit
+    # the additional workload before any reviewer sees a partial prefix.
+    if len(original) > STANDARD_PATCH_BYTES and len(parts) > MAX_LARGE_PATCH_FRAGMENTS:
+        raise Failure("large patch exceeds fragment limit")
     if len(parts) > 1:
         # Also scan the uninterrupted patch before dispatching any fragment.
         scan(diff.decode(), cwd, paths=paths)

@@ -393,6 +393,18 @@ esac
         self.assertEqual(result["status"], "waiting")
         self.assertFalse((self.root / "calls").exists())
 
+    def test_large_review_reaches_the_final_fragment(self):
+        self.commit(("change " + "x" * 90 + "\n") * 4200, "wide.py")
+        job = self.run_pr()
+        self.assertEqual(job["status"], "clear")
+        self.assertGreater(job["chunks"], 4)
+        self.assertTrue(job["complete"])
+        self.assertEqual(
+            {entry["chunk"] for entry in job["passes"]},
+            set(range(1, job["chunks"] + 1)),
+        )
+        self.assertEqual(len(job["passes"]), job["chunks"] * len(job["plan"]["seats"]))
+
     def test_credential_filters(self):
         self.fake("gitleaks", "exit 1")
         self.assertIn("gitleaks", self.run_pr()["error"])
