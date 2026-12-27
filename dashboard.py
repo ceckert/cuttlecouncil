@@ -223,6 +223,33 @@ def can_acknowledge(job):
     )
 
 
+def can_waive(job):
+    """Only a scanner match before inference can receive an owner waiver."""
+    return (
+        job.get("kind") == "review"
+        and job.get("status") == "security_hold"
+        and job.get("error") == "gitleaks detected sensitive content"
+        and isinstance(job.get("security"), dict)
+        and bool(job["security"].get("rule"))
+        and job.get("complete") is False
+        and job.get("calls", {}).get("reviewer") == 0
+        and not any(k in job for k in ("url", "review_result", "post_attempts", "findings"))
+        and type(job.get("number")) is int
+        and type(job.get("updated")) is int
+        and re.fullmatch("[0-9a-f]{40}", job.get("head", "")) is not None
+    )
+
+
+def waived(root, path, job, slug):
+    if can_waive(job):
+        try:
+            record = read(root / "waivers" / path.name)
+            return record.get("fingerprint") == job_fingerprint(job, slug)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return False
+
+
 def acknowledgment(root, path, job, slug, health, now):
     """Project attention only. A retry, publication or hold never inherits a dismissal."""
     if not can_acknowledge(job):
@@ -243,6 +270,7 @@ def acknowledgment(root, path, job, slug, health, now):
 
 
 ACK_LABELS = {
+    "waived": "Waived locally · Review withheld",
     "local": "Acknowledged · Council incomplete",
     "github": "Human approved · Council incomplete",
 }
@@ -322,6 +350,7 @@ def intervention(job):
         advice=advice,
         retry=can_retry(job),
         acknowledge=can_acknowledge(job),
+        waive=can_waive(job),
         handoff=handoff(job),
     )
 
@@ -616,12 +645,14 @@ def snapshot(root, config):
             )
             if live or len(recent) < 5 or held or failed_job or len(history) < 12:
                 row = job_row(job, slug, now)
-                if failed_job:
+                if held and waived(root, path, job, slug):
+                    ack = "waived"
+                elif failed_job:
                     ack = acknowledgment(root, path, job, slug, health, now)
-                    if ack:
-                        row["acknowledgment"] = ack
-                        row["detail"] = row["stage"] + " · " + row["detail"]
-                        row["stage"] = ACK_LABELS[ack]
+                if ack:
+                    row["acknowledgment"] = ack
+                    row["detail"] = row["stage"] + " · " + row["detail"]
+                    row["stage"] = ACK_LABELS[ack]
                 if (
                     (
                         held
@@ -643,7 +674,7 @@ def snapshot(root, config):
                     work.append(row)
                 elif failed_job and not ack:
                     blocked.append(row)
-                elif held:
+                elif held and not ack:
                     holds.append(row)
                 elif len(history) < 12:
                     history.append(row)

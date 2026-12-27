@@ -170,3 +170,58 @@ class Acknowledgment(unittest.TestCase):
             self.assertFalse(self.poll()["holds"][0]["action"]["acknowledge"])
             self.assertNotIn("Acknowledged locally", self.local())
         self.api.assert_not_called()
+
+    def held(self):
+        job = dict(self.job, status="security_hold", security=dict(rule="jwt", path="PRIVATE"),
+                   calls=dict(reviewer=0), error="gitleaks detected sensitive content")
+        s.save(self.path, job)
+        return job
+
+    def waive(self, **kw):
+        return s.waive_hold(self.cfg, self.path.stem, "100", **kw)
+
+    def test_waiver_only_changes_attention_for_exact_hold(self):
+        job = self.held()
+        self.assertTrue(self.poll()["holds"][0]["action"]["waive"])
+        self.api.side_effect = [dict(login="owner"), self.live, [[]], self.live]
+        self.assertIn("Waived locally", self.waive())
+        self.api.side_effect = self.fake
+        data = self.poll()
+        self.assertFalse(data["holds"])
+        row = data["history"][0]
+        self.assertEqual(row["status"], "security_hold")
+        self.assertEqual(row["acknowledgment"], "waived")
+        self.assertIn("Waived", row["stage"])
+        self.assertFalse(row["action"]["retry"])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        self.assertNotIn("PRIVATE", (self.root / "waivers" / self.path.name).read_text())
+        result = s.result(self.cfg, "reef", 7)
+        self.assertTrue(result["waived"])
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["url"])
+        self.assertEqual(s.load(self.path), job)
+        s.save(self.path, dict(job, updated=101))
+        self.assertEqual(len(self.poll()["holds"]), 1)
+        s.save(self.path, job)
+        self.assertIn("restored", self.waive(restore=True))
+        self.assertEqual(len(self.poll()["holds"]), 1)
+
+    def test_cannot_waive_wrong_head_receipt_or_later_attempt(self):
+        job = self.held()
+        receipt = dict(commit_id=self.head, user=dict(login="owner"), state="COMMENTED",
+                       body=f"<!-- pr-supervisor:v1:{self.head} -->")
+        for pages, final in [
+            ([[], [receipt]], self.live),
+            ([[]], self.live | dict(draft=True)),
+            ([[]], self.live | dict(head=dict(repo=self.live["head"]["repo"], sha="c"*40))),
+        ]:
+            self.api.side_effect = [dict(login="owner"), self.live, pages, final]
+            self.assertNotIn("Waived locally", self.waive())
+        self.api.reset_mock()
+        for change in [dict(status="inspection_required"), dict(updated=101),
+                       dict(complete=True), dict(security={}), dict(url="posted"),
+                       dict(review_result="clear"), dict(calls=dict(reviewer=1))]:
+            s.save(self.path, job | change)
+            self.assertNotIn("Waived locally", self.waive())
+        self.api.assert_not_called()
+        self.assertFalse((self.root / "waivers").exists())
