@@ -435,6 +435,10 @@ def replay(cases, cutoff):
 
 
 def command(root, args):
+    if args[:1] == ["families"]:
+        import families
+
+        return families.command(root, args[1:])
     if args[:1] == ["sample"]:
         import audits
 
@@ -448,7 +452,11 @@ def command(root, args):
         )
         return report(root, islice(terminal, int(args[1])))
     if args == ["seeds"]:
-        return seeds(judgments.records(root), judgments.history(root))
+        import families
+
+        held = families.held(root)
+        jobs = (job for job in judgments.records(root) if families.family(job) not in held)
+        return seeds(jobs, judgments.history(root))
     if len(args) == 3 and args[0] == "replay" and args[2].isdigit():
         path = Path(args[1])
         check(

@@ -316,54 +316,65 @@ def pass_evidence(root, key, reveal):
         if identity != key:
             continue
         if not reveal:
-            scope = job.get("scope") or {}
-            return dict(
-                repo=job["repo"],
-                number=job["number"],
-                head=job["head"],
-                merge_base=job.get("merge_base"),
-                role=run["role"],
-                chunk=run["chunk"],
-                chunks=job.get("chunks"),
-                mode=scope.get("mode"),
-                baseline=scope.get("baseline"),
-                context=run.get("context"),
-            )
-        digest = run.get("digest")
-        if kind != "audit" or not isinstance(digest, str) or not HEX.fullmatch(digest):
-            break
-        path = root / (digest + ".review.json")
-        if path.is_symlink() or not path.is_file():
-            break
-        answer = json.loads(path.read_text())
-        if not isinstance(answer, dict):
-            break
-        claims = answer.get("findings")
-        rows = run.get("observations")
-        if (
-            answer.get("attempt_id") != key
-            or not isinstance(claims, list)
-            or not isinstance(rows, list)
-            or len(claims) != len(rows)
-        ):
-            break
-        for i, (claim, row) in enumerate(zip(claims, rows)):
-            expected = hashlib.sha256(
-                json.dumps([key, i, claim], sort_keys=True).encode()
-            ).hexdigest()
-            if (
-                not isinstance(claim, dict)
-                or not isinstance(row, dict)
-                or type(row.get("index")) is not int
-                or row["index"] != i
-                or row.get("id") != expected
-            ):
-                raise ValueError("original pass changed")
-        return [
-            {k: claim[k] for k in ("path", "line", "severity", "detail")}
-            for claim in claims
-        ]
+            return pass_scope(job, run)
+        if kind == "audit":
+            return original_answer(root, run)
+        break
     raise ValueError("original pass unavailable or changed")
+
+
+def pass_scope(job, run):
+    scope = job.get("scope") or {}
+    return dict(
+        repo=job["repo"],
+        number=job["number"],
+        head=job["head"],
+        merge_base=job.get("merge_base"),
+        role=run["role"],
+        chunk=run["chunk"],
+        chunks=job.get("chunks"),
+        mode=scope.get("mode"),
+        baseline=scope.get("baseline"),
+        context=run.get("context"),
+    )
+
+
+def original_answer(root, run):
+    key = run["id"]
+    digest = run.get("digest")
+    if not isinstance(digest, str) or not HEX.fullmatch(digest):
+        raise ValueError("original pass unavailable or changed")
+    path = root / (digest + ".review.json")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("original pass unavailable or changed")
+    answer = json.loads(path.read_text())
+    if not isinstance(answer, dict):
+        raise ValueError("original pass unavailable or changed")
+    claims = answer.get("findings")
+    rows = run.get("observations")
+    if (
+        answer.get("attempt_id") != key
+        or not isinstance(claims, list)
+        or not isinstance(rows, list)
+        or len(claims) != len(rows)
+    ):
+        raise ValueError("original pass unavailable or changed")
+    for i, (claim, row) in enumerate(zip(claims, rows)):
+        expected = hashlib.sha256(
+            json.dumps([key, i, claim], sort_keys=True).encode()
+        ).hexdigest()
+        if (
+            not isinstance(claim, dict)
+            or not isinstance(row, dict)
+            or type(row.get("index")) is not int
+            or row["index"] != i
+            or row.get("id") != expected
+        ):
+            raise ValueError("original pass changed")
+    return [
+        {k: claim[k] for k in ("path", "line", "severity", "detail")}
+        for claim in claims
+    ]
 
 
 def command(root, args):

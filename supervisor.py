@@ -290,9 +290,9 @@ def handle_pr(repo, job, config, guard=None, report=None):
     )
     if report:
         report(stage="Scanning patch")
-    findings = {}
+    claims = []
     links = {}
-    verified = set()
+    job.pop("defects", None)
     job.pop("reuse", None)
     job.update(policy=followup.policy(config, repo), complete=False)
 
@@ -472,16 +472,20 @@ def handle_pr(repo, job, config, guard=None, report=None):
                         )
                     for i, future in enumerate(wave, offset):
                         if future.exception() is None:
-                            job["passes"].append(
-                                pass_record(
-                                    future.result(),
-                                    traces[i],
-                                    index,
-                                    seats[i]["role"],
-                                    plan["depth"],
-                                    context,
-                                )
+                            review = future.result()
+                            run = pass_record(
+                                review,
+                                traces[i],
+                                index,
+                                seats[i]["role"],
+                                plan["depth"],
+                                context,
                             )
+                            job["passes"].append(run)
+                            for finding, row in zip(
+                                review["findings"], run["observations"], strict=True
+                            ):
+                                claims.append((finding, row, run["verified"] is True))
                     for error in errors:
                         if error and not isinstance(
                             error, (routing.Deferred, PollUnavailable)
@@ -512,27 +516,11 @@ def handle_pr(repo, job, config, guard=None, report=None):
                 job["models"].append(
                     dict(review.get("metadata", {}), chunk=index, role=seat["role"])
                 )
-                seen = set()
-                for finding in review["findings"]:
-                    loc = (finding["path"], finding["line"])
-                    # Keep publication semantics: first claim per anchor
-                    # within a response, then highest severity across roles.
-                    if loc in seen:
-                        continue
-                    seen.add(loc)
-                    if (
-                        loc not in findings
-                        or findings[loc]["severity"] > finding["severity"]
-                    ):
-                        findings[loc] = finding
-                        verified.discard(loc)
-                        if review.get("evidence_checked") is True:
-                            verified.add(loc)
-    job["findings"] = publish.consolidate(findings, links, verified)
+    job["findings"], job["defects"] = publish.defect_report(claims, links)
     job["complete"] = not job["skipped"] and len(job["reviewers"]) == len(parts) * len(
         plan["seats"]
     )
-    return "findings" if findings else "clear"
+    return "findings" if claims else "clear"
 
 
 def result(config, repo, number):

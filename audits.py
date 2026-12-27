@@ -154,6 +154,10 @@ def pools_for(root, fresh, cross_chunk=False):
         recent = [
             job for job in recent if job.get("review_version") == review.REVIEW_VERSION
         ]
+    import families as independent
+
+    held = independent.held(root)
+    recent = [job for job in recent if independent.family(job) not in held]
     pools = {k: [] for k in KINDS}
     families = set()
     for key, kind, job, _ in eligible(recent, cross_chunk):
@@ -162,15 +166,15 @@ def pools_for(root, fresh, cross_chunk=False):
     return pools, len(families)
 
 
-def store(root, batch):
+def store(root, batch, name=ACTIVE):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
-        stage = Path(tmp) / ACTIVE
+        stage = Path(tmp) / name
         with stage.open("w") as f:
             os.fchmod(f.fileno(), 0o600)
             json.dump(batch, f)
             f.flush()
             os.fsync(f.fileno())
-        stage.replace(root / ACTIVE)
+        stage.replace(root / name)
 
 
 def fingerprint(value):
@@ -346,6 +350,13 @@ def draw(root, action, limit):
 
 def collect(root):
     """Freeze a waiting cross-chunk draw on the first eligible poll."""
+    import families
+
+    try:
+        families.collect(root)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        # A busy or unavailable family ledger cannot stall the specialist lane.
+        pass
     if not (root / ACTIVE).exists():
         return
     with (root / "audit-sample.lock").open("a") as lock:

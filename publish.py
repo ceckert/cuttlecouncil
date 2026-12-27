@@ -1,5 +1,6 @@
 """Publish one advisory GitHub review pinned to an exact PR revision."""
 
+import hashlib
 import json
 import re
 import tempfile
@@ -522,6 +523,86 @@ def consolidate(findings, links, verified):
     return list(result.values())
 
 
+def semantics(detail):
+    """Keep legacy or ambiguous prose opaque. Never infer missing facts."""
+    fields = ("trigger", "requirement", "mechanism", "consequence")
+    unknown = dict.fromkeys(fields)
+    if not detail.startswith("When "):
+        return unknown
+    tail = detail[5:]
+    parts = []
+    for marker in (". Expected ", ". Instead ", ". Impact ", ". Fix "):
+        if tail.count(marker) != 1:
+            return unknown
+        part, tail = tail.split(marker)
+        if not part.strip() or not tail.strip():
+            return unknown
+        parts.append(part)
+    return dict(zip(fields, parts, strict=True))
+
+
+def defect_report(claims, links):
+    """Group only equivalent claims, and keep original pass evidence private."""
+    groups = {}
+    locations = {}
+    for item, row, checked in claims:
+        loc = item["path"], item["line"]
+        fields = semantics(item["detail"])
+        # Same defect with different remediation advice or priority.
+        identity = tuple(fields.values()) if fields["trigger"] else (item["detail"],)
+        key = loc, identity
+        if key not in groups:
+            groups[key] = dict(item=item, fields=fields, members=[], verified=True)
+            locations.setdefault(loc, []).append(key)
+        group = groups[key]
+        group["members"].append((row["id"], row["evidence"]))
+        group["verified"] &= checked
+        if item["severity"] < group["item"]["severity"]:
+            group["item"] = item
+
+    # Cross-chunk inference is safe only for unambiguous verified endpoints.
+    single = {loc: keys[0] for loc, keys in locations.items() if len(keys) == 1}
+    verified = {loc for loc, key in single.items() if groups[key]["verified"]}
+    paired = consolidate(
+        {loc: groups[k]["item"] for loc, k in single.items()}, links, verified
+    )
+    merged = {}
+    secondary = set()
+    for item in paired:
+        if other := item.get("related"):
+            key = single[item["path"], item["line"]]
+            related = single[other["path"], other["line"]]
+            merged[key] = related
+            secondary.add(related)
+
+    report, defects = [], []
+    for key, group in groups.items():
+        if key in secondary:
+            continue
+        keys = [key]
+        item = group["item"]
+        if key in merged:
+            keys.append(merged[key])
+            item = dict(item, related=groups[merged[key]]["item"])
+        members = [m for k in keys for m in groups[k]["members"]]
+        report.append(item)
+        defects.append(
+            dict(
+                id=hashlib.sha256(json.dumps(sorted(keys)).encode()).hexdigest(),
+                **group["fields"],
+                observations=[m[0] for m in members],
+                evidence=[m[1] for m in members],
+                locations=[dict(path=loc[0], line=loc[1]) for loc, _ in keys],
+                reason=(
+                    "caller"
+                    if len(keys) > 1
+                    else "equivalent" if len(members) > 1 else "distinct"
+                ),
+            )
+        )
+    return report, defects
+
+
 def previous_findings(job, reviews, root):
     # A missing local record cannot prove that a high-priority issue is new.
     # Keep it visible in the receipt, without opening another thread.
@@ -570,7 +651,15 @@ def split_findings(job, reviews, root):
         fresh = seen is not None and all(
             seen.get(key, "P4") > item["severity"] for key in finding_keys(item)
         )
-        if len(inline) < INLINE_LIMIT and (not reviews or (urgent and fresh)):
+        occupied = any(
+            (prev["path"], prev["line"]) == (item["path"], item["line"])
+            for prev in inline
+        )
+        if (
+            not occupied
+            and len(inline) < INLINE_LIMIT
+            and (not reviews or (urgent and fresh))
+        ):
             inline.append(item)
         else:
             digest.append(item)
