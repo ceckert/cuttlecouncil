@@ -69,10 +69,14 @@ class Evidence(unittest.TestCase):
         self.dispatch()
         self.assertEqual(self.invoke.call_count, 2)
 
-    def run_review(self, replies, *, parts=1, guard=None, roles=("correctness",)):
+    def run_review(
+        self, replies, *, parts=1, guard=None, roles=("correctness",), resume=False,
+        prefix="patch",
+    ):
         self.invoke.side_effect = replies
         path = self.root / "job.json"
-        s.record(path, dict(repo="toy", number=1, base="b", head="a"), "queued")
+        if not resume:
+            s.record(path, dict(repo="toy", number=1, base="b", head="a"), "queued")
         plan = dict(
             ci={},
             depth="low",
@@ -83,7 +87,7 @@ class Evidence(unittest.TestCase):
         ), patch.object(
             s.r,
             "prepare",
-            return_value=[(f"patch {i}", self.lines) for i in range(parts)],
+            return_value=[(f"{prefix} {i}", self.lines) for i in range(parts)],
         ), patch.object(
             s.planner, "instruction", side_effect=lambda plan, seat: seat["role"]
         ), patch.object(
@@ -497,6 +501,99 @@ class Evidence(unittest.TestCase):
         self.assertEqual(job["status"], "incomplete")
         self.invoke.assert_called_once()
         post.assert_not_called()
+
+    def delayed_after_abstention(self, delay, *, findings=True, primary=False):
+        self.config["pass_capacity"] = lambda: 1
+        dispatch = s.routing.dispatch
+
+        def delayed(config, root, prompt, *args, **kwargs):
+            if prompt == "correctnesspatch 1":
+                raise delay
+            return dispatch(config, root, prompt, *args, **kwargs)
+
+        verified = [self.finding] if findings else []
+        replies = [self.bad_quote(), [], verified] if primary else [verified, self.bad_quote(), []]
+        with patch.object(s.routing, "dispatch", side_effect=delayed):
+            job, post = self.run_review(
+                replies, parts=2, roles=("correctness", "regression")
+            )
+        post.assert_not_called()
+        self.assertEqual(job["evidence_retry"], "unconfirmed")
+        self.assertEqual(self.invoke.call_count, 3)
+        self.assertNotIn("made-up evidence", json.dumps(job))
+        return job
+
+    def test_later_provider_delay_resumes_partial_without_second_repair(self):
+        waiting = self.delayed_after_abstention(s.routing.Deferred("busy"))
+        self.assertEqual(waiting["status"], "waiting")
+        job, post = self.run_review(
+            [[], []], parts=2, roles=("correctness", "regression"), resume=True
+        )
+        self.assertEqual(job["status"], "posted")
+        self.assertTrue(job["passes"][0]["cached"])
+        self.assertEqual(self.invoke.call_count, 5)
+        self.assertEqual(job["skipped"], waiting["skipped"])
+        self.assertEqual(len(job["evidence_failures"]), 1)
+        self.assertEqual(job["evidence_retry"], "unconfirmed")
+        self.assertFalse(job["complete"])
+        self.assertIn("unconfirmed citations", s.publish.pass_summary(job))
+        post.assert_called_once()
+
+    def test_abstention_survives_repeated_delays_and_parallel_resumption(self):
+        waiting = self.delayed_after_abstention(s.routing.Deferred("busy"))
+        self.config["pass_capacity"] = lambda: 2
+        roles = ("correctness", "regression")
+
+        def lost_poll():
+            raise s.PollUnavailable
+
+        job, post = self.run_review(
+            [], parts=2, guard=lost_poll, roles=roles, resume=True
+        )
+        self.assertEqual(job["status"], "queued")
+        self.assertEqual(job["citation_abstention"], waiting["citation_abstention"])
+        post.assert_not_called()
+        job, post = self.run_review([[], []], parts=2, roles=roles, resume=True)
+        self.assertEqual(job["status"], "posted")
+        self.assertEqual(job["skipped"], waiting["skipped"])
+        self.assertEqual(self.invoke.call_count, 5)
+        post.assert_called_once()
+
+    def test_poll_after_primary_abstention_never_resumes_as_clean(self):
+        job = self.delayed_after_abstention(s.PollUnavailable(), findings=False, primary=True)
+        self.assertEqual(job["status"], "queued")
+        job, post = self.run_review(
+            [[], []], parts=2, roles=("correctness", "regression"), resume=True
+        )
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(len(job["passes"]), 3)
+        self.assertEqual(job["skipped"][0]["role"], "correctness")
+        post.assert_not_called()
+
+    def test_resumed_abstention_preserves_spent_budget_and_coverage_gate(self):
+        self.delayed_after_abstention(s.PollUnavailable())
+        job, post = self.run_review(
+            [self.bad_quote(), [self.finding]], parts=2,
+            roles=("correctness", "regression"), resume=True,
+        )
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(self.invoke.call_count, 4)
+        post.assert_not_called()
+
+    def test_changed_revision_or_role_cannot_replay_abstention(self):
+        job = self.delayed_after_abstention(s.PollUnavailable())
+        for head, role, prefix in (
+            ("new", "regression", "patch"),
+            ("a", "resilience", "patch"),
+            ("a", "regression", "changed"),
+        ):
+            s.save(self.root / "job.json", dict(job, head=head))
+            stale, post = self.run_review(
+                [[], [], [], []], parts=2, roles=("correctness", role), resume=True, prefix=prefix
+            )
+            self.assertEqual(stale["status"], "incomplete")
+            self.assertEqual(self.invoke.call_count, 3)
+            post.assert_not_called()
 
     def test_failed_poll_does_not_requeue_without_the_evidence_requirement(self):
         def guard():
