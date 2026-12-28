@@ -28,6 +28,30 @@ class Discovery(unittest.TestCase):
             patch.object(s, "prs", return_value=[self.first])
         )
 
+    def test_idle_feedback_ignores_drain_capacity(self):
+        self.fetch.return_value = []
+        for drain in (False, True):
+            if drain:
+                (s.ROOT / "drain").touch()
+            with self.subTest(drain=drain), patch("outcomes.collect") as collect, patch(
+                "outcomes.refresh"
+            ) as refresh:
+                s.tick(self.config)
+                collect.assert_called_once_with(s.ROOT, self.config)
+                refresh.assert_called_once_with(s.ROOT, self.config)
+
+    def test_feedback_stays_out_of_busy_seed_and_paused_ticks(self):
+        (s.ROOT / "drain").touch()
+        with patch("outcomes.collect") as collect, patch("outcomes.refresh") as refresh:
+            with patch.object(s, "run_batch") as batch:
+                s.tick(self.config)
+                batch.assert_called_once()
+            s.tick(self.config, seed=True)
+            (s.ROOT / "paused").touch()
+            s.tick(self.config)
+            collect.assert_not_called()
+            refresh.assert_not_called()
+
     def test_between_calls_recheck_if_background_poll_has_not_advanced(self):
         latest = s.LatestPoll(s.discover(self.config))
         path = s.jobfile("widget", self.first)
