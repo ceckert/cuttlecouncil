@@ -446,6 +446,51 @@ esac
         )
         self.assertEqual(len(job["passes"]), job["chunks"] * len(job["plan"]["seats"]))
 
+    def test_automatic_sizing_reviews_large_patch_once_without_operator_retry(self):
+        self.commit(("change " + "x" * 82_000 + "\n") * 30, "wide.py")
+        job = self.run_pr()
+        self.assertEqual(job["status"], "clear")
+        self.assertTrue(job["complete"])
+        self.assertEqual(job["chunks"], 30)
+        self.assertNotIn("operator_retry", job)
+        self.assertNotIn("large_review", job)
+        self.assertEqual(
+            job["calls"]["reviewer"], job["chunks"] * len(job["plan"]["seats"])
+        )
+        calls = (self.root / "calls").read_text()
+        self.assertIn('"useG1Credits":false', calls)
+        self.assertNotIn('"useG1Credits":true', calls)
+        self.assertEqual(self.run_pr()["calls"], job["calls"])
+        self.assertEqual((self.root / "calls").read_text(), calls)
+
+    def test_automatic_sizing_keeps_full_scan_and_credential_holds(self):
+        self.commit(("change " + "x" * 90 + "\n") * 12000, "wide.py")
+        self.fake("gitleaks", "if grep -q '^diff --git'; then exit 1; fi")
+        self.assertEqual(self.run_pr()["status"], "security_hold")
+        self.fake("gitleaks", "cat >/dev/null")
+        self.commit("change", ".env.local")
+        held = self.run_pr()
+        self.assertEqual(held["status"], "security_hold")
+        self.assertEqual(held["security"]["path"], ".env.local")
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_automatic_sizing_rejects_too_many_chunks_below_byte_cap(self):
+        self.commit(("change " + "x" * 51_000 + "\n") * 37, "wide.py")
+        job = self.run_pr()
+        self.assertEqual(job["status"], "incomplete")
+        self.assertIn("36 chunks", job["error"])
+        self.assertEqual(job["calls"]["reviewer"], 0)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_automatic_sizing_hard_limit_stops_before_reviewer(self):
+        self.commit(("change " + "x" * 100 + "\n") * 28000, "wide.py")
+        job = self.run_pr()
+        self.assertEqual(job["status"], "incomplete")
+        self.assertIn("3,000,000", job["error"])
+        self.assertEqual(job["calls"]["reviewer"], 0)
+        self.assertEqual(self.run_pr()["updated"], job["updated"])
+        self.assertFalse((self.root / "calls").exists())
+
     def test_credential_filters(self):
         self.fake("gitleaks", "exit 1")
         self.assertIn("gitleaks", self.run_pr()["error"])

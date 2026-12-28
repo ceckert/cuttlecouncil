@@ -62,14 +62,30 @@ class Intervention(unittest.TestCase):
             self.assertNotIn("reef", action["handoff"])
         self.api.assert_not_called()
 
-    def test_only_explicit_size_retry_binds_larger_budget(self):
+    def test_automatic_sizing_in_both_planners_and_review_without_retry(self):
+        job = dict(self.job, status="running")
+        self.assert_worker_budget(job)
+        self.assertNotIn("operator_retry", job)
+
+    def test_automatic_sizing_hard_limits_recommend_splitting_without_retry(self):
+        for error in (s.r.WORKER_BYTE_ERROR, s.r.WORKER_FRAGMENT_ERROR):
+            job = dict(self.job, error=error)
+            s.save(self.path, job)
+            action = s.dashboard.intervention(job)
+            self.assertFalse(action["retry"])
+            self.assertIn("Split", action["advice"])
+            self.assertNotIn("Queued once", self.retry())
+        self.api.assert_not_called()
+
+    def test_legacy_size_retry_remains_revision_bound(self):
         self.assertNotIn("Queued once", s.retry_current(self.config, self.path.stem,
                                                         "100", large=True))
         self.api.assert_not_called()
         job = dict(self.job, error="oversized patch", calls=dict(reviewer=0))
         s.save(self.path, job)
         self.assertIn("Queued once", self.retry())
-        self.assertFalse(s.large_review(s.load(self.path)))
+        self.assertNotIn("large_review", s.load(self.path))
+        self.assertTrue(s.large_review(s.load(self.path)))
         s.save(self.path, job)
         self.assertIn("Queued once", s.retry_current(self.config, self.path.stem, "100",
                                                      large=True))
@@ -83,7 +99,9 @@ class Intervention(unittest.TestCase):
     def test_size_retry_reaches_planning_and_preparation_but_not_preview(self):
         s.save(self.path, dict(self.job, error="oversized patch"))
         s.retry_current(self.config, self.path.stem, "100", large=True)
-        job = s.load(self.path)
+        self.assert_worker_budget(s.load(self.path))
+
+    def assert_worker_budget(self, job):
         plan = dict(ci={})
         with (
             patch.object(s, "ensure_commits", return_value="f" * 40),
@@ -116,7 +134,9 @@ class Intervention(unittest.TestCase):
             if tamper:
                 s.save(request, dict(s.load(request), large=False))
             s.admit_retries(self.config, ({self.path}, {"reef": 1}))
-            self.assertEqual(s.large_review(s.load(self.path)), not tamper)
+            result = s.load(self.path)
+            self.assertEqual("large_review" in result, not tamper)
+            self.assertEqual(result["status"], "incomplete" if tamper else "queued")
 
     def test_rescan_only_filename_blocked_docs_without_review_or_receipt(self):
         held = dict(repo="reef", number=12, kind="review", head=self.sha,
@@ -142,7 +162,7 @@ class Intervention(unittest.TestCase):
         queued = s.load(self.path)
         self.assertNotIn("security", queued)
         self.assertNotIn("source_approval", queued)
-        self.assertFalse(s.large_review(queued))
+        self.assertNotIn("large_review", queued)
 
     def test_retry_preserves_budget_and_cannot_be_replayed(self):
         self.reviews[0].append(dict(user=dict(login="owner"), state="COMMENTED",

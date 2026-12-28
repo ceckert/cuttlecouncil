@@ -211,7 +211,7 @@ class Chunks(unittest.TestCase):
                     with self.assertRaisesRegex(r.Failure, "fragment limit"):
                         r.prepare("base", "head", ".")
 
-    def test_large_retry_has_separate_shared_ceiling(self):
+    def test_worker_has_separate_shared_ceiling(self):
         for reader in (planner.read_patch, r.read_patch):
             with patch.object(r, "git", side_effect=[b"file", b"a" * 3_000_000]):
                 self.assertEqual(len(reader("base", "head", large=True)[1]), 3_000_000)
@@ -219,7 +219,7 @@ class Chunks(unittest.TestCase):
                 with self.assertRaisesRegex(r.Failure, "oversized patch"):
                     reader("base", "head", large=True)
 
-    def test_large_retry_checks_every_fragment_before_returning(self):
+    def test_worker_checks_every_fragment_before_returning(self):
         for count in (36, 37):
             files = [
                 HEADER.replace("file", f"file{i}") + "@@ -0,0 +1 @@\n+" + "x" * 65_000 + "\n"

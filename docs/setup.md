@@ -303,11 +303,13 @@ The clipboard may sync across devices. Prompts contain the PR number, full commi
 
 For an incomplete or interrupted job, **Retry… → Queue once** asks for a new review of that head. This can use several subscription calls and publish on GitHub. A fresh review cannot validate the original failed citations. The extra evidence retry budget stays spent. When a batch is busy the supervisor saves your confirmation locally, once per revision. **Retry queued for verification** means you can close the app. The next batch checks that the job, settings, current author and commit still match. Drain mode can also check saved retries on a fresh poll during a busy batch. It drops stale requests, declines drafts, forks and already delivered heads, and keeps requests through a pause or temporary GitHub outage. `cuttlecouncil result my-app 42` reports `retry_pending: true` while a confirmation is waiting. Do not submit it again. Requeueing preserves normal scans, quota policy and cache checks. There is one menu retry per head. An existing receipt, a hold, a previous source approval or a delivery failure requires separate inspection. GitHub can change after a check, so the timer and publisher still apply their usual guards.
 
-### Retry a large patch
+### Automatic large reviews
 
-Use `cuttlecouncil result REPO NUMBER` to verify the head, job ID and update time. If the review stopped at the byte or fragment limit, choose between splitting the PR and running `cuttlecouncil retry-large JOB_ID UPDATED confirm`. Use this command **instead of** the ordinary retry. They share one retry per head.
+On the first attempt the supervisor accepts up to 3,000,000 raw patch bytes and 36 numbered chunks. This applies to both Jev and heuristic planning. No confirmation is needed and your one operator retry remains available for other eligible failures. The supervisor checks the full patch size even when a follow-up selects fewer files. It counts chunks after numbering the selected patch.
 
-The larger budget permits up to 3,000,000 raw bytes and 36 chunks for this retry. The normal limits remain 1,000,000 bytes and 12 chunks above 384,000 bytes. Each chunk can require multiple reviewer calls, so check your subscription allowance first. Scans, evidence checks, provider reserves, paid credit settings and posting rules stay in force. The supervisor checks the current author, head and existing receipts before admission. If the patch still exceeds a limit, split the PR.
+Large reviews can use several subscription calls per chunk. The usual provider reserves, scans, evidence checks and posting rules still apply. Automatic sizing does not enable paid credits. If either limit is exceeded, CC stops before reviewer dispatch. Split the PR and push a smaller revision. Retrying the same patch cannot raise these limits.
+
+The local `plan` preview keeps its 1,000,000-byte limit. Older jobs that already stopped at the old limits stay in history. For a still-open affected revision, check `cuttlecouncil result REPO NUMBER` and use the ordinary retry if eligible. Existing `retry-large` confirmations remain tied to the original job and settings.
 
 ## Local review evidence
 

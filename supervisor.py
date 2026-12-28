@@ -179,6 +179,10 @@ def wait_for_ci(job, config, ci):
 
 
 def large_review(job):
+    """Live reviews get the full budget without spending an operator retry."""
+    if "large_review" not in job:
+        return True
+    # Honor the revision binding of an existing explicit retry-large request.
     return (
         job.get("operator_retry") is True
         and job.get("large_review") == [job["base"], job["head"]]
