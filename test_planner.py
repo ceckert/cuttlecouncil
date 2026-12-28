@@ -12,6 +12,110 @@ import planner
 import services
 
 
+class Refresh(unittest.TestCase):
+    def setUp(self):
+        self.old = dict(
+            head="a" * 40,
+            plan=dict(ci=dict(checks=1, pending=1, failed=0, patch_percent=None)),
+        )
+        self.new = dict(self.old, head="b" * 40)
+        self.run = dict(
+            __typename="CheckRun", name="test", status="COMPLETED", conclusion="SUCCESS"
+        )
+
+        def node(job):
+            return dict(
+                oid=job["head"],
+                statusCheckRollup=dict(
+                    contexts=dict(
+                        pageInfo=dict(hasNextPage=False), nodes=[dict(self.run)]
+                    )
+                ),
+            )
+
+        self.repo = dict(
+            nameWithOwner="example/widget", old=node(self.old), new=node(self.new)
+        )
+        self.nodes = self.repo["new"]["statusCheckRollup"]["contexts"]["nodes"]
+        self.api = patch.object(
+            planner.publish, "_graphql", return_value=dict(repository=self.repo)
+        ).start()
+        self.addCleanup(patch.stopall)
+
+    def refresh(self):
+        return planner.refresh_pair("example/widget", self.old, self.new)
+
+    def test_one_read_exact_heads_and_receipt(self):
+        receipt = dict(
+            __typename="CheckRun",
+            name="CuttleCouncil receipt",
+            status="IN_PROGRESS",
+            externalId="cuttlecouncil:v1:" + self.new["head"],
+            checkSuite=dict(app=dict(databaseId=15368)),
+        )
+        self.nodes.append(receipt)
+        self.assertEqual(self.refresh(), "passed")
+        self.api.assert_called_once()
+        _, args, timeout = self.api.call_args.args
+        self.assertEqual(
+            args, dict(owner="example", name="widget", old="a" * 40, new="b" * 40)
+        )
+        self.assertEqual(timeout, 5)
+        receipt["externalId"] = "wrong"
+        self.assertEqual(self.refresh(), "pending")
+        receipt["externalId"] = "cuttlecouncil:v1:" + self.new["head"]
+        self.nodes.pop(0)
+        self.assertEqual(self.refresh(), "unavailable")
+
+    def test_missing_stale_failed_truncated_or_changed_coverage(self):
+        for run, expected in (
+            (dict(self.run, conclusion="CANCELLED"), "failed"),
+            (dict(self.run, conclusion="FAILURE"), "failed"),
+            (dict(self.run, conclusion="SKIPPED"), "unavailable"),
+            (dict(self.run, summary="Patch coverage: 35%"), "coverage_changed"),
+            (dict(self.run, status="IN_PROGRESS", conclusion=None), "pending"),
+            (dict(__typename="StatusContext", state="ERROR"), "failed"),
+            (dict(__typename="StatusContext", state="PENDING"), "pending"),
+            ({}, "unavailable"),
+        ):
+            with self.subTest(run=run):
+                self.nodes[:] = [run]
+                self.assertEqual(self.refresh(), expected)
+        self.nodes[:] = [self.run]
+        self.repo["old"]["statusCheckRollup"]["contexts"]["nodes"][0][
+            "conclusion"
+        ] = "FAILURE"
+        self.assertEqual(self.refresh(), "failed")
+        self.repo["old"]["oid"] = "f" * 40
+        self.assertEqual(self.refresh(), "unavailable")
+        self.repo["old"]["oid"] = self.old["head"]
+        self.repo["old"]["statusCheckRollup"]["contexts"]["pageInfo"][
+            "hasNextPage"
+        ] = True
+        self.assertEqual(self.refresh(), "unavailable")
+        self.api.side_effect = s.r.Failure("network")
+        self.assertEqual(self.refresh(), "unavailable")
+
+    def test_second_opportunity_only_after_progress_and_never_after_failure(self):
+        with patch.object(s.time, "monotonic", return_value=1) as clock:
+            lookup = s.RepeatChecks("example/widget", self.new)
+            self.nodes.append(dict(__typename="StatusContext", state="PENDING"))
+            self.assertFalse(lookup(self.old))
+            self.assertFalse(lookup(self.old))
+            self.api.assert_called_once()
+            clock.return_value += s.POLL_INTERVAL
+            self.nodes.pop()
+            self.assertTrue(lookup(self.old))
+            self.assertFalse(lookup(dict(self.old, head="f" * 40)))
+            self.assertEqual(self.api.call_count, 2)
+            self.nodes.append(dict(__typename="StatusContext", state="FAILURE"))
+            lookup = s.RepeatChecks("example/widget", self.new)
+            self.assertFalse(lookup(self.old))
+            clock.return_value += s.POLL_INTERVAL
+            self.assertFalse(lookup(self.old))
+            self.assertEqual(self.api.call_count, 3)
+
+
 class Triage(unittest.TestCase):
     def plan(self, stats, diff="", checks=()):
         return planner.assess(

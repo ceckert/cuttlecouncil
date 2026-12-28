@@ -92,6 +92,27 @@ class Reuse(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertIsNone(self.baseline(self.prior | changes, self.current))
 
+    def test_refresh_only_for_eligible_pending_panel(self):
+        self.current["plan"]["ci"]["pending"] = 1
+        refresh = unittest.mock.Mock(return_value=False)
+        with (
+            patch.object(s.followup, "previous", return_value=self.prior),
+            patch.object(s.r, "git", side_effect=[b"", b"changed.py\0"] * 2),
+        ):
+
+            def candidate():
+                return s.followup.reusable_baseline(
+                    None, self.config, self.current, refresh=refresh
+                )
+
+            self.assertIsNone(candidate())
+            refresh.assert_called_once_with(self.prior)
+            refresh.return_value = True
+            self.assertIsNotNone(candidate())
+            self.prior["skipped"] = ["unavailable"]
+            self.assertIsNone(candidate())
+            self.assertEqual(refresh.call_count, 2)
+
     def test_changed_plan_or_unhealthy_ci_forces_fresh_review(self):
         for field, value in (("checks", 0), ("failed", 1), ("pending", 1)):
             for target in ("old", "new"):

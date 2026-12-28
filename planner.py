@@ -30,19 +30,18 @@ ROLES = {
 }
 
 
+def receipt(c, head):
+    return (
+        head
+        and c.get("name") == "CuttleCouncil receipt"
+        and (c.get("app") or {}).get("id") == 15368
+        and c.get("external_id") == f"cuttlecouncil:v1:{head}"
+    )
+
+
 def summarize_checks(pages, head=None):
     # The supervisor must never wait on the check that waits for its receipt.
-    checks = [
-        c
-        for page in pages
-        for c in page["check_runs"]
-        if not (
-            head
-            and c.get("name") == "CuttleCouncil receipt"
-            and (c.get("app") or {}).get("id") == 15368
-            and c.get("external_id") == f"cuttlecouncil:v1:{head}"
-        )
-    ]
+    checks = [c for page in pages for c in page["check_runs"] if not receipt(c, head)]
     failed = sum(
         c.get("conclusion")
         in ("failure", "timed_out", "action_required", "cancelled", "startup_failure")
@@ -62,6 +61,100 @@ def summarize_checks(pages, head=None):
         pending=pending,
         patch_percent=min(coverage, default=None),
     )
+
+
+_FOLLOWUP_CHECKS = """
+query($owner:String!,$name:String!,$old:GitObjectID!,$new:GitObjectID!) {
+  repository(owner:$owner,name:$name) {
+    nameWithOwner
+    old:object(oid:$old) { ...results }
+    new:object(oid:$new) { ...results }
+  }
+}
+fragment results on Commit {
+  oid statusCheckRollup { contexts(first:100) {
+    pageInfo { hasNextPage }
+    nodes { __typename
+      ... on StatusContext { state }
+      ... on CheckRun {
+        name status conclusion externalId title summary checkSuite { app { databaseId } }
+      }
+    }
+  } }
+}
+"""
+
+
+def _refresh_state(node, record):
+    """Require a complete, successful rollup for exactly the planned revision."""
+    if node["oid"] != record["head"]:
+        return "unavailable"
+    connection = node["statusCheckRollup"]["contexts"]
+    if connection["pageInfo"]["hasNextPage"] is not False:
+        return "unavailable"
+    runs = []
+    pending = False
+    for entry in connection["nodes"]:
+        if entry["__typename"] == "StatusContext":
+            if entry["state"] == "PENDING":
+                pending = True
+            elif entry["state"] != "SUCCESS":
+                return "failed"
+            continue
+        if entry["__typename"] != "CheckRun":
+            return "unavailable"
+        app = (entry.get("checkSuite") or {}).get("app") or {}
+        run = dict(
+            name=entry["name"],
+            external_id=entry.get("externalId"),
+            app=dict(id=app.get("databaseId")),
+            output=dict(title=entry.get("title"), summary=entry.get("summary")),
+        )
+        if receipt(run, record["head"]):
+            continue
+        if entry["status"] != "COMPLETED":
+            pending = True
+        elif entry["conclusion"] not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            return "failed"
+        runs.append(dict(run, conclusion=entry.get("conclusion")))
+    if pending:
+        return "pending"
+    original = record["plan"]["ci"]
+    if len(runs) < original["checks"] or not any(
+        c["conclusion"] == "SUCCESS" for c in runs
+    ):
+        return "unavailable"
+    coverage = summarize_checks([dict(check_runs=runs)])["patch_percent"]
+    if coverage != original["patch_percent"] or (
+        coverage is not None and coverage < 80
+    ):
+        return "coverage_changed"
+    return "passed"
+
+
+def refresh_pair(slug, prior, job):
+    """One read for both commits. Never infer CI success from the feedback ledger."""
+    try:
+        owner, name = slug.split("/")
+        data = publish._graphql(
+            _FOLLOWUP_CHECKS,
+            dict(owner=owner, name=name, old=prior["head"], new=job["head"]),
+            5,
+        )
+        repo = data["repository"]
+        if repo["nameWithOwner"] != slug:
+            return "unavailable"
+        states = (_refresh_state(repo["old"], prior), _refresh_state(repo["new"], job))
+        return next(
+            (
+                s
+                for s in ("failed", "unavailable", "coverage_changed", "pending")
+                if s in states
+            ),
+            "passed",
+        )
+    except (r.Failure, OSError, KeyError, ValueError, TypeError, AttributeError):
+        return "unavailable"
 
 
 def ci(slug, head):

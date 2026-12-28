@@ -16,16 +16,7 @@ import judgments as j
 import publish
 
 FILE = "review-outcomes.json"
-CODES = {
-    "accepted",
-    "redirected",
-    "intentional",
-    "reopened",
-    "bug",
-    "feature",
-    "maintenance",
-    "tests",
-}
+CODES = j.SIGNALS
 DONE = ("clear", "findings", "posted")
 DAY = 86400
 
@@ -253,9 +244,14 @@ def metrics(job, row, decisions):
     c["pr_" + row.get("pr", "unknown")] += 1
     if row.get("decision"):
         c["decision_" + row["decision"]] += 1
-    for code in CODES:
-        if row.get(code):
-            c["agent_" + code] += 1
+    signals = {code for code in CODES if row.get(code)}
+    refresh = job.get("ci_refresh", {}).get("result")
+    if refresh in ("passed", "pending", "failed", "unavailable", "coverage_changed"):
+        c["ci_refresh_" + refresh] += 1
+        if refresh == "passed" and (
+            scope.get("mode") == "incremental" or job.get("reuse")
+        ):
+            c["focused_after_refresh"] += 1
     c["complete" if job.get("complete") else "partial"] += 1
     if scope.get("mode") == "incremental":
         c["incremental"] += 1
@@ -277,6 +273,12 @@ def metrics(job, row, decisions):
             and decisions[ident]["source"] == "verified_repro"
         ):
             c["verified_fixes"] += 1
+            submitted = decisions[ident].get("repair_signals")
+            if isinstance(submitted, list):
+                c["agent_repaired"] = 1
+                signals.update(CODES.intersection(submitted))
+    for code in signals:
+        c["agent_" + code] = 1
     if c["verified_fixes"]:
         c["heads_with_fix"] += 1
     return c

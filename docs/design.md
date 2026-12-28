@@ -60,7 +60,7 @@ Initial role assignments are distinct **within each chunk**. With one eligible p
 
 ## Follow-up scope
 
-Incremental review is opt-in. The supervisor requires a complete full baseline under the same local review code, repository and provider configuration. It checks the latest prior record, base tip, merge base and Git ancestry. Old or incomplete records, changed rules, higher review depth, a previous incremental pass, serious prior findings (P0/P1), removed assertions, pending or failing checks, and missing checks on code changes all require a full review.
+Incremental review is opt-in. The supervisor requires a complete full baseline under the same local review code, repository and provider configuration. It checks the latest prior record, base tip, merge base and Git ancestry. Old or incomplete records, changed rules, higher review depth, a previous incremental pass, serious prior findings (P0/P1), removed assertions, unresolved or failing checks, and missing checks on code changes all require a full review.
 
 High depth normally requires full review. One deterministic exception covers a small push inside a broad PR. Both plans must be broad and high with matching roles and focus, checks present with none pending or failed, no listed domain risk and no known patch coverage below 80%. The full baseline must be clear with fresh, verified passes and zero observations. A retry or approval exception disqualifies the path.
 
@@ -68,6 +68,10 @@ High depth normally requires full review. One deterministic exception covers a s
 * This rule preserves the whole-PR reviewer plan and can reduce chunks. Filename and text heuristics can miss connections to omitted files. The next push requires a new full baseline. Learned forecasts and agent signals do not authorize omissions.
 
 The comparison between heads only selects paths. The submitted patch comes from the current merge base so GitHub anchors stay valid. Changed paths and previously flagged paths must form a proper subset with unambiguous file headers and added lines. A missing path, gitlink or ambiguous selection falls back to full coverage. Earlier model prose never enters a new prompt. The entire original patch still passes the filename, size, binary and Gitleaks checks before any call. A receipt identifies the baseline, number of selected files and number with previous findings. A subsequent push gets a full review to avoid chains of narrower results.
+
+If a pending snapshot is the remaining CI obstacle, the live worker checks both immutable commits in a single GitHub GraphQL read with a five-second timeout. The original planning snapshots stay intact. Both commits require complete check lists, no check count reduction, a successful check run, no failures or unfinished checks and unchanged coverage evidence. Only the receipt matching the exact app and head is excluded. Unavailable data, more than 100 contexts on either commit, changed coverage or known coverage below 80% preserve full review.
+
+The worker continues immediately with fresh review work if CI is still running. During a multi-chunk review it can try once more at a later chunk after a poll interval has elapsed. Only remaining eligible clean panels can be reused. There is no extra grace period or classifier call. A preview stays conservative. The GitHub lookup uses commit IDs and the registered repository, never feedback signals or cached CI outcomes.
 
 ### Verified reuse on full reviews
 

@@ -184,6 +184,62 @@ esac
         self.commit("change more helpful text", "README.md")
         self.assertEqual(self.run_pr()["scope"]["mode"], "full")
 
+    def test_repeat_refreshes_both_pending_heads_without_another_model_plan(self):
+        self.config["incremental"] = True
+        self.fake(
+            "gh",
+            """case "$*" in
+          *check-runs*) printf 'HTTP/2.0 200 OK\\n\\n'; echo '{"check_runs":[{"conclusion":null}]}';;
+          *graphql*) cat "$HOME/resolved.json";;
+          *) cat "$HOME/pr.json";;
+        esac""",
+        )
+        self.commit("change prior", "prior.py")
+        self.commit("change unrelated", "unrelated.py")
+        first = self.run_pr()
+        self.commit("change revised")
+        current = self.git("rev-parse", "HEAD")
+
+        def commit(oid):
+            return dict(
+                oid=oid,
+                statusCheckRollup=dict(
+                    contexts=dict(
+                        pageInfo=dict(hasNextPage=False),
+                        nodes=[
+                            dict(
+                                __typename="CheckRun",
+                                name="tests",
+                                status="COMPLETED",
+                                conclusion="SUCCESS",
+                            )
+                        ],
+                    )
+                ),
+            )
+
+        data = dict(
+            repository=dict(
+                nameWithOwner="example/widget",
+                old=commit(first["head"]),
+                new=commit(current),
+            )
+        )
+        (self.root / "resolved.json").write_text(json.dumps(dict(data=data)))
+        second = self.run_pr()
+        self.assertEqual(second["scope"]["mode"], "incremental", second["scope"])
+        self.assertEqual(second["scope"]["selected_files"], 1)
+        self.assertEqual(second["plan"]["ci"]["pending"], 1)
+        self.assertEqual(second["ci_refresh"]["result"], "passed")
+        self.assertEqual(second["ci_refresh"]["attempts"], 1)
+        self.assertEqual(second["calls"]["jev"], 0)
+        self.assertEqual(
+            first,
+            json.loads(
+                (self.state / "jobs" / f"widget-1-{first['head']}.json").read_text()
+            ),
+        )
+
     def test_verified_reuse_of_clean_chunk(self):
         first = self.large_review()
         later = self.run_pr()

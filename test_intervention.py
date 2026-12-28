@@ -274,6 +274,8 @@ class Intervention(unittest.TestCase):
         snapshot = s.dashboard.snapshot(self.root, self.config)
         action = snapshot["history"][0]["action"]
         self.assertFalse(action["retry"])
+        self.assertIn("feedback signal", action["handoff"])
+        self.assertIn("feedback repair ID", action["handoff"])
         self.assertIn("regression tests", action["handoff"])
         self.assertIn("push normally", action["handoff"])
         self.assertNotIn("PRIVATE", action["handoff"])
