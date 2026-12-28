@@ -111,7 +111,7 @@ def record(path, job, status):
     save(path, job)
 
 
-def origin(directory):
+def github_origin(directory):
     url = r.git("remote", "get-url", "origin", cwd=directory).decode().strip()
     match = re.fullmatch(
         r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)",
@@ -120,7 +120,11 @@ def origin(directory):
     slug = match[1].removesuffix(".git") if match else ""
     if not SLUG.fullmatch(slug) or slug.split("/")[1] in (".", ".."):
         raise r.Failure("expected a GitHub SSH or HTTPS origin without credentials")
-    return slug
+    return slug, url
+
+
+def origin(directory):
+    return github_origin(directory)[0]
 
 
 class CommitFetchFailed(r.Failure):
@@ -128,13 +132,21 @@ class CommitFetchFailed(r.Failure):
 
 
 def ensure_commits(repo, base, head, directory):
-    if origin(directory) != repo:
+    slug, url = github_origin(directory)
+    if slug != repo:
         raise r.Failure("unexpected origin")
     try:
         r.rev(head, cwd=directory)
         r.rev(base, cwd=directory)
     except r.Failure:
-        # Fetch objects only. Do not check out a branch or change local tracking refs.
+        # Only this fetch can use the timer's agent. Never change the shared
+        # scanner/reviewer environment or save a socket path across logins.
+        env = dict(r.environment(), GIT_TERMINAL_PROMPT="0")
+        if url.startswith(("git@github.com:", "ssh://git@github.com/")):
+            agent = os.environ.get("SSH_AUTH_SOCK")
+            if agent:
+                env["SSH_AUTH_SOCK"] = agent
+        # Fetch objects from the URL just checked. Do not change tracking refs.
         try:
             r.run(
                 [
@@ -144,12 +156,12 @@ def ensure_commits(repo, base, head, directory):
                     "--no-write-fetch-head",
                     "--no-recurse-submodules",
                     "--no-auto-maintenance",
-                    "origin",
+                    url,
                     base,
                     head,
                 ],
                 cwd=directory,
-                env=dict(r.environment(), GIT_TERMINAL_PROMPT="0"),
+                env=env,
             )
         except r.Failure as exc:
             raise CommitFetchFailed("Git fetch failed") from exc

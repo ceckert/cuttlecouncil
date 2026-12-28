@@ -137,9 +137,71 @@ class Discovery(unittest.TestCase):
         poll.assert_not_called()
         self.assertEqual(s.load(s.jobfile("widget", self.first))["status"], "baseline")
 
+    def test_fetch_uses_the_existing_agent_only_for_verified_ssh_origins(self):
+        for url, uses_agent in (
+            ("git@github.com:example/widget.git", True),
+            ("ssh://git@github.com/example/widget", True),
+            ("https://github.com/example/widget.git", False),
+        ):
+            with (
+                self.subTest(url=url),
+                patch.dict(s.os.environ, {
+                    "SSH_AUTH_SOCK": "/tmp/example-agent.sock",
+                    "GIT_SSH_COMMAND": "unexpected",
+                    "GIT_ASKPASS": "unexpected",
+                    "GH_TOKEN": "unexpected",
+                }),
+                patch.object(s.r, "git", side_effect=[url.encode(), b"base\n"]),
+                patch.object(s.r, "rev", side_effect=s.r.Failure("missing")),
+                patch.object(s.r, "run") as fetch,
+            ):
+                self.assertEqual(
+                    s.ensure_commits("example/widget", "a" * 40, "b" * 40, s.ROOT),
+                    "base",
+                )
+                fetch.assert_called_once()
+                args = fetch.call_args.args[0]
+                self.assertEqual(args[:2], ["git", "fetch"])
+                self.assertIn("--no-recurse-submodules", args)
+                self.assertIn("--no-write-fetch-head", args)
+                self.assertEqual(args[-3:], [url, "a" * 40, "b" * 40])
+                env = fetch.call_args.kwargs["env"]
+                self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+                self.assertNotIn("GIT_SSH_COMMAND", env)
+                self.assertNotIn("GIT_ASKPASS", env)
+                self.assertNotIn("GH_TOKEN", env)
+                self.assertEqual(
+                    env.get("SSH_AUTH_SOCK"),
+                    "/tmp/example-agent.sock" if uses_agent else None,
+                )
+                self.assertNotIn("SSH_AUTH_SOCK", s.r.environment())
+
+    def test_no_agent_preserves_noninteractive_fetch(self):
+        with (
+            patch.dict(s.os.environ, {}, clear=True),
+            patch.object(s.r, "git", side_effect=[b"git@github.com:example/widget", b"base"]),
+            patch.object(s.r, "rev", side_effect=s.r.Failure("missing")),
+            patch.object(s.r, "run") as fetch,
+        ):
+            s.ensure_commits("example/widget", "a" * 40, "b" * 40, s.ROOT)
+            self.assertEqual(fetch.call_args.kwargs["env"], {"GIT_TERMINAL_PROMPT": "0"})
+
+    def test_reject_unexpected_remote_before_fetch(self):
+        for url in (b"git@github.com:other/widget", b"ssh://git@example.com/example/widget"):
+            with (
+                self.subTest(url=url),
+                patch.object(s.r, "git", return_value=url),
+                patch.object(s.r, "run") as fetch,
+                self.assertRaises(s.r.Failure),
+            ):
+                s.ensure_commits("example/widget", "a" * 40, "b" * 40, s.ROOT)
+            fetch.assert_not_called()
+
     def test_fetch_retry_requires_a_new_successful_poll_and_is_bounded(self):
         path = s.jobfile("widget", self.first)
-        with patch.object(s, "origin", return_value="example/widget"), patch.object(
+        with patch.object(
+            s, "github_origin", return_value=("example/widget", "git@github.com:example/widget")
+        ), patch.object(
             s.r, "rev", side_effect=s.r.Failure("missing")
         ), patch.object(
             s.r, "run", side_effect=s.r.Failure("git exited 128")
@@ -185,7 +247,9 @@ class Discovery(unittest.TestCase):
             self.assertEqual(s.load(path)["status"], "superseded")
 
     def test_wrong_origin_never_retries(self):
-        with patch.object(s, "origin", return_value="other/widget"), patch.object(
+        with patch.object(
+            s, "github_origin", return_value=("other/widget", "git@github.com:other/widget")
+        ), patch.object(
             s.r, "run"
         ) as fetch:
             s.tick(self.config)
