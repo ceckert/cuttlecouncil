@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Personal subscription CLI adapters. Python 3.12+, macOS/Linux."""
 
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -743,6 +745,99 @@ def scan_go_context(diff, paths, cwd):
     return masked.encode()
 
 
+FIXTURE_MASK = "[verified test fixture withheld]"
+WS_EXAMPLE = base64.b64encode(b"the sample nonce").decode("ascii")
+CHANNEL_RESPONSE = re.compile(
+    r'\+[ \t]*return \w+\(200, map\[string\]any\{"mattermostChannelId": "([a-z0-9]{26})"\}\), nil'
+)
+
+
+def fixture_pin(repo, path, row):
+    """A local owner pin binds the complete added row to one clone and path."""
+    identity = json.dumps([str(Path(repo).resolve()), path, row]).encode()
+    return (Path.home() / ".local/share/pr-supervisor/test-fixtures"
+            / hashlib.sha256(identity).hexdigest())
+
+
+def verified_fixture(rows, index, rule, paths, repo):
+    # Require an unambiguous ordinary test file entirely added or removed by Git.
+    header = next((i for i in range(index - 1, -1, -1)
+                   if rows[i].startswith("diff --git ")), None)
+    if header is None or index < header + 6:
+        return None
+    title, mode, objects, old, new, hunk = rows[header:header + 6]
+    row = rows[index]
+    path = new[6:] if row.startswith("+") else old[6:]
+    if path not in paths or title != f"diff --git a/{path} b/{path}":
+        return None
+    if (
+        rule == "generic-api-key"
+        and path.endswith((".spec.ts", ".test.ts"))
+        and mode == "deleted file mode 100644"
+        and re.fullmatch(r"index [a-f0-9]+\.\.0+", objects)
+        and old == "--- a/" + path and new == "+++ /dev/null"
+        and re.fullmatch(r"@@ -1(?:,[1-9][0-9]*)? \+0,0 @@", hunk)
+        and re.fullmatch(r'-[ \t]*"Sec-WebSocket-Key": "' + re.escape(WS_EXAMPLE) + r'",', row)
+    ):
+        return WS_EXAMPLE
+    if (
+        rule == "mattermost-access-token"
+        and path.endswith("_test.go")
+        and mode == "new file mode 100644"
+        and re.fullmatch(r"index 0+\.\.[a-f0-9]+", objects)
+        and old == "--- /dev/null" and new == "+++ b/" + path
+        and re.fullmatch(r"@@ -0,0 \+1(?:,[1-9][0-9]*)? @@", hunk)
+        and (match := CHANNEL_RESPONSE.fullmatch(row))
+        and repo is not None
+    ):
+        pin = fixture_pin(repo, path, row)
+        if (pin.is_file() and pin.resolve() == pin
+                and pin.stat().st_size == 0 and pin.stat().st_uid == os.getuid()):
+            return match[1]
+    return None
+
+
+def scan_test_fixture(diff, paths, repo, cwd):
+    """Only mask a single verified hit. Rescan the entire patch before selection."""
+    text = diff.decode()
+    try:
+        scan(text, cwd, paths=paths, require_end=True)
+        return diff
+    except SecurityHold as exc:
+        if exc.details.get("count") != 1:
+            raise
+        rows = text.split("\n")
+        index = exc.details["input_line"] - 1
+        value = verified_fixture(rows, index, exc.details["rule"], paths, repo)
+        if not value or text.count(value) != 1:
+            raise
+        rows[index] = rows[index][0] + FIXTURE_MASK
+        masked = "\n".join(rows)
+    scan(masked, cwd, paths=paths)
+    return masked.encode()
+
+
+def binary_deletions(diff):
+    """Accept only Git's metadata for removed regular blobs beside text hunks."""
+    deleted = set()
+    for block in re.split(rb"(?m)(?=^diff --git )", diff):
+        if not re.search(rb"(?m)^Binary files ", block):
+            continue
+        match = re.fullmatch(
+            rb"diff --git a/([\w./+-]+) b/\1\n"
+            rb"deleted file mode 100(?:644|755)\n"
+            rb"index [a-f0-9]+\.\.0+\n"
+            rb"Binary files a/\1 and /dev/null differ\n",
+            block,
+        )
+        if not match or match[1] in deleted:
+            raise Failure("binary patch")
+        deleted.add(match[1])
+    if deleted and not re.search(rb"(?m)^@@ -[0-9]", diff):
+        raise Failure("binary patch")
+    return {path.decode("ascii") for path in deleted}
+
+
 def read_patch(base, head, *, repo=None):
     paths = (
         git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
@@ -767,8 +862,16 @@ def read_patch(base, head, *, repo=None):
     )
     if len(diff) > MAX_PATCH_BYTES:
         raise Failure("oversized patch")
-    if not diff or re.search(rb"^Binary files ", diff, re.M):
+    if not diff:
         raise Failure("empty or binary patch")
+    if b"Binary files " in diff:
+        binary_deletions(diff)
+    if (
+        (WS_EXAMPLE.encode() in diff and any(p.endswith((".spec.ts", ".test.ts")) for p in paths))
+        or (b'"mattermostChannelId"' in diff and any(p.endswith("_test.go") for p in paths))
+    ):
+        with tempfile.TemporaryDirectory() as cwd:
+            diff = scan_test_fixture(diff, paths, repo, cwd)
     if any(p.split("/")[-1] == "go.sum" for p in paths):
         with tempfile.TemporaryDirectory() as cwd:
             diff = scan_go_context(diff, paths, cwd)
@@ -817,6 +920,8 @@ def prepare(
         note = ""
         if GO_SUM_MASK in patch:
             note = f"Do not cite go.sum rows marked {GO_SUM_MASK}.\n"
+        if FIXTURE_MASK in patch:
+            note += f"Do not cite or infer the contents of {FIXTURE_MASK}.\n"
         prompt = PROMPT + focus + note + scoped_checks(lines) + hint + "\n" + patch
         scan(prompt, cwd, paths=paths)
         prompts.append((prompt, lines))
@@ -1176,7 +1281,7 @@ def evidence_lines(patch, anchors):
     return {
         key: value
         for key, value in lines.items()
-        if not (
+        if value != FIXTURE_MASK and not (
             key[0] and key[0].split("/")[-1] == "go.sum" and MASKED_GO_ROW.fullmatch(value)
         )
     }
@@ -1392,7 +1497,7 @@ def number_patch(diff):
     return parts
 
 
-def scan(text, cwd, *, paths=(), timeout=30, go_rows=None, **details):
+def scan(text, cwd, *, paths=(), timeout=30, go_rows=None, require_end=False, **details):
     try:
         code, report = run(
             [
@@ -1427,6 +1532,7 @@ def scan(text, cwd, *, paths=(), timeout=30, go_rows=None, **details):
                     isinstance(rule, str)
                     and re.fullmatch(r"[a-z0-9-]{1,80}", rule)
                     and type(line) is int
+                    and (not require_end or type(hit.get("EndLine")) is int)
                     and hit.get("EndLine", line) == line
                     and 1 <= line <= text.count("\n") + 1
                 ):

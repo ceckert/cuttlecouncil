@@ -74,6 +74,7 @@ class Acknowledgment(unittest.TestCase):
         self.assertFalse(data["blocked"])
         row = data["history"][0]
         self.assertEqual(row["acknowledgment"], "github")
+        self.assertFalse(data["overrides"])
         self.assertEqual(row["status"], "incomplete")
         self.assertIn("Unconfirmed citations", row["detail"])
         self.assertTrue(row["action"]["retry"])
@@ -121,6 +122,22 @@ class Acknowledgment(unittest.TestCase):
         self.list_prs.side_effect = OSError("offline")
         s.discover(self.cfg)
         self.assertEqual(len(self.snapshot()["blocked"]), 1)
+
+    def test_override_list_survives_history_limit_and_tracks_current_head(self):
+        self.poll()
+        self.local()
+        for number in range(20, 36):
+            path = s.jobfile("reef", dict(self.pr, number=number))
+            s.save(path, dict(self.job, status="clear", number=number))
+        data = self.snapshot()
+        self.assertNotIn("reef #7", [j["label"] for j in data["history"]])
+        self.assertEqual([j["label"] for j in data["overrides"]], ["reef #7"])
+        self.assertEqual(data["overrides"][0]["acknowledgment"], "local")
+        self.local(restore=True)
+        self.assertFalse(self.snapshot()["overrides"])
+        self.local()
+        s.save(self.root / "health.json", dict(heads={"reef": {"7": "d" * 40}}))
+        self.assertFalse(self.snapshot()["overrides"])
 
     def test_local_acknowledgment_and_undo_leave_job_unchanged(self):
         self.review["state"] = "COMMENTED"
@@ -191,6 +208,7 @@ class Acknowledgment(unittest.TestCase):
         row = data["history"][0]
         self.assertEqual(row["status"], "security_hold")
         self.assertEqual(row["acknowledgment"], "waived")
+        self.assertEqual(data["overrides"], [row])
         self.assertIn("Waived", row["stage"])
         self.assertFalse(row["action"]["retry"])
         self.assertNotIn("PRIVATE", json.dumps(data))

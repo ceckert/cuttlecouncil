@@ -96,7 +96,7 @@ struct Snapshot: Decodable, Sendable {
     let paused: Bool
     let rows: [Row]
     let recent: [Job]
-    let jobs, holds, blocked, history: [Job]?
+    let jobs, holds, blocked, history, overrides: [Job]?
     var needsAttention: Bool { !(holds ?? []).isEmpty || !(blocked ?? []).isEmpty }
 }
 
@@ -126,6 +126,29 @@ final class StateModel: ObservableObject {
     @Published var busy = false
     @Published var notice: String?
     private let service = Supervisor()
+
+    func applyOverrides(_ choices: [OwnerOverride]) async {
+        guard !busy, !error, !choices.isEmpty else { return }
+        busy = true
+        var failed = [String]()
+        for (index, item) in choices.enumerated() {
+            notice = "Checking \(item.label) · \(index + 1) of \(choices.count)"
+            do {
+                let result = try await service.run(item.command, item.arguments)
+                let reply = String(decoding: result, as: UTF8.self)
+                let expected = item.command == "waive-hold" ? "Waived locally." : "Acknowledged locally."
+                if !reply.hasPrefix(expected) { failed.append(item.label) }
+            } catch {
+                failed.append(item.label)
+            }
+        }
+        let count = choices.count - failed.count
+        notice = failed.isEmpty
+            ? "Closed \(count) locally. Undo under Local overrides."
+            : "Closed \(count) locally. Couldn’t verify \(failed.count) including \(failed[0]). Check remaining alerts."
+        busy = false
+        await update()
+    }
 
     func acknowledge(_ action: Snapshot.Intervention, updated: Int, restore: Bool, waiver: Bool = false) async {
         guard !busy else { return }
@@ -381,9 +404,14 @@ private struct InterventionTools: View {
                     expanded.toggle()
                     if !expanded { confirming = false; preview = false; inspection = ""; diagnosis = ""; copied = false }
                 }
+                if !expanded, job.acknowledgment == "waived", action.waive == true {
+                    Button("Undo override") {
+                        Task { await model.acknowledge(action, updated: updated, restore: true, waiver: true) }
+                    }.disabled(model.busy || model.error)
+                }
                 if !expanded, action.acknowledge == true, job.acknowledgment != "github" {
                     let restore = job.acknowledgment == "local"
-                    Button(restore ? "Undo acknowledgment" : "Acknowledge this revision") {
+                    Button(restore ? "Undo override" : "Acknowledge this revision") {
                         Task { await model.acknowledge(action, updated: updated, restore: restore) }
                     }
                     .disabled(model.busy || model.error)
@@ -459,6 +487,128 @@ private struct InterventionTools: View {
         .controlSize(.small).font(.caption).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 9)
         .onDisappear { expanded = false; preview = false; confirming = false; inspection = ""; diagnosis = ""; copied = false }
+    }
+}
+
+struct OwnerOverride: Identifiable, Sendable {
+    let action: Snapshot.Intervention
+    let updated: Int
+    let label, reason, command: String
+    var id: String { "\(action.id):\(updated):\(command)" }
+    var arguments: [String] { [action.id, String(updated), "confirm"] }
+
+    init?(_ job: Snapshot.Job) {
+        guard job.acknowledgment == nil, let action = job.action, let updated = job.updated,
+              action.revision.count == 40, action.revision.allSatisfy({ "0123456789abcdef".contains($0) }),
+              action.id.hasSuffix("-" + action.revision) else { return nil }
+        switch job.status {
+        case "security_hold" where action.waive == true:
+            command = "waive-hold"
+        case "incomplete", "interrupted":
+            guard action.acknowledge == true else { return nil }
+            command = "acknowledge"
+        default:
+            return nil
+        }
+        self.action = action
+        self.updated = updated
+        label = job.label
+        reason = job.stage ?? job.status
+    }
+}
+
+private struct OverridePanel: View {
+    @EnvironmentObject var model: StateModel
+    let jobs: [Snapshot.Job]
+    @State private var selecting = false
+    @State private var selected = Set<String>()
+    @State private var confirming = false
+
+    var body: some View {
+        let eligible = jobs.compactMap(OwnerOverride.init)
+        let ids = Set(eligible.map(\.id))
+        let choices = eligible.filter { selected.contains($0.id) }
+        if !eligible.isEmpty {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Label("Owner override", systemImage: "shield.lefthalf.filled")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    if selecting {
+                        Button("Cancel") { reset() }
+                    } else {
+                        Button("Choose holds…") { selecting = true }
+                    }
+                }
+                if selecting {
+                    if !confirming {
+                        HStack {
+                            Button(selected == ids ? "Clear selection" : "Select all") {
+                                selected = selected == ids ? [] : ids
+                            }
+                            Spacer()
+                            Text("\(choices.count) of \(eligible.count) selected").foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(confirming ? choices : eligible) { item in
+                        let checked = Binding(get: { selected.contains(item.id) }, set: { on in
+                            if on { selected.insert(item.id) } else { selected.remove(item.id) }
+                        })
+                        HStack(alignment: .top, spacing: 6) {
+                            if confirming {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal)
+                            } else {
+                                Toggle(item.label, isOn: checked).toggleStyle(.checkbox).labelsHidden()
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: item.label).fontWeight(.semibold)
+                                Text(verbatim: item.reason).foregroundStyle(.secondary)
+                                Text(verbatim: String(item.action.revision.prefix(confirming ? 40 : 12)))
+                                    .font(.caption2.monospaced()).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .accessibilityElement(children: .contain)
+                    }
+                    if eligible.count < jobs.count {
+                        Text("Other alerts need individual inspection.").foregroundStyle(.secondary)
+                    }
+                    Text("Closes local alerts for these commits only. Reviews stay incomplete or withheld. No code is sent and no GitHub approval is posted.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        if confirming {
+                            Button("Back") { confirming = false }
+                            Spacer()
+                            Button(choices.count == 1 ? "Confirm override" : "Confirm \(choices.count) overrides") {
+                                reset()
+                                Task { await model.applyOverrides(choices) }
+                            }.buttonStyle(.borderedProminent).disabled(choices.isEmpty || choices.count != selected.count)
+                        } else {
+                            Button("Review selection…") { confirming = true }.disabled(choices.isEmpty)
+                        }
+                    }
+                } else {
+                    Text("Close one or more alerts locally for the current commits.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption).controlSize(.small).padding(10)
+            .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            .disabled(model.busy || model.error)
+            .onChange(of: ids) { _, current in
+                if !selected.isSubset(of: current) {
+                    selected.formIntersection(current)
+                    confirming = false
+                }
+            }
+            .onDisappear { reset() }
+        }
+    }
+
+    private func reset() {
+        selecting = false
+        confirming = false
+        selected.removeAll()
     }
 }
 
@@ -1007,10 +1157,19 @@ struct Panel: View {
                             if data.active == 0 && attention.isEmpty {
                                 Label("Queue empty", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                             }
+                            OverridePanel(jobs: attention)
+                            JobGroup(title: "Needs attention", jobs: attention)
                             JobGroup(title: "Running", jobs: running)
                             JobGroup(title: "Pending", jobs: waiting)
-                            JobGroup(title: "Needs attention", jobs: attention)
-                            JobGroup(title: "Recent", jobs: data.history ?? data.recent)
+                            if let overrides = data.overrides, !overrides.isEmpty {
+                                DisclosureGroup("Local overrides (\(overrides.count))") {
+                                    JobGroup(title: "Closed locally", jobs: overrides)
+                                }
+                            }
+                            let history = data.history ?? data.recent
+                            JobGroup(title: "Recent", jobs: history.filter {
+                                data.overrides == nil || !["local", "waived"].contains($0.acknowledgment ?? "")
+                            })
                         } else {
                             JobGroup(title: "Running", jobs: running, compact: true)
                             if !waiting.isEmpty || !attention.isEmpty {

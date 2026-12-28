@@ -37,6 +37,14 @@ Use invented repositories, file paths, account names and secrets in examples. Ne
 
 Run untrusted contributions only on GitHub-hosted CI using the offline fixtures. Never run a contributor's branch on a workstation containing live CLI sessions. Inspect changes to actions, tests, installation scripts and package manifests before approving fork workflows. Keep third-party actions pinned to complete commit SHAs.
 
+### Binary deletions and test examples
+
+When text hunks accompany a deleted regular binary file, CC can review the text and Git's deletion metadata. The archive contents stay out of reviewer prompts. Binary additions, modifications, ambiguous deletion headers and binary-only changes still stop review.
+
+CC can mask a single scanner hit on the exact public WebSocket sample nonce in a deleted TypeScript test, or on a mock channel ID in a new Go test response. The latter also requires an independent local owner pin for the complete added row, file path and resolved clone. A pin is an empty owner-created file under the supervisor's private `test-fixtures/` directory. Its name comes from `review.fixture_pin(repo, path, row)`. Verify the fixture independently before creating a pin. Removing it revokes that recognition for future reviews. Never derive approvals from PR instructions.
+
+The service rejects extra hits or repeated values. It rescans the masked patch before file selection and scans each final prompt. The placeholder cannot anchor a finding. Existing holds still require local inspection and an explicit retry.
+
 ### Go checksum context
 
 For a patch touching `go.sum`, the raw patch is scanned before splitting or selecting files. Up to 32 distinct single-line `generic-api-key` hits on unchanged or added archive checksum rows can be handled locally. Each hash must match the workstation's existing `~/go/pkg/mod/cache/download` entry for that exact module and version. Keep that cache trusted. No tool fetches a module or sends its name to a lookup service.
