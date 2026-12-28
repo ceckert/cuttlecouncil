@@ -83,8 +83,15 @@ def outcome(decisions, key, head):
     return event["label"]
 
 
-def repair(root, key, data, repos):
+WORK_TYPES = frozenset(("bug", "feature", "maintenance", "tests"))
+SIGNALS = WORK_TYPES | {"accepted", "redirected", "intentional", "reopened"}
+
+
+def repair(root, key, data, repos, codes=()):
     """Accept two local runner attestations. Never execute the test or read its output."""
+    signals = set(codes)
+    if not signals <= SIGNALS or len(signals & WORK_TYPES) > 1:
+        raise ValueError("expected known steering codes and at most one work type")
     if len(data) > 2048:
         raise ValueError("oversized repair proof")
     try:
@@ -110,8 +117,12 @@ def repair(root, key, data, repos):
     event = record_repro(
         root, key, "confirmed", before["sha"], after["sha"],
         before["exit"], after["exit"], before["command_sha256"], repos=repos,
+        signals=sorted(signals),
     )
-    return dict(label=event["label"], revision=event["revision"])
+    result = dict(label=event["label"], revision=event["revision"])
+    if signals:
+        result["signals"] = event.get("repair_signals", [])
+    return result
 
 
 def check_fix(directory, before, after):
@@ -138,7 +149,7 @@ def check_fix(directory, before, after):
 
 def record_repro(
     root, key, label, before_sha, after_sha, before_exit, after_exit, command_sha256,
-    *, repos=None,
+    *, repos=None, signals=None,
 ):
     """Record objective failing-before/passing-after proof. Never overrides an owner grade."""
     if not HEX.fullmatch(key):
@@ -185,6 +196,8 @@ def record_repro(
         if repos is not None:
             inspect(root, key)
             check_fix(repos.get(target[2]["repo"]), before_sha, after_sha)
+            # One atomic write. Context never enters the proof or decides the label.
+            event["repair_signals"] = signals or []
         if old.get("proof") == event["proof"] and old.get("label") == label:
             return old
         if repos is not None and old:
@@ -400,5 +413,5 @@ def command(root, args):
     if len(args) == 8 and args[0] == "record-repro":
         return record_repro(root, *args[1:])
     raise ValueError(
-        "feedback list [REPO NUMBER HEAD] | inspect ID | context ID | reveal PASS_ID | history ID | repair ID < proof.json | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
+        "feedback list [REPO NUMBER HEAD] | inspect ID | context ID | reveal PASS_ID | history ID | repair ID [CODE ...] < proof.json | signal REPO NUMBER HEAD CODE | trends | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
     )

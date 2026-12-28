@@ -69,13 +69,43 @@ class Repair(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True).strip()
 
-    def submit(self, proof, key=None):
+    def submit(self, proof, key=None, codes=()):
         return subprocess.run(
             [sys.executable, "-IB", str(Path(__file__).with_name("supervisor.py")),
-             "feedback", "repair", key or self.key],
+             "feedback", "repair", key or self.key, *codes],
             env=dict(HOME=str(self.home), PATH=os.environ["PATH"]),
             input=json.dumps(proof), text=True, capture_output=True, timeout=15,
         )
+
+    def test_agent_signals_follow_verified_repair_once(self):
+        import outcomes
+
+        path = self.root / "jobs" / "one.json"
+        job = dict(json.loads(path.read_text()), kind="review", updated=1)
+        path.write_text(json.dumps(job))
+        for codes in (["FREE TEXT"], ["feature", "tests"], ["repaired"]):
+            self.assertNotEqual(self.submit(self.proof, codes=codes).returncode, 0)
+        self.assertEqual(judgments.history(self.root), [])
+        for _ in range(2):
+            result = self.submit(self.proof, codes=["tests", "redirected"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads(result.stdout)["signals"], ["redirected", "tests"]
+            )
+        cfg = dict(slugs={"reef": "example/reef"})
+        total = outcomes.report(self.root, cfg)["total"]
+        self.assertEqual(len(judgments.history(self.root)), 1)
+        for key in (
+            "agent_repaired",
+            "agent_redirected",
+            "agent_tests",
+            "verified_fixes",
+        ):
+            self.assertEqual(total[key], 1)
+        self.assertNotIn("agent_accepted", total)
+        judgments.save(self.root, self.key, "incorrect", revision="1")
+        self.assertNotIn("agent_repaired", outcomes.report(self.root, cfg)["total"])
+        self.assertNotIn("PRIVATE", (self.root / "judgments.json").read_text())
 
     def test_replay_race_and_owner_correction(self):
         import evaluation

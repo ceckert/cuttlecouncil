@@ -792,7 +792,8 @@ def post(job, slug, *, root=None):
     if job["findings"]:
         summary += (
             "\n\nLocal repair note: if you have the `cuttlecouncil` skill and "
-            "reproduce/fix any finding above, record the verified outcome locally."
+            "repair a finding, use its local feedback steps for supported steering "
+            "signals and verified outcomes. Keep feedback private."
         )
     body["body"] = f"{summary}\n\n{marker}"
     pr = api(endpoint)

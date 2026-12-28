@@ -309,6 +309,34 @@ def abstention_key(slug, job, instructions, parts, index, seat):
     )
 
 
+class RepeatChecks:
+    """Refresh only otherwise eligible repeat work. Never sleep or run Jev again."""
+
+    def __init__(self, slug, job):
+        self.slug = slug
+        self.job = job
+        self.last = None
+        self.retry = False
+        self.job.pop("ci_refresh", None)
+
+    def __call__(self, prior):
+        info = self.job.setdefault("ci_refresh", dict(attempts=0))
+        if info["attempts"] and info["baseline"] != prior["head"]:
+            return False
+        if info["attempts"] and not self.ready():
+            return info["result"] == "passed"
+        result = planner.refresh_pair(self.slug, prior, self.job)
+        self.last = time.monotonic()
+        info.update(
+            baseline=prior["head"], attempts=info["attempts"] + 1, result=result
+        )
+        self.retry = result == "pending" and info["attempts"] == 1
+        return result == "passed"
+
+    def ready(self):
+        return self.retry and time.monotonic() - self.last >= POLL_INTERVAL
+
+
 def handle_pr(repo, job, config, guard=None, report=None):
     head = job["head"]
     calls = job.setdefault("calls", dict(reviewer=0, jev=0))
@@ -361,11 +389,12 @@ def handle_pr(repo, job, config, guard=None, report=None):
             return True
 
     prepared = None
+    refresh = RepeatChecks(config["slugs"][repo], job)
 
     def select(paths, raw):
         nonlocal prepared
         prepared = paths, raw
-        job["scope"], selected = followup.select(ROOT, config, job, paths, raw)
+        job["scope"], selected = followup.select(ROOT, config, job, paths, raw, refresh=refresh)
         return selected
 
     with tempfile.TemporaryDirectory() as cwd:
@@ -414,9 +443,13 @@ def handle_pr(repo, job, config, guard=None, report=None):
             ):
                 raise publish.UnverifiedEvidence("citation abstention no longer matches")
         baseline = None
-        if multi and b"Subproject commit " not in prepared[1]:
-            baseline = followup.reusable_baseline(ROOT, config, job)
+        allow_reuse = multi and b"Subproject commit " not in prepared[1]
         for index, (prompt, anchors) in enumerate(parts, 1):
+            if allow_reuse and (index == 1 or (baseline is None and refresh.ready())):
+                baseline = followup.reusable_baseline(ROOT, config, job, refresh=refresh)
+                # A structural mismatch cannot benefit from polling again.
+                if refresh.ready():
+                    refresh.retry = False
             seats = plan["seats"]
             context = hashlib.sha256(
                 (config["slugs"][repo] + "\0" + prompt).encode()
@@ -1823,9 +1856,10 @@ def main():
             result_data = outcomes.report(ROOT, config)
         elif len(args.values) == 5 and args.values[0] == "signal":
             result_data = outcomes.signal(ROOT, config, *args.values[1:])
-        elif len(args.values) == 2 and args.values[0] == "repair":
+        elif len(args.values) >= 2 and args.values[0] == "repair":
             result_data = judgments.repair(
-                ROOT, args.values[1], sys.stdin.buffer.read(2049), config["repos"]
+                ROOT, args.values[1], sys.stdin.buffer.read(2049), config["repos"],
+                codes=args.values[2:],
             )
         else:
             result_data = judgments.command(ROOT, args.values)

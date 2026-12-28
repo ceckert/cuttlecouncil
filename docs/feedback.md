@@ -96,6 +96,10 @@ printf '[%s,%s]\n' "$before_result" "$after_result" |
   cuttlecouncil feedback repair "$finding_id"
 ~~~
 
+Agents can append supported codes to the repair command, for example `feedback repair "$finding_id" tests redirected`. Supply at most one work type and only steering the user actually expressed. The [skill](../skills/cuttlecouncil/SKILL.md) lists accepted codes. Unsupported codes reject the submission. The original proof and its codes are saved together, and replay returns the saved codes when codes were requested. For late steering or work without a verified fix, use `feedback signal REPO NUMBER FULL_SHA CODE`. Never include prompts or PR text.
+
+In `feedback trends`, `agent_repaired` counts revisions with a currently verified submission from the updated repair command, even when the caller supplied no codes. It does not imply user approval. Each work or steering code counts once per reviewed revision across both commands. Withdrawing the proof removes its contribution. Standalone signals stay separate. No codes affect accuracy grades, reviewer selection or scope.
+
 Each variable contains one JSON object with the full commit `sha`, integer `exit` and lowercase `command_sha256` digest. Compute each digest independently from the identical test invocation. Use a targeted reproducer with unchanged inputs. The agent must establish that the failure is the relevant one and the committed fix resolves it. Exit codes alone cannot establish that.
 
 The command checks the original cached finding and reviewed SHA. It requires the same command digest, an ordinary test failure (1–123) followed by success (0), and a descendant commit with a different tree in the registered clone. It records one confirmed observation and returns the label and revision. An identical submission is idempotent. It cannot replace an owner decision or a different proof. A missing commit, unrelated history or missing original evidence leaves the finding ungraded.

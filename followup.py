@@ -67,12 +67,12 @@ def previous(root, job):
     return candidates[0] if candidates else None
 
 
-def usable(plan):
+def usable(plan, refresh=None):
     return (
         plan["depth"] in ("low", "medium")
         and (plan["ci"]["checks"] or not plan["code_files"])
         and not plan["ci"]["failed"]
-        and not plan["ci"]["pending"]
+        and (not plan["ci"]["pending"] or refresh is not None)
         and not plan["assertions_removed"]
     )
 
@@ -86,7 +86,7 @@ def finding_paths(prior):
     return paths
 
 
-def broad(plan):
+def broad(plan, refresh=None):
     ci = plan["ci"]
     return (
         plan["depth"] == "high"
@@ -95,15 +95,15 @@ def broad(plan):
         and not plan["assertions_removed"]
         and ci["checks"] > 0
         and not ci["failed"]
-        and not ci["pending"]
+        and (not ci["pending"] or refresh is not None)
         and (ci["patch_percent"] is None or ci["patch_percent"] >= 80)
     )
 
 
-def quiet_subset(config, job, prior, directory, paths, changed, full):
+def quiet_subset(config, job, prior, directory, paths, changed, full, refresh=None):
     """The only new live exception is a small non-production push after a quiet panel."""
     if (
-        not broad(prior["plan"])
+        not broad(prior["plan"], refresh)
         or prior["plan"]["seats"] != job["plan"]["seats"]
         or prior["focus"] != job["focus"]
         or prior["findings"]
@@ -204,7 +204,11 @@ def quiet_subset(config, job, prior, directory, paths, changed, full):
     }
 
 
-def select(root, config, job, paths, diff, *, preview=False):
+def pending(job, prior):
+    return any(record["plan"]["ci"]["pending"] for record in (job, prior))
+
+
+def select(root, config, job, paths, diff, *, preview=False, refresh=None):
     """Return safe-to-display metadata and the full or selected patch."""
     full = dict(mode="full", files=len(paths), full_bytes=len(diff))
 
@@ -213,8 +217,8 @@ def select(root, config, job, paths, diff, *, preview=False):
 
     if not config.get("incremental") and not preview:
         return fallback("disabled")
-    wide = broad(job["plan"])
-    if not wide and not usable(job["plan"]):
+    wide = broad(job["plan"], refresh)
+    if not wide and not usable(job["plan"], refresh):
         return fallback("risk, assertion removal or CI requires full review")
     if len(paths) < 2:
         return fallback("single file")
@@ -231,7 +235,7 @@ def select(root, config, job, paths, diff, *, preview=False):
             or not prior["chunks"]
             or prior["skipped"]
             or len(prior["reviewers"]) != prior["chunks"] * len(prior["plan"]["seats"])
-            or (not wide and not usable(prior["plan"]))
+            or (not wide and not usable(prior["plan"], refresh))
             or (prior["plan"]["depth"] == "low" and job["plan"]["depth"] == "medium")
             or any(f["severity"] in ("P0", "P1") for f in prior["findings"])
         ):
@@ -260,7 +264,9 @@ def select(root, config, job, paths, diff, *, preview=False):
         revisit = finding_paths(prior)
         keep = changed | revisit
         if wide:
-            keep = quiet_subset(config, job, prior, directory, paths, changed, full)
+            keep = quiet_subset(
+                config, job, prior, directory, paths, changed, full, refresh
+            )
             if not keep:
                 return fallback("broad review requires full coverage")
         if not changed or not keep < set(paths) or b"Subproject commit " in diff:
@@ -284,6 +290,8 @@ def select(root, config, job, paths, diff, *, preview=False):
             sections[path] = block
         if sections.keys() != set(paths):
             return fallback("unmatched file headers")
+        if pending(job, prior) and (refresh is None or not refresh(prior)):
+            return fallback("repeat checks still pending or not confirmed")
         subset = b"".join(section for path, section in sections.items() if path in keep)
         result = dict(
             full,
@@ -334,7 +342,7 @@ def valid_reuse(prior):
     )
 
 
-def compatible_panel(config, job, prior):
+def compatible_panel(config, job, prior, *, recheck=False):
     """Shared minimum requirements before comparing plans and Git objects."""
     if not prior or prior["status"] not in ("clear", "posted", "findings"):
         return False
@@ -344,7 +352,7 @@ def compatible_panel(config, job, prior):
             record["scope"]["mode"] != "full"
             or not ci["checks"]
             or ci["failed"]
-            or ci["pending"]
+            or (ci["pending"] and not recheck)
             or record["plan"]["assertions_removed"]
             or not re.fullmatch("[0-9a-f]{40}", record["head"])
             or {
@@ -401,7 +409,7 @@ def compatible_panel(config, job, prior):
     return True
 
 
-def reusable_baseline(root, config, job):
+def reusable_baseline(root, config, job, *, refresh=None):
     """A full, current, successful panel is the only source of extra hits."""
     if (
         not config.get("incremental")
@@ -411,9 +419,14 @@ def reusable_baseline(root, config, job):
         return None
     try:
         prior = previous(root, job)
-        if not compatible_panel(config, job, prior) or (
-            chunk_plan(prior["plan"]) != chunk_plan(job["plan"])
-        ):
+        if not compatible_panel(config, job, prior, recheck=refresh is not None):
+            return None
+
+        def comparable(record):
+            plan = chunk_plan(record["plan"])
+            return dict(plan, ci=dict(plan["ci"], pending=0))
+
+        if comparable(prior) != comparable(job):
             return None
         directory = config["repos"][job["repo"]]
         old, new = prior["head"], job["head"]
@@ -432,6 +445,8 @@ def reusable_baseline(root, config, job):
         changed = set(names.decode().split("\0")) - {""}
         revisit = finding_paths(prior)
         if changed:
+            if pending(job, prior) and (refresh is None or not refresh(prior)):
+                return None
             return prior, changed | revisit
     except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
