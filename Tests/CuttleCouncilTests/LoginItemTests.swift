@@ -103,11 +103,42 @@ final class LoginItemTests: XCTestCase {
         let defaults = isolatedDefaults()
         XCTAssertNil(LoginItem(service: nil, defaults: defaults).status)
         let service = FakeService()
-        service.status = .notFound
-        _ = LoginItem(service: service, defaults: defaults)
-        XCTAssertEqual(service.registrations, 0)
-        service.status = .notRegistered
         _ = LoginItem(service: service, defaults: defaults)
         XCTAssertEqual(service.registrations, 1)
+    }
+
+    @MainActor
+    func testMissingRecordRegistersOnceAndRespectsRemoval() async {
+        let defaults = isolatedDefaults()
+        let service = FakeService()
+        service.status = .notFound
+        let item = LoginItem(service: service, defaults: defaults)
+        XCTAssertEqual(item.status, .enabled)
+        XCTAssertEqual(service.registrations, 1)
+        item.setEnabled(false)
+        service.status = .notFound
+        let reopened = LoginItem(service: service, defaults: defaults)
+        XCTAssertEqual(reopened.status, .notFound)
+        XCTAssertEqual(service.registrations, 1)
+        reopened.setEnabled(true)
+        XCTAssertEqual(reopened.status, .enabled)
+        XCTAssertEqual(service.registrations, 2)
+    }
+
+    @MainActor
+    func testMissingRecordFailureRequiresManualRetry() async {
+        let defaults = isolatedDefaults()
+        let service = FakeService()
+        service.status = .notFound
+        service.fail = true
+        let item = LoginItem(service: service, defaults: defaults)
+        XCTAssertNotNil(item.error)
+        service.fail = false
+        let reopened = LoginItem(service: service, defaults: defaults)
+        XCTAssertEqual(service.registrations, 1)
+        XCTAssertEqual(reopened.status, .notFound)
+        reopened.setEnabled(true)
+        XCTAssertEqual(reopened.status, .enabled)
+        XCTAssertNil(reopened.error)
     }
 }

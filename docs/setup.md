@@ -163,7 +163,7 @@ open ~/Applications/CuttleCouncil.app
 
 Look for the eyes icon or an alert bubble in the menu bar. Click it for balances, recent PR links and pause/resume.
 
-The first time you open this version from `~/Applications/CuttleCouncil.app` or `/Applications/CuttleCouncil.app`, it registers the menu bar app to open at login. Use **ⓘ → Open at Login** to change this. If macOS requires approval, choose **Open Login Items** and allow CuttleCouncil in System Settings. Later launches and upgrades respect your choice. Running a build from the checkout leaves Login Items alone.
+The first time you open this version from `~/Applications/CuttleCouncil.app` or `/Applications/CuttleCouncil.app`, it asks macOS to open the menu bar app at login. If registration fails, retry from **ⓘ → Enable Open at Login**. Use **ⓘ → Open at Login** to change this. If macOS requires approval, choose **Open Login Items** and allow CuttleCouncil in System Settings. Later launches and upgrades respect your choice. Running a build from the checkout leaves Login Items alone.
 
 Quitting closes the UI for this session. The review timer runs separately. The build uses a local ad hoc signature. There is no downloaded binary or Apple account requirement. Quit the app before replacing it.
 

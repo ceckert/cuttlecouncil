@@ -1,3 +1,4 @@
+import OSLog
 import ServiceManagement
 import SwiftUI
 
@@ -35,9 +36,11 @@ final class LoginItem: ObservableObject {
         // macOS also reports notRegistered after removal in System Settings.
         // Apply the default once per user, never on every launch or update.
         let key = "didConfigureLoginItem"
-        guard status != .notFound, !defaults.bool(forKey: key) else { return }
+        guard !defaults.bool(forKey: key) else { return }
+        // A fresh main app can have no login record yet. Try only once,
+        // including on failure, so later removals and denials are respected.
         defaults.set(true, forKey: key)
-        if status == .notRegistered { setEnabled(true) }
+        if status == .notFound || status == .notRegistered { setEnabled(true) }
     }
 
     func refresh() {
@@ -53,7 +56,7 @@ final class LoginItem: ObservableObject {
         refresh()
         error = nil
         do {
-            if enabled && status == .notRegistered {
+            if enabled && (status == .notRegistered || status == .notFound) {
                 try service.register()
             } else if !enabled && (status == .enabled || status == .requiresApproval) {
                 try service.unregister()
@@ -61,7 +64,10 @@ final class LoginItem: ObservableObject {
         } catch {
             self.error = "Couldn’t change Open at Login. Check Login Items in System Settings."
         }
-        status = service.status
+        let result = service.status
+        status = result
+        let log = Logger(subsystem: "io.github.ceckert.cuttlecouncil", category: "LoginItem")
+        log.notice("Open at Login enabled=\(result == .enabled, privacy: .public) needsApproval=\(result == .requiresApproval, privacy: .public)")
     }
 }
 
@@ -79,7 +85,8 @@ struct LoginItemControl: View {
                     Button("Remove Login Item") { item.setEnabled(false) }
                 }
             } else if item.status == .notFound {
-                Text("macOS couldn’t find this login item. Check the installed app in Applications.")
+                Text("macOS has no login item for this app.")
+                Button("Enable Open at Login") { item.setEnabled(true) }
             } else {
                 Toggle("Open at Login", isOn: Binding(
                     get: { item.status == .enabled },
