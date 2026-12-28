@@ -154,12 +154,12 @@ class Chunks(unittest.TestCase):
             scan.assert_not_called()
 
     def test_large_patch_full_scan_and_all_anchors(self):
-        rows = [f"+row {i} " + "🦑" * 24 + "\n" for i in range(4100)]
+        rows = [f"+row {i} " + "🦑" * 24 + "\n" for i in range(8000)]
         diff = HEADER + f"@@ -0,0 +1,{len(rows)} @@\n" + "".join(rows)
         raw = diff.encode()
-        self.assertGreater(len(raw), 384_000)
-        self.assertLess(len(raw), 768_000)
-        with patch.object(r, "git", side_effect=[b"4100\t0\tfile\0", raw]):
+        self.assertGreater(len(raw), 768_000)
+        self.assertLess(len(raw), 1_000_000)
+        with patch.object(r, "git", side_effect=[b"8000\t0\tfile\0", raw]):
             self.assertEqual(planner.read_patch("base", "head")[1], diff)
         with patch.object(r, "git", side_effect=[b"file\0", raw]), patch.object(
             r, "scan"
@@ -213,9 +213,9 @@ class Chunks(unittest.TestCase):
 
     def test_raw_byte_boundary_shared_by_planner_and_review(self):
         for reader in (planner.read_patch, r.read_patch):
-            with patch.object(r, "git", side_effect=[b"file", b"a" * 768_000]):
-                self.assertEqual(len(reader("base", "head")[1]), 768_000)
-            with patch.object(r, "git", side_effect=[b"file", b"a" * 768_001]):
+            with patch.object(r, "git", side_effect=[b"file", b"a" * 1_000_000]):
+                self.assertEqual(len(reader("base", "head")[1]), 1_000_000)
+            with patch.object(r, "git", side_effect=[b"file", b"a" * 1_000_001]):
                 with self.assertRaisesRegex(r.Failure, "oversized patch"):
                     reader("base", "head")
 

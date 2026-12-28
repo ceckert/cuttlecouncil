@@ -307,7 +307,11 @@ class UnverifiedEvidence(r.Failure):
 
     def check_replacement(self, findings):
         if not self.locations.issubset({(f["path"], f["line"]) for f in findings}):
-            raise UnverifiedEvidence("retry did not confirm all cited lines")
+            raise UnconfirmedCitation("retry did not confirm all cited lines", self.locations)
+
+
+class UnconfirmedCitation(UnverifiedEvidence):
+    """A well-formed independent answer omitted at least one target."""
 
 
 def verify_evidence(findings, lines):
@@ -385,11 +389,14 @@ def pass_summary(job):
     done = len(job["reviewers"])
     total = done + len(skipped)
     # Only fixed vocabulary may cross the publication boundary.
-    names = {"regression": "regression", "resilience": "resilience"}
+    names = {k: k for k in ("correctness", "regression", "resilience")}
     roles = sorted({names.get(item.get("role"), "extra") for item in skipped})
-    return (
-        f"Partial review · {done}/{total} passes completed · skipped {', '.join(roles)}"
-    )
+    if any(item.get("reason") == "unconfirmed citations" for item in skipped):
+        return (
+            f"Partial review · {done}/{total} passes completed · "
+            f"incomplete {', '.join(roles)} · unconfirmed citations withheld"
+        )
+    return f"Partial review · {done}/{total} passes completed · skipped {', '.join(roles)}"
 
 
 def prior_receipts(pages, author):

@@ -24,6 +24,7 @@ class Evidence(unittest.TestCase):
                 s.routing, "snapshot", return_value=dict(weight=1, reason="ready")
             )
         )
+        self.scan = stack.enter_context(patch.object(s.r, "scan"))
         self.invoke = stack.enter_context(patch.object(s.r, "invoke"))
         self.config = dict(
             providers=s.DEFAULTS,
@@ -250,7 +251,8 @@ class Evidence(unittest.TestCase):
         self.assertEqual(len({c[0] for c in calls[:3]}), 3)
         first = next(c for c in calls[:3] if "correctness" in c[1])
         self.assertNotEqual(first[0], calls[-1][0])
-        self.assertEqual(first[1], calls[-1][1])
+        self.assertNotEqual(first[1], calls[-1][1])
+        self.assertIn(self.quote, calls[-1][1])
         return job, post
 
     def test_full_panel_can_independently_recover_a_citation(self):
@@ -290,10 +292,16 @@ class Evidence(unittest.TestCase):
         job, post = self.run_review([self.bad_quote(), [self.finding]])
         first, second = [call.args for call in self.invoke.call_args_list]
         self.assertNotEqual(first[0], second[0])
-        self.assertEqual(first[2], second[2])
-        self.assertEqual(job["repair_shadow"]["targets"], 1)
-        self.assertTrue(job["repair_shadow"]["compatible"])
-        self.assertEqual(job["repair_shadow"]["original_bytes"], len(first[2].encode()))
+        self.assertNotEqual(first[2], second[2])
+        self.assertIn(self.quote, second[2])
+        self.assertNotIn("return 0", second[2])
+        self.assertNotIn("made-up evidence", second[2])
+        self.scan.assert_called_once()
+        self.assertEqual(self.scan.call_args.args[0], second[2])
+        self.assertFalse(list(self.root.glob("*.review.json")))
+        self.assertEqual(job["citation_repair"]["targets"], 1)
+        self.assertTrue(job["citation_repair"]["attempted"])
+        self.assertEqual(job["citation_repair"]["original_bytes"], len(first[2].encode()))
         self.assertEqual(job["status"], "posted")
         self.assertEqual(job["evidence_retry"], "verified")
         self.assertEqual(job["reviewers"][0].split(":")[0], second[0])
@@ -360,6 +368,57 @@ class Evidence(unittest.TestCase):
             self.assertEqual(s.load(path)["status"], "posted")
             self.assertEqual(self.invoke.call_count, 2)
             post.assert_called_once()
+
+    def test_scan_failure_prevents_focused_dispatch(self):
+        self.scan.side_effect = s.r.SecurityHold("unavailable")
+        job, post = self.run_review([self.bad_quote(), [self.finding]])
+        self.assertEqual(job["status"], "security_hold")
+        self.invoke.assert_called_once()
+        post.assert_not_called()
+
+    def test_partial_keeps_verified_claim_and_reviews_remaining_chunks(self):
+        self.config["pass_capacity"] = lambda: 1
+        job, post = self.run_review(
+            [[self.finding], self.bad_quote(), [], [], []],
+            roles=("correctness", "regression"), parts=2,
+        )
+        self.assertEqual(self.invoke.call_count, 5)
+        self.assertEqual(job["status"], "posted")
+        self.assertFalse(job["complete"])
+        self.assertEqual(job["evidence_retry"], "unconfirmed")
+        self.assertEqual(len(job["passes"]), 3)
+        self.assertEqual(len(job["findings"]), 1)
+        self.assertEqual(job["skipped"][0]["chunk"], 1)
+        self.assertIn("unconfirmed", s.publish.pass_summary(job))
+        self.assertIn("3/4", s.publish.pass_summary(job))
+        self.assertNotIn("made-up evidence", json.dumps(job))
+        post.assert_called_once()
+
+    def test_unconfirmed_primary_needs_verified_sibling_and_partial_label(self):
+        self.config["pass_capacity"] = lambda: 1
+        job, post = self.run_review(
+            [self.bad_quote(), [], [self.finding]], roles=("correctness", "resilience")
+        )
+        self.assertFalse(job["complete"])
+        self.assertEqual(job["status"], "posted")
+        self.assertEqual(len(job["findings"]), 1)
+        self.assertEqual(job["passes"][0]["role"], "resilience")
+        self.assertIn("incomplete correctness", s.publish.pass_summary(job))
+        post.assert_called_once()
+
+    def test_recovery_rejects_extra_claim_even_with_all_required_lines(self):
+        other = self.finding | dict(path="b.py", evidence="return 0")
+        job, post = self.run_review([self.bad_quote(), [self.finding, other]])
+        self.assertEqual(job["status"], "incomplete")
+        self.assertFalse(list(self.root.glob("*.review.json")))
+        post.assert_not_called()
+
+    def test_no_verified_coverage_for_one_chunk_keeps_findings_local(self):
+        job, post = self.run_review([[self.finding], self.bad_quote(), []], parts=2)
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(len(job["findings"]), 1)
+        self.assertFalse(job["complete"])
+        post.assert_not_called()
 
     def test_unconfirmed_sibling_replacement_still_blocks_publication(self):
         self.config["pass_capacity"] = lambda: 1

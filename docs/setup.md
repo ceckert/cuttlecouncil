@@ -287,7 +287,7 @@ Run `cuttlecouncil drain on` to overlap one extra job's preparation and delivery
 
 When a single revision has several planned roles, the supervisor can run up to three independent passes on the same chunk at once. Each has a separate temporary directory. The Jobs view shows the most recent activity. CLI time adds up the calls and can exceed wall time. As more PRs become active, subsequent chunks use one pass at a time to share capacity across revisions.
 
-There is still only one live call per provider family across the batch. Primary passes require distinct providers, including cached responses. If unused families are unavailable, a different eligible reviewer already assigned to the chunk can verify a failed citation. One evidence retry is shared across the entire head. A failed validation blocks publication. Findings are combined in plan order after all passes settle.
+There is still only one live call per provider family across the batch. Primary passes require distinct providers, including cached responses. If unused families are unavailable, a different eligible reviewer already assigned to the chunk can verify a failed citation. One evidence retry is shared across the entire head. An independent abstention can produce a labeled partial report only when every chunk has verified coverage and other passes supplied verified findings. Invalid locations and failed scans still stop the review. Findings are combined in plan order after all passes settle.
 
 ### Daily triage in the Mac app
 

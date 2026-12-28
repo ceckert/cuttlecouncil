@@ -280,9 +280,44 @@ class Shadow(unittest.TestCase):
         dispute = s.publish.UnverifiedEvidence("private", [("x", 1)])
         lines = {("x", 1): "return first"}
         timing = {}
-        shadow.measure_repair(timing, "a" * 4000, lines, dispute)
-        shadow.compare_repair(timing, lines, dispute, [])
-        self.assertFalse(timing["repair_shadow"]["compatible"])
-        self.assertLess(timing["repair_shadow"]["focused_bytes"], 4000)
-        shadow.measure_repair(timing, "a" * 4000, {("x", 1): "x" * 10000}, dispute)
-        self.assertEqual(timing["repair_shadow"], dict(unavailable=True))
+        with patch.object(s.r, "scan") as scan:
+            prompt = shadow.prepare_repair(timing, "a" * 4000, lines, dispute, ".")
+            scan.assert_called_once_with(prompt, ".")
+            self.assertLess(timing["citation_repair"]["focused_bytes"], 4000)
+            with self.assertRaises(s.publish.UnconfirmedCitation):
+                shadow.check_repair(lines, dispute, [])
+            fallback = shadow.prepare_repair(
+                timing, "original", {("x", 1): "x" * 10000}, dispute, "."
+            )
+            self.assertEqual(fallback, "original")
+            self.assertEqual(timing["citation_repair"], dict(unavailable=True))
+
+    def test_report_separates_focused_attempts_from_legacy_simulations(self):
+        first = dict(
+            self.old,
+            updated=1,
+            calls=dict(reviewer=2),
+            evidence_retry="verified",
+            repair_shadow=dict(
+                targets=1, original_bytes=6000, focused_bytes=2000, compatible=True
+            ),
+        )
+        second = dict(
+            first,
+            number=2,
+            evidence_retry="unconfirmed",
+            complete=False,
+            skipped=[dict(reason="unconfirmed citations")],
+            status="posted",
+            citation_repair=dict(
+                targets=2, original_bytes=8000, focused_bytes=2500, attempted=True
+            ),
+        )
+        with patch.object(shadow.judgments, "records", return_value=[first, second]):
+            report = shadow.report(self.root, self.config, 2, s.verified_panel)
+        stats = report["citation_repair"]
+        self.assertEqual(stats["measured"], 2)
+        self.assertEqual(stats["focused_attempts"], 1)
+        self.assertEqual(stats["focused_verified"], 0)
+        self.assertEqual(stats["partial_reports"], 1)
+        self.assertEqual(stats["compatible_answers"], 1)

@@ -399,7 +399,8 @@ def wait_for_cooldown(root, state, signals, digest, eligible):
 
 
 def reserve(
-    config, root, pool, cwd, save, digest, preferred, anchors, notify, bucket, claimed
+    config, root, pool, cwd, save, digest, preferred, anchors, notify, bucket, claimed,
+    *, allow_cache=True,
 ):
     file = root / "routing.json"
     cache = root / (digest + ".review.json")
@@ -411,7 +412,7 @@ def reserve(
             eligible = [p for p in pool if p.partition(":")[0] not in claimed]
             if not eligible:
                 raise Deferred("no distinct provider available")
-            if cache.exists():
+            if allow_cache and cache.exists():
                 cached = read_state(cache)
                 # A verified cache entry is bound to the full prompt and scope.
                 if cached["provider"] in eligible and (
@@ -516,6 +517,7 @@ def dispatch(
                 notify,
                 latency_bucket(effort, len(prompt.encode())),
                 claimed,
+                allow_cache=recovery is None,
             )
         except Deferred:
             # The unclaimed alternatives may all be on hold. A sibling
@@ -538,8 +540,6 @@ def dispatch(
         if cached is not None:
             if trace is not None:
                 trace.update(digest=digest, cached=True)
-            if recovery:
-                recovery.check_replacement(cached["findings"])
             return cached
         provider = selected.partition(":")[0]
         response = None
@@ -578,7 +578,10 @@ def dispatch(
                 raise
             if not claim_evidence_retry():
                 raise
-            replanning.measure_repair(timing, prompt, anchors, exc)
+            prompt = replanning.prepare_repair(timing, prompt, anchors, exc, cwd)
+            # A narrow answer never satisfies a future full review, even on
+            # the same revision. Keep separate provider exclusions and metrics.
+            digest = prompt_digest("citation:" + digest, effort, prompt)
             recovery = exc
         except Deferred:
             if recovery:
@@ -630,18 +633,17 @@ def attempt(
     metadata = {}
     failure = None
     try:
+        if recovery and timing is not None and "focused_bytes" in timing.get("citation_repair", {}):
+            timing["citation_repair"]["attempted"] = True
         result = r.invoke(provider, model, prompt, cwd, on_event, metadata, effort)
         if anchors is not None:
             validating = True
-            if isinstance(anchors, dict):
-                if recovery:
-                    replanning.compare_repair(timing, anchors, recovery, result)
-                publish.verify_evidence(result, anchors)
-            # Retain independently validated observations before collapsing
-            # multiple comments on one line for GitHub.
-            result = publish.validate(result, anchors, unique=False)
             if recovery:
-                recovery.check_replacement(result)
+                result = replanning.check_repair(anchors, recovery, result)
+            else:
+                if isinstance(anchors, dict):
+                    publish.verify_evidence(result, anchors)
+                result = publish.validate(result, anchors, unique=False)
     except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         failure = exc
     duration = round(time.monotonic() - started)
@@ -677,7 +679,8 @@ def attempt(
             )
             if isinstance(anchors, dict):
                 response["evidence_checked"] = True
-            save(root / (digest + ".review.json"), response)
+            if recovery is None:
+                save(root / (digest + ".review.json"), response)
             label = "reviewed"
         save(file, state)
         row = dict(
