@@ -11,7 +11,8 @@ let package = Package(
             name: "CuttleCouncil",
             path: "macos",
             exclude: ["build.sh"],
-            sources: ["CuttleCouncil.swift"]
-        )
+            sources: ["CuttleCouncil.swift", "LoginItem.swift"]
+        ),
+        .testTarget(name: "CuttleCouncilTests", dependencies: ["CuttleCouncil"])
     ]
 )

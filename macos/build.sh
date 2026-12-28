@@ -18,7 +18,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-MACOSX_DEPLOYMENT_TARGET=14.0 swiftc -parse-as-library -O macos/CuttleCouncil.swift -o "$app/Contents/MacOS/CuttleCouncil"
+MACOSX_DEPLOYMENT_TARGET=14.0 swiftc -parse-as-library -O macos/CuttleCouncil.swift macos/LoginItem.swift -o "$app/Contents/MacOS/CuttleCouncil"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 echo "open $app"

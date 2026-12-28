@@ -119,6 +119,7 @@ actor Supervisor {
 
 @MainActor
 final class StateModel: ObservableObject {
+    let loginItem = LoginItem()
     @Published var snapshot: Snapshot?
     @Published var error = false
     @Published var incompatibleSnapshot = false
@@ -580,6 +581,7 @@ final class ReleaseModel: ObservableObject {
 }
 
 private struct AboutPanel: View {
+    let loginItem: LoginItem
     @ObservedObject var releases: ReleaseModel
     @State private var confirming = false
 
@@ -595,6 +597,8 @@ private struct AboutPanel: View {
             }
             Link("Quota display inspired by Peter Steinberger’s CodexBar ↗",
                  destination: URL(string: "https://github.com/steipete/CodexBar")!)
+            Divider()
+            LoginItemControl(item: loginItem)
             Divider()
             HStack {
                 Button("Check for updates") {
@@ -961,7 +965,7 @@ struct Panel: View {
             }
             if about {
                 Divider()
-                AboutPanel(releases: releases)
+                AboutPanel(loginItem: model.loginItem, releases: releases)
                 Button("Back to reviews") { about = false }
             } else if let data = model.snapshot {
                 let running = (data.jobs ?? []).filter(\.isRunning)
