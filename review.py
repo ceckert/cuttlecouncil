@@ -21,6 +21,9 @@ LIMIT = 96_000
 STANDARD_PATCH_BYTES = 384_000
 MAX_PATCH_BYTES = 1_000_000
 MAX_LARGE_PATCH_FRAGMENTS = 12
+# Only for an explicitly confirmed retry on a size failure.
+RETRY_PATCH_BYTES = 3_000_000
+RETRY_PATCH_FRAGMENTS = 36
 # Seconds allowed for one Claude review. High effort on a full chunk has been
 # measured at 130 to 160 seconds, so 240 left too little room for a slow response.
 CLAUDE_TIMEOUT = {"low": 240, "medium": 360, "high": 600}
@@ -582,6 +585,18 @@ class SecurityHold(Failure):
         self.details = details
 
 
+def sensitive_document(path):
+    """Only Markdown under docs/ can enter the source inspection path."""
+    if not isinstance(path, str) or not path.startswith("docs/"):
+        return False
+    name = path.rsplit("/", 1)[-1].lower()
+    return (
+        not name.startswith(".")
+        and re.fullmatch(r"[\w.-]+\.md", name) is not None
+        and re.search("credentials|secret", name) is not None
+    )
+
+
 def source_paths(paths):
     """Require whole-file scans for sensitive source names. Block credential files."""
     inspect = []
@@ -594,7 +609,7 @@ def source_paths(paths):
         ):
             raise SecurityHold("sensitive filename, entire review withheld", path=path)
         if re.search(r"credentials|secret", name):
-            if not re.fullmatch(
+            if not sensitive_document(path) and not re.fullmatch(
                 r"[\w.-]+\.(ts|tsx|mts|cts|js|jsx|go|py|swift|rs|java|kt|sh)", name
             ):
                 raise SecurityHold(
@@ -838,7 +853,7 @@ def binary_deletions(diff):
     return {path.decode("ascii") for path in deleted}
 
 
-def read_patch(base, head, *, repo=None):
+def read_patch(base, head, *, repo=None, large=False):
     paths = (
         git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
         .decode()
@@ -860,7 +875,7 @@ def read_patch(base, head, *, repo=None):
         head,
         cwd=repo,
     )
-    if len(diff) > MAX_PATCH_BYTES:
+    if len(diff) > (RETRY_PATCH_BYTES if large else MAX_PATCH_BYTES):
         raise Failure("oversized patch")
     if not diff:
         raise Failure("empty or binary patch")
@@ -892,8 +907,9 @@ def prepare(
     select=None,
     hinted=None,
     links=None,
+    large=False,
 ):
-    paths, original = read_patch(base, head, repo=repo)
+    paths, original = read_patch(base, head, repo=repo, large=large)
     diff = select(paths, original) if select else original
     if diff != original:
         scan(original.decode(), cwd, paths=paths)
@@ -907,7 +923,8 @@ def prepare(
     parts = number_patch(diff.decode())
     # Numbering and repeated headers can expand a patch considerably. Limit
     # the additional workload before any reviewer sees a partial prefix.
-    if len(original) > STANDARD_PATCH_BYTES and len(parts) > MAX_LARGE_PATCH_FRAGMENTS:
+    max_parts = RETRY_PATCH_FRAGMENTS if large else MAX_LARGE_PATCH_FRAGMENTS
+    if len(original) > STANDARD_PATCH_BYTES and len(parts) > max_parts:
         raise Failure("large patch exceeds fragment limit")
     if len(parts) > 1:
         # Also scan the uninterrupted patch before dispatching any fragment.

@@ -8,6 +8,7 @@ import re
 import time
 
 from publish import pass_summary
+from review import sensitive_document
 
 
 def read(path):
@@ -129,12 +130,19 @@ def job_fingerprint(job, scope):
     return hashlib.sha256(payload).hexdigest()
 
 
+def retry_fingerprint(job, config, large):
+    # Keep older ordinary requests valid. A size extension needs its own proof.
+    return job_fingerprint(job, [config, "retry-large"] if large else config)
+
+
 def project_retry(root, path, job, config):
     if not can_retry(job):
         return job
     try:
         pending = read(root / "retry-requests" / path.name)
-        if pending and pending.get("fingerprint") == job_fingerprint(job, config):
+        if pending and pending.get("fingerprint") == retry_fingerprint(
+            job, config, pending.get("large") is True
+        ):
             return dict(
                 job, status="queued", retry_pending=True, updated=pending["requested"]
             )
@@ -276,8 +284,24 @@ ACK_LABELS = {
 }
 
 
-def can_retry(job):
+def document_hold(job):
+    security = job.get("security")
     return (
+        job.get("status") == "security_hold"
+        and job.get("error") == "sensitive filename, entire review withheld"
+        and isinstance(security, dict)
+        and set(security) == {"path"}
+        and sensitive_document(security["path"])
+        and job.get("calls", {}).get("reviewer") == 0
+        and not any(k in job for k in (
+            "operator_retry", "source_approval", "url", "review_result",
+            "post_attempts", "findings", "one_time_inspection",
+        ))
+    )
+
+
+def can_retry(job):
+    return document_hold(job) or (
         job["status"] in ("incomplete", "interrupted")
         and not any(
             key in job for key in (
@@ -331,6 +355,8 @@ def intervention(job):
         advice = "An agent can validate findings, fix confirmed defects, test and push to this PR."
     elif status == "inspection_required":
         advice = "Legacy filename hold. The next eligible batch repeats all scans automatically."
+    elif document_hold(job):
+        advice = "Retry to scan both available document versions, the patch and reviewer prompts."
     elif status == "security_hold":
         advice = "Keep this revision withheld. Check the scanner and blocked content locally. Fix the cause before another review."
     elif job.get("post_attempts") or job.get("review_result"):

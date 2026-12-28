@@ -395,14 +395,14 @@ def apply_jev(
     )
 
 
-def read_patch(base, head, *, repo=None, git=None):
+def read_patch(base, head, *, repo=None, git=None, large=False):
     git = git or r.git
     opts = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
     stats = git(*opts, "--numstat", "-z", base, head, cwd=repo).decode()
     diff = git(
         *opts, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, cwd=repo
     )
-    if len(diff) > r.MAX_PATCH_BYTES:
+    if len(diff) > (r.RETRY_PATCH_BYTES if large else r.MAX_PATCH_BYTES):
         raise r.Failure("oversized patch")
     rows = stats.split("\0")
     binary = {row[4:] for row in rows if row.startswith("-\t-\t")}
@@ -416,8 +416,8 @@ def read_patch(base, head, *, repo=None, git=None):
     return stats, diff.decode()
 
 
-def plan(base, head, slug, *, repo=None):
-    stats, diff = read_patch(base, head, repo=repo)
+def plan(base, head, slug, *, repo=None, large=False):
+    stats, diff = read_patch(base, head, repo=repo, large=large)
     return assess(stats, diff, ci(slug, head))
 
 

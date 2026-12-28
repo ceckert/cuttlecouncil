@@ -62,6 +62,88 @@ class Intervention(unittest.TestCase):
             self.assertNotIn("reef", action["handoff"])
         self.api.assert_not_called()
 
+    def test_only_explicit_size_retry_binds_larger_budget(self):
+        self.assertNotIn("Queued once", s.retry_current(self.config, self.path.stem,
+                                                        "100", large=True))
+        self.api.assert_not_called()
+        job = dict(self.job, error="oversized patch", calls=dict(reviewer=0))
+        s.save(self.path, job)
+        self.assertIn("Queued once", self.retry())
+        self.assertFalse(s.large_review(s.load(self.path)))
+        s.save(self.path, job)
+        self.assertIn("Queued once", s.retry_current(self.config, self.path.stem, "100",
+                                                     large=True))
+        queued = s.load(self.path)
+        self.assertTrue(s.large_review(queued))
+        for change in (dict(base="d" * 40), dict(head="d" * 40), dict(operator_retry=False)):
+            self.assertFalse(s.large_review(queued | change))
+        self.assertNotIn("Queued once", s.retry_current(self.config, self.path.stem,
+                                                        "100", large=True))
+
+    def test_size_retry_reaches_planning_and_preparation_but_not_preview(self):
+        s.save(self.path, dict(self.job, error="oversized patch"))
+        s.retry_current(self.config, self.path.stem, "100", large=True)
+        job = s.load(self.path)
+        plan = dict(ci={})
+        with (
+            patch.object(s, "ensure_commits", return_value="f" * 40),
+            patch.object(s, "wait_for_ci", return_value=False),
+            patch.object(s.planner, "plan", return_value=plan) as heuristic,
+            patch.object(s.planner, "ci", return_value={}),
+            patch.object(s.planner, "read_patch", return_value=("", "")) as read,
+            patch.object(s.planner, "assess", return_value=plan),
+            patch.object(s.planner, "apply_jev", return_value=plan) as jev,
+            patch.object(s.r, "plan", return_value=[]),
+            patch.object(s.r, "prepare", side_effect=s.r.Failure("stop here")) as prepare,
+        ):
+            s.inspect_pr("reef", job, self.config)
+            self.assertTrue(heuristic.call_args.kwargs["large"])
+            config = dict(self.config, planner="jev")
+            s.inspect_pr("reef", job, config, preview=True)
+            self.assertFalse(read.call_args.kwargs["large"])
+            jev.assert_not_called()
+            with self.assertRaisesRegex(s.r.Failure, "stop here"):
+                s.handle_pr("reef", job, config)
+            self.assertTrue(read.call_args.kwargs["large"])
+            jev.assert_called_once()
+            self.assertTrue(prepare.call_args.kwargs["large"])
+
+    def test_saved_large_request_needs_matching_mode_and_revision(self):
+        s.save(self.path, dict(self.job, error="large patch exceeds fragment limit"))
+        request = self.root / "retry-requests" / self.path.name
+        for tamper in (True, False):
+            s.save_retry(self.config, self.path.stem, "100", large=True)
+            if tamper:
+                s.save(request, dict(s.load(request), large=False))
+            s.admit_retries(self.config, ({self.path}, {"reef": 1}))
+            self.assertEqual(s.large_review(s.load(self.path)), not tamper)
+
+    def test_rescan_only_filename_blocked_docs_without_review_or_receipt(self):
+        held = dict(repo="reef", number=12, kind="review", head=self.sha,
+                    updated=100, status="security_hold", calls=dict(reviewer=0),
+                    error="sensitive filename, entire review withheld",
+                    security=dict(path="docs/guide/secret-reference.md"))
+        for change in (dict(security=dict(path="docs/secrets.json")),
+                       dict(security=dict(path="docs/.env.secret.md")),
+                       dict(security=dict(path="secrets.md")),
+                       dict(security=dict(path="docs/secret.md",rule="test")),
+                       dict(error="gitleaks detected sensitive content"),
+                       dict(calls=dict(reviewer=1)), dict(operator_retry=True)):
+            s.save(self.path, held | change)
+            self.assertNotIn("Queued once", self.retry())
+        self.api.assert_not_called()
+        s.save(self.path, held)
+        self.reviews[1].append(dict(user=dict(login="owner"), state="COMMENTED",
+                                    commit_id=self.sha, body=f"<!-- pr-supervisor:v1:{self.sha} -->"))
+        self.assertIn("already posted", self.retry())
+        self.assertEqual(s.load(self.path), held)
+        self.reviews.clear()
+        self.assertIn("Queued once", self.retry())
+        queued = s.load(self.path)
+        self.assertNotIn("security", queued)
+        self.assertNotIn("source_approval", queued)
+        self.assertFalse(s.large_review(queued))
+
     def test_retry_preserves_budget_and_cannot_be_replayed(self):
         self.reviews[0].append(dict(user=dict(login="owner"), state="COMMENTED",
                                     commit_id="d" * 40, body="old head"))
