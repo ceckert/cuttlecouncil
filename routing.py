@@ -13,6 +13,7 @@ import threading
 
 import review as r
 import publish
+import replanning
 
 COOLDOWN_GRACE = 5
 DEFAULT_HOLD = 30 * 60
@@ -577,6 +578,7 @@ def dispatch(
                 raise
             if not claim_evidence_retry():
                 raise
+            replanning.measure_repair(timing, prompt, anchors, exc)
             recovery = exc
         except Deferred:
             if recovery:
@@ -632,6 +634,8 @@ def attempt(
         if anchors is not None:
             validating = True
             if isinstance(anchors, dict):
+                if recovery:
+                    replanning.compare_repair(timing, anchors, recovery, result)
                 publish.verify_evidence(result, anchors)
             # Retain independently validated observations before collapsing
             # multiple comments on one line for GitHub.

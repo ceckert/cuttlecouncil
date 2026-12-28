@@ -395,10 +395,11 @@ def apply_jev(
     )
 
 
-def read_patch(base, head, *, repo=None):
+def read_patch(base, head, *, repo=None, git=None):
+    git = git or r.git
     opts = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
-    stats = r.git(*opts, "--numstat", "-z", base, head, cwd=repo).decode()
-    diff = r.git(
+    stats = git(*opts, "--numstat", "-z", base, head, cwd=repo).decode()
+    diff = git(
         *opts, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, cwd=repo
     )
     if len(diff) > r.MAX_PATCH_BYTES:

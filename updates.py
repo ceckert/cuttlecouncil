@@ -29,6 +29,7 @@ RUNTIME = (
     "evaluation.py",
     "routing.py",
     "planner.py",
+    "replanning.py",
     "context_index.py",
     "services.py",
     "system_one.py",
