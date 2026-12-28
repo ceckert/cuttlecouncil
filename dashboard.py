@@ -8,7 +8,7 @@ import re
 import time
 
 from publish import pass_summary
-from review import sensitive_document
+from review import WORKER_BYTE_ERROR, WORKER_FRAGMENT_ERROR, sensitive_document
 
 
 def read(path):
@@ -131,7 +131,7 @@ def job_fingerprint(job, scope):
 
 
 def retry_fingerprint(job, config, large):
-    # Keep older ordinary requests valid. A size extension needs its own proof.
+    # Keep both legacy retry modes bound to their original confirmations.
     return job_fingerprint(job, [config, "retry-large"] if large else config)
 
 
@@ -214,6 +214,8 @@ def failure_label(job):
         "empty, oversized or binary patch": "Unsupported patch",
         "empty or binary patch": "Empty or binary patch",
         "binary patch": "Binary patch",
+        WORKER_BYTE_ERROR: "Patch exceeds 3 MB",
+        WORKER_FRAGMENT_ERROR: "Patch exceeds 36 chunks",
         "oversized patch": "Patch exceeds byte limit",
         "large patch exceeds fragment limit": "Patch exceeds fragment limit",
     }.get(job.get("error"), "Incomplete review")
@@ -303,6 +305,7 @@ def document_hold(job):
 def can_retry(job):
     return document_hold(job) or (
         job["status"] in ("incomplete", "interrupted")
+        and job.get("error") not in (WORKER_BYTE_ERROR, WORKER_FRAGMENT_ERROR)
         and not any(
             key in job for key in (
                 "security", "source_approval", "url", "review_result",
@@ -361,6 +364,8 @@ def intervention(job):
         advice = "Keep this revision withheld. Check the scanner and blocked content locally. Fix the cause before another review."
     elif job.get("post_attempts") or job.get("review_result"):
         advice = "Check GitHub for a matching receipt before diagnosing delivery. Avoid a duplicate review."
+    elif job.get("error") in (WORKER_BYTE_ERROR, WORKER_FRAGMENT_ERROR):
+        advice = "Split the PR into smaller changes. Automatic reviews allow up to 3 MB and 36 chunks."
     elif job.get("evidence_retry") == "unconfirmed":
         advice = "Citation verification failed. A fresh review cannot confirm the original citations. The extra evidence attempt stays spent."
     elif failure_label(job) in ("Git failed", "Git fetch failed"):

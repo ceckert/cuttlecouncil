@@ -402,8 +402,7 @@ def read_patch(base, head, *, repo=None, git=None, large=False):
     diff = git(
         *opts, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, cwd=repo
     )
-    if len(diff) > (r.RETRY_PATCH_BYTES if large else r.MAX_PATCH_BYTES):
-        raise r.Failure("oversized patch")
+    r.check_patch_size(diff, large=large)
     rows = stats.split("\0")
     binary = {row[4:] for row in rows if row.startswith("-\t-\t")}
     if binary:

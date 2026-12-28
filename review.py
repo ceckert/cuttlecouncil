@@ -21,9 +21,12 @@ LIMIT = 96_000
 STANDARD_PATCH_BYTES = 384_000
 MAX_PATCH_BYTES = 1_000_000
 MAX_LARGE_PATCH_FRAGMENTS = 12
-# Only for an explicitly confirmed retry on a size failure.
-RETRY_PATCH_BYTES = 3_000_000
-RETRY_PATCH_FRAGMENTS = 36
+# Supervised reviews can use the full budget on the first attempt.
+# Keep local previews, context indexing and shadow analysis bounded separately.
+WORKER_PATCH_BYTES = 3_000_000
+WORKER_PATCH_FRAGMENTS = 36
+WORKER_BYTE_ERROR = f"oversized patch (limit {WORKER_PATCH_BYTES:,} bytes)"
+WORKER_FRAGMENT_ERROR = f"large patch exceeds fragment limit ({WORKER_PATCH_FRAGMENTS} chunks)"
 # Seconds allowed for one Claude review. High effort on a full chunk has been
 # measured at 130 to 160 seconds, so 240 left too little room for a slow response.
 CLAUDE_TIMEOUT = {"low": 240, "medium": 360, "high": 600}
@@ -853,6 +856,11 @@ def binary_deletions(diff):
     return {path.decode("ascii") for path in deleted}
 
 
+def check_patch_size(diff, *, large):
+    if len(diff) > (WORKER_PATCH_BYTES if large else MAX_PATCH_BYTES):
+        raise Failure(WORKER_BYTE_ERROR if large else "oversized patch")
+
+
 def read_patch(base, head, *, repo=None, large=False):
     paths = (
         git("diff", "--no-renames", "--name-only", "-z", base, head, cwd=repo)
@@ -875,8 +883,7 @@ def read_patch(base, head, *, repo=None, large=False):
         head,
         cwd=repo,
     )
-    if len(diff) > (RETRY_PATCH_BYTES if large else MAX_PATCH_BYTES):
-        raise Failure("oversized patch")
+    check_patch_size(diff, large=large)
     if not diff:
         raise Failure("empty or binary patch")
     if b"Binary files " in diff:
@@ -923,8 +930,10 @@ def prepare(
     parts = number_patch(diff.decode())
     # Numbering and repeated headers can expand a patch considerably. Limit
     # the additional workload before any reviewer sees a partial prefix.
-    max_parts = RETRY_PATCH_FRAGMENTS if large else MAX_LARGE_PATCH_FRAGMENTS
-    if len(original) > STANDARD_PATCH_BYTES and len(parts) > max_parts:
+    if large:
+        if len(parts) > WORKER_PATCH_FRAGMENTS:
+            raise Failure(WORKER_FRAGMENT_ERROR)
+    elif len(original) > STANDARD_PATCH_BYTES and len(parts) > MAX_LARGE_PATCH_FRAGMENTS:
         raise Failure("large patch exceeds fragment limit")
     if len(parts) > 1:
         # Also scan the uninterrupted patch before dispatching any fragment.
