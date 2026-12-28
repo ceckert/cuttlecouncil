@@ -835,6 +835,171 @@ def scan_test_fixture(diff, paths, repo, cwd):
     return masked.encode()
 
 
+FRONTEND_MASK = "[verified frontend value withheld]"
+FRONTEND_FIELDS = {
+    "firebaseApiKey": (re.compile(r"AIza[A-Za-z0-9_-]{35}"), "gcp-api-key"),
+    "posthogProjectToken": (re.compile(r"phc_[A-Za-z0-9]{44}"), "generic-api-key"),
+}
+SCANNER_PATH = ".gitleaks.toml"
+
+
+def frontend_pin(repo, path, content):
+    """Local trust comes from the owner, never from the patch or its allowlist."""
+    identity = json.dumps([str(Path(repo).resolve()), path, content]).encode()
+    return (
+        Path.home()
+        / ".local/share/pr-supervisor/verified-frontend"
+        / hashlib.sha256(identity).hexdigest()
+    )
+
+
+def frontend_trusted(repo, path, content):
+    if repo is None:
+        return False
+    try:
+        pin = frontend_pin(repo, path, content)
+        if pin.resolve(strict=True) != pin or not pin.is_file():
+            return False
+        info = pin.stat()
+        folder = pin.parent.stat()
+        return (
+            info.st_uid == folder.st_uid == os.getuid()
+            and info.st_nlink == 1
+            and info.st_size == 0
+            and not (info.st_mode | folder.st_mode) & 0o077
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def frontend_rows(rows, start, stop, repo, path):
+    """Parse one complete additions-only file. Bind environment, keys and values."""
+    block = rows[start:stop]
+    if not (
+        6 < len(block) <= 134
+        and block[1] == "new file mode 100644"
+        and re.fullmatch(r"index 0+\.\.[0-9a-f]+", block[2])
+        and block[3:6]
+        == ["--- /dev/null", "+++ b/" + path, f"@@ -0,0 +1,{len(block)-6} @@"]
+        and all(row.startswith("+") for row in block[6:])
+    ):
+        return None
+    content = "".join(row[1:] + "\n" for row in block[6:])
+    if len(content) > 16384 or not frontend_trusted(repo, path, content):
+        return None
+    try:
+        doc = json.loads(content)
+        if (
+            not isinstance(doc, dict)
+            or not doc
+            or not doc.keys() <= {"test", "prod"}
+            or content != json.dumps(doc, indent=2) + "\n"
+        ):
+            return None
+    except (ValueError, RecursionError):
+        return None
+    expected = {}
+    allowed = FRONTEND_FIELDS.keys() | {
+        "firebaseAppId",
+        "firebaseMessagingSenderId",
+        "firebaseMeasurementId",
+        "projectSiteDomain",
+    }
+    for settings in doc.values():
+        if (
+            not isinstance(settings, dict)
+            or not settings.keys() <= allowed
+            or not all(isinstance(v, str) for v in settings.values())
+        ):
+            return None
+        for field, (pattern, rule) in FRONTEND_FIELDS.items():
+            value = settings.get(field, "")
+            if not pattern.fullmatch(value) or value in expected:
+                return None
+            expected[value] = (field, rule)
+    result = {}
+    for index in range(start + 6, stop):
+        for value, (field, rule) in expected.items():
+            if rows[index].removesuffix(",") == f'+    "{field}": "{value}"':
+                result[index] = (value, rule)
+    return result if len(result) == len(expected) else None
+
+
+def frontend_masks(rows, paths, repo, path):
+    """Recognize only pinned settings and exact, anchored copies in scanner rules."""
+    headers = [i for i, row in enumerate(rows) if row.startswith("diff --git ")]
+    if not headers or headers[0] != 0 or rows[-1]:
+        return None
+    sections = {}
+    for a, b in zip(headers, headers[1:] + [len(rows) - 1]):
+        for name in (path, SCANNER_PATH):
+            if rows[a] == f"diff --git a/{name} b/{name}":
+                if name in sections or name not in paths:
+                    return None
+                sections[name] = (a, b)
+    if path not in sections:
+        return None
+    masks = frontend_rows(rows, *sections[path], repo, path)
+    if not masks or SCANNER_PATH not in sections:
+        return masks
+    a, b = sections[SCANNER_PATH]
+    if (
+        b - a < 6
+        or not re.fullmatch(r"index [a-f0-9]+\.\.[a-f0-9]+ 100644", rows[a + 1])
+        or rows[a + 2 : a + 4] != ["--- a/" + SCANNER_PATH, "+++ b/" + SCANNER_PATH]
+        or not HUNK.match(rows[a + 4])
+    ):
+        return None
+    copies = {"+  '''^" + v + "$''',": (v, rule) for v, rule in masks.values()}
+    context_seen = False
+    for i in range(a + 5, b):
+        row = rows[i]
+        if row in copies:
+            masks[i] = copies.pop(row)
+        elif match := re.fullmatch(
+            r""" regexes = \['''\^[a-z0-9-]{1,64}:([a-f0-9]{40})"\$'''\]""", row
+        ):
+            if context_seen or not frontend_trusted(repo, SCANNER_PATH, row[1:]):
+                return None
+            context_seen = True
+            masks[i] = (match[1], "generic-api-key")
+    return masks
+
+
+def scan_frontend(diff, paths, repo, cwd, path):
+    text = diff.decode()
+    rows = text.split("\n")
+    masks = frontend_masks(rows, paths, repo, path)
+    locations = []
+    try:
+        scan(text, cwd, paths=paths, frontend_hits=locations)
+    except SecurityHold:
+        if not masks or not locations or len(locations) > len(masks):
+            raise
+        seen = set()
+        for i, end, rule in locations:
+            if (
+                type(i) is not int
+                or type(end) is not int
+                or i != end
+                or i in seen
+                or i - 1 not in masks
+                or rule != masks[i - 1][1]
+            ):
+                raise
+            seen.add(i)
+    # Even a clean report cannot release the pinned literals or unreported copies.
+    if not masks:
+        raise SecurityHold("unverified frontend settings withheld", path=path)
+    for index in masks:
+        rows[index] = rows[index][0] + FRONTEND_MASK
+    masked = "\n".join(rows)
+    if any(value in masked for value, _ in masks.values()):
+        raise SecurityHold("unexpected frontend value copy withheld", path=path)
+    scan(masked, cwd, paths=paths)
+    return masked.encode()
+
+
 def binary_deletions(diff):
     """Accept only Git's metadata for removed regular blobs beside text hunks."""
     deleted = set()
@@ -888,6 +1053,14 @@ def read_patch(base, head, *, repo=None, large=False):
         raise Failure("empty or binary patch")
     if b"Binary files " in diff:
         binary_deletions(diff)
+    frontend = [p for p in paths if p.split("/")[-1] == "frontend-settings.json"]
+    if frontend and any(k.encode() in diff for k in FRONTEND_FIELDS):
+        if len(frontend) != 1 or not re.fullmatch(
+            r"(?:[a-zA-Z0-9_-]+/)*frontend-settings[.]json", frontend[0]
+        ):
+            raise SecurityHold("ambiguous frontend settings withheld")
+        with tempfile.TemporaryDirectory() as cwd:
+            diff = scan_frontend(diff, paths, repo, cwd, frontend[0])
     if (
         (WS_EXAMPLE.encode() in diff and any(p.endswith((".spec.ts", ".test.ts")) for p in paths))
         or (b'"mattermostChannelId"' in diff and any(p.endswith("_test.go") for p in paths))
@@ -946,6 +1119,8 @@ def prepare(
         note = ""
         if GO_SUM_MASK in patch:
             note = f"Do not cite go.sum rows marked {GO_SUM_MASK}.\n"
+        if FRONTEND_MASK in patch:
+            note += f"Do not cite or infer the contents of {FRONTEND_MASK}.\n"
         if FIXTURE_MASK in patch:
             note += f"Do not cite or infer the contents of {FIXTURE_MASK}.\n"
         prompt = PROMPT + focus + note + scoped_checks(lines) + hint + "\n" + patch
@@ -1307,7 +1482,7 @@ def evidence_lines(patch, anchors):
     return {
         key: value
         for key, value in lines.items()
-        if value != FIXTURE_MASK and not (
+        if value not in (FIXTURE_MASK, FRONTEND_MASK) and not (
             key[0] and key[0].split("/")[-1] == "go.sum" and MASKED_GO_ROW.fullmatch(value)
         )
     }
@@ -1523,7 +1698,10 @@ def number_patch(diff):
     return parts
 
 
-def scan(text, cwd, *, paths=(), timeout=30, go_rows=None, require_end=False, **details):
+def scan(
+    text, cwd, *, paths=(), timeout=30, go_rows=None, require_end=False,
+    frontend_hits=None, **details
+):
     try:
         code, report = run(
             [
@@ -1550,6 +1728,13 @@ def scan(text, cwd, *, paths=(), timeout=30, go_rows=None, require_end=False, **
         try:
             hits = json.loads(report)
             if isinstance(hits, list) and hits:
+                if frontend_hits is not None and len(hits) <= 9 and all(
+                    isinstance(hit, dict) for hit in hits
+                ):
+                    frontend_hits.extend(
+                        (hit.get("StartLine"), hit.get("EndLine"), hit.get("RuleID"))
+                        for hit in hits
+                    )
                 if go_rows is not None:
                     go_rows.update(go_checksum_rows(hits, text.count("\n") + 1))
                 hit = hits[0]
