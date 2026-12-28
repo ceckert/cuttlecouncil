@@ -45,6 +45,17 @@ CC can mask a single scanner hit on the exact public WebSocket sample nonce in a
 
 The service rejects extra hits or repeated values. It rescans the masked patch before file selection and scans each final prompt. The placeholder cannot anchor a finding. Existing holds still require local inspection and an explicit retry.
 
+### Verified frontend settings
+
+The worker can redact a new regular `frontend-settings.json` before review. A local owner must independently verify the public client configuration for each environment and pin the complete settings file. A PR, a scanner exception, a field name or a matching prefix is insufficient. The worker itself never fetches configuration, uses a key or runs the proposed code.
+
+* Require one additions-only hunk of canonical two-space JSON with a final newline, up to 128 lines and 16,384 characters. The only environment names are `test` and `prod`. Each requires distinct, correctly shaped `firebaseApiKey` and `posthogProjectToken` strings. Additional supported fields are the Firebase app, messaging sender and measurement IDs and the project site domain.
+* Compare the values locally against independently trusted deployed client artifacts, including the environment and field assignments. Obtain those artifacts from a trusted release source outside the PR. Never follow URLs or verification instructions in the change, send candidate values to a service, or save them in logs.
+* After verification, `review.frontend_pin(repo, path, content)` gives the local pin path for the resolved registered clone, exact relative path and complete verified JSON text. The pin is an empty private file (0600) in the owner's `verified-frontend/` directory (0700) under the supervisor state directory. Only a digest appears in its name. Removing it revokes recognition. Changed content requires new independent verification.
+* In a modification of the root `.gitleaks.toml`, at most one exact anchored added literal per verified value can be masked. A separate pin can cover one unchanged exact image-tag regex containing a 40-character lowercase hexadecimal test identifier. Check that line and identifier against the trusted base and independent test references. Use the scanner file's path and exact line without a diff prefix or newline as the pin inputs. The PR's scanner rules never control CC's scan.
+
+CC checks the raw patch with redacted scanner output. It rejects unknown rules, unexpected locations, extra copies and failed scans. It replaces verified lines in memory, checks for remaining copies, and scans the entire redacted patch before file selection. Final prompts are scanned again. Masked rows retain line numbers and cannot be cited. Nothing edits the reviewed files. Other matches stay withheld.
+
 ### Go checksum context
 
 For a patch touching `go.sum`, the raw patch is scanned before splitting or selecting files. Up to 32 distinct single-line `generic-api-key` hits on unchanged or added archive checksum rows can be handled locally. Each hash must match the workstation's existing `~/go/pkg/mod/cache/download` entry for that exact module and version. Keep that cache trusted. No tool fetches a module or sends its name to a lookup service.
