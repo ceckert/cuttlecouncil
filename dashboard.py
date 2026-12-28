@@ -594,6 +594,7 @@ def snapshot(root, config):
     recent = []
     work = []
     history = []
+    overrides = []
     sample = []
     selected = []
     try:
@@ -670,6 +671,8 @@ def snapshot(root, config):
                     and type(job["number"]) is int
                 ):
                     row["action"] = intervention(job)
+                if ack in ("local", "waived"):
+                    overrides.append(row)
                 if live:
                     work.append(row)
                 elif failed_job and not ack:
@@ -766,6 +769,7 @@ def snapshot(root, config):
         holds=holds,
         blocked=blocked,
         history=history,
+        overrides=overrides,
         **insights(root, sample, config, batch, selected),
     )
 

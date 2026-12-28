@@ -12,6 +12,7 @@ let package = Package(
             path: "macos",
             exclude: ["build.sh"],
             sources: ["CuttleCouncil.swift"]
-        )
+        ),
+        .testTarget(name: "CuttleCouncilTests", dependencies: ["CuttleCouncil"])
     ]
 )

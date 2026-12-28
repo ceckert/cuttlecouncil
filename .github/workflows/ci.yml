@@ -47,6 +47,7 @@ jobs:
       - name: Build and verify menu bar app
         if: runner.os == 'macOS' && matrix.python == '3.14'
         run: |
+          swift test
           swift build --configuration release
           sh macos/build.sh
           for file in LICENSE THIRD_PARTY_NOTICES.md; do
