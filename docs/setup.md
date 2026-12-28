@@ -35,7 +35,7 @@ gh auth login --hostname github.com
 gh auth status
 ~~~
 
-For HTTPS clones, `gh auth setup-git` can configure Git’s credential helper. SSH clones need a usable key in the timer’s environment or already-fetched commits. The service does not prompt for Git credentials.
+For HTTPS clones, `gh auth setup-git` can configure Git’s credential helper. For SSH clones, make sure your login session’s SSH agent can read the repository without prompting. When commits are missing, CC passes the timer’s current `SSH_AUTH_SOCK` to Git for a matching GitHub SSH origin. It never stores the socket path. A working terminal and a background timer can have different environments. If the timer has no agent, Git can still use its normal noninteractive configuration or already-fetched commits.
 
 ## 2. Sign in to the providers you want
 
