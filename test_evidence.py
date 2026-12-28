@@ -291,6 +291,9 @@ class Evidence(unittest.TestCase):
         first, second = [call.args for call in self.invoke.call_args_list]
         self.assertNotEqual(first[0], second[0])
         self.assertEqual(first[2], second[2])
+        self.assertEqual(job["repair_shadow"]["targets"], 1)
+        self.assertTrue(job["repair_shadow"]["compatible"])
+        self.assertEqual(job["repair_shadow"]["original_bytes"], len(first[2].encode()))
         self.assertEqual(job["status"], "posted")
         self.assertEqual(job["evidence_retry"], "verified")
         self.assertEqual(job["reviewers"][0].split(":")[0], second[0])

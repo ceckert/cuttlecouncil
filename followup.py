@@ -207,6 +207,73 @@ def valid_reuse(prior):
     )
 
 
+def compatible_panel(config, job, prior):
+    """Shared minimum requirements before comparing plans and Git objects."""
+    if not prior or prior["status"] not in ("clear", "posted", "findings"):
+        return False
+    for record in (prior, job):
+        ci = record["plan"]["ci"]
+        if (
+            record["scope"]["mode"] != "full"
+            or not ci["checks"]
+            or ci["failed"]
+            or ci["pending"]
+            or record["plan"]["assertions_removed"]
+            or not re.fullmatch("[0-9a-f]{40}", record["head"])
+            or {
+                "source_approval",
+                "one_time_inspection",
+                "security",
+                "error",
+                "evidence_retry",
+                "operator_retry",
+            }
+            & record.keys()
+        ):
+            return False
+    if (
+        prior["complete"] is not True
+        or type(prior.get("chunks")) is not int
+        or prior["chunks"] < 2
+        or prior["skipped"]
+        or not valid_reuse(prior)
+        or prior["review_result"] not in ("clear", "findings")
+        or any(f["severity"] in ("P0", "P1") for f in prior["findings"])
+        or not all(
+            prior[k] == job[k]
+            for k in (
+                "repo",
+                "number",
+                "base",
+                "merge_base",
+                "policy",
+                "focus",
+            )
+        )
+        or context_signature(prior) != context_signature(job)
+    ):
+        return False
+    expected = [
+        (i, seat["role"])
+        for i in range(1, prior["chunks"] + 1)
+        for seat in job["plan"]["seats"]
+    ]
+    passes = prior["passes"]
+    if (
+        [(p["chunk"], p["role"]) for p in passes] != expected
+        or [p["provider"] for p in passes] != prior["reviewers"]
+        or len({p["id"] for p in passes}) != len(expected)
+        or any(
+            p["verified"] is not True
+            or p["provider"] not in config["providers"]
+            or not re.fullmatch("[0-9a-f]{64}", p["id"])
+            for p in passes
+        )
+    ):
+        return False
+    return True
+
+
 def reusable_baseline(root, config, job):
     """A full, current, successful panel is the only source of extra hits."""
     if (
@@ -217,67 +284,8 @@ def reusable_baseline(root, config, job):
         return None
     try:
         prior = previous(root, job)
-        if not prior or prior["status"] not in ("clear", "posted", "findings"):
-            return None
-        for record in (prior, job):
-            ci = record["plan"]["ci"]
-            if (
-                record["scope"]["mode"] != "full"
-                or not ci["checks"]
-                or ci["failed"]
-                or ci["pending"]
-                or record["plan"]["assertions_removed"]
-                or not re.fullmatch("[0-9a-f]{40}", record["head"])
-                or {
-                    "source_approval",
-                    "one_time_inspection",
-                    "security",
-                    "error",
-                    "evidence_retry",
-                    "operator_retry",
-                }
-                & record.keys()
-            ):
-                return None
-        if (
-            prior["complete"] is not True
-            or type(prior.get("chunks")) is not int
-            or prior["chunks"] < 2
-            or prior["skipped"]
-            or not valid_reuse(prior)
-            or prior["review_result"] not in ("clear", "findings")
-            or any(f["severity"] in ("P0", "P1") for f in prior["findings"])
-            or not all(
-                prior[k] == job[k]
-                for k in (
-                    "repo",
-                    "number",
-                    "base",
-                    "merge_base",
-                    "policy",
-                    "focus",
-                )
-            )
-            or chunk_plan(prior["plan"]) != chunk_plan(job["plan"])
-            or context_signature(prior) != context_signature(job)
-        ):
-            return None
-        expected = [
-            (i, seat["role"])
-            for i in range(1, prior["chunks"] + 1)
-            for seat in job["plan"]["seats"]
-        ]
-        passes = prior["passes"]
-        if (
-            [(p["chunk"], p["role"]) for p in passes] != expected
-            or [p["provider"] for p in passes] != prior["reviewers"]
-            or len({p["id"] for p in passes}) != len(expected)
-            or any(
-                p["verified"] is not True
-                or p["provider"] not in config["providers"]
-                or not re.fullmatch("[0-9a-f]{64}", p["id"])
-                for p in passes
-            )
+        if not compatible_panel(config, job, prior) or (
+            chunk_plan(prior["plan"]) != chunk_plan(job["plan"])
         ):
             return None
         directory = config["repos"][job["repo"]]

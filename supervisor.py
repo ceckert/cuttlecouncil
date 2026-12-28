@@ -24,6 +24,7 @@ import review as r
 import routing
 import publish
 import planner
+import replanning
 import services
 import dashboard
 import followup
@@ -301,6 +302,8 @@ def handle_pr(repo, job, config, guard=None, report=None):
     links = {}
     job.pop("defects", None)
     job.pop("reuse", None)
+    job.pop("repair_shadow", None)
+    job.pop("replan_shadow", None)
     job.update(policy=followup.policy(config, repo), complete=False)
 
     lock = threading.Lock()
@@ -346,6 +349,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
             cwd,
             trust.get(slug) if isinstance(trust, dict) else None,
         )
+        replanning.observe(ROOT, config, job, parts, prepared, verified_panel)
         multi = config.get("incremental") and len(parts) > 1
         scope = chunk_scope(slug, job) if multi else slug
         instructions = followup.chunk_plan(plan) if multi else plan
@@ -471,6 +475,8 @@ def handle_pr(repo, job, config, guard=None, report=None):
                                 break
                     errors = [f.exception() for f in wave]
                     for i in range(offset, offset + len(wave)):
+                        if "repair_shadow" in timings[i]:
+                            job["repair_shadow"] = timings[i]["repair_shadow"]
                         calls["reviewer"] += timings[i].get("calls", 0)
                         timing = job.setdefault("seconds", {})
                         timing["model"] = timing.get("model", 0) + timings[i].get(
@@ -1650,6 +1656,17 @@ def main():
         )
     elif action == "classifier":
         mode = "jev" if config.get("planner") == "jev" else "off"
+        if args.values[:1] == ["shadow"]:
+            if len(args.values) > 2 or (
+                len(args.values) == 2
+                and not re.fullmatch("[1-9][0-9]{0,2}", args.values[1])
+            ):
+                p.error("classifier shadow [1-999]")
+            limit = int(args.values[1]) if len(args.values) == 2 else 100
+            os.environ["GIT_NO_LAZY_FETCH"] = "1"
+            summary = replanning.report(ROOT, config, limit, verified_panel)
+            print(json.dumps(summary, indent=2))
+            return
         if args.values == ["report"]:
             print(
                 json.dumps(
@@ -1664,7 +1681,7 @@ def main():
             return
         if args.values:
             if args.values != ["off"]:
-                p.error("classifier [off|report]")
+                p.error("classifier [off|report|shadow [N]]")
             if mode == "jev" or config.get("classifier") != "off":
                 if mode == "jev":
                     config["planner"] = "heuristic"
