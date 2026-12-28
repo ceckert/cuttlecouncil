@@ -97,3 +97,52 @@ class Scope(unittest.TestCase):
             self.assertEqual(self.select(names=names)[1], self.diff)
         self.diff = self.diff.replace(b"+++ b/b.py", b"+++ b/a.py")
         self.assertEqual(self.select()[1], self.diff)
+
+    def test_quiet_additions_keep_production_and_nearby_tests(self):
+        plan = self.plan | dict(depth="high", reasons=["broad change"])
+        job = self.job | dict(plan=plan, focus=[])
+        old = self.old | dict(
+            plan=plan,
+            focus=[],
+            review_result="clear",
+            passes=[
+                dict(
+                    id="f" * 64,
+                    chunk=1,
+                    role="correctness",
+                    provider="codex",
+                    verified=True,
+                    cached=False,
+                    observations=[],
+                )
+            ],
+        )
+        changed = {"unit/test_demo.py"}
+        paths = changed | {
+            "demo.py",
+            "unit/test_neighbor.py",
+            "other/test_other.py",
+            "README.md",
+        }
+
+        def choose(stats="1\t0\tunit/test_demo.py", body="+assert ok"):
+            with patch.object(
+                planner,
+                "read_patch",
+                return_value=(
+                    stats,
+                    "--- a/unit/test_demo.py\n+++ b/unit/test_demo.py\n@@ -1 +1 @@\n"
+                    + body,
+                ),
+            ):
+                return followup.quiet_subset(
+                    dict(providers=["codex"]), job, old, ".", paths, changed, {}
+                )
+
+        self.assertEqual(choose(), changed | {"demo.py", "unit/test_neighbor.py"})
+        self.assertIsNone(choose(body="+assert retry()"))
+        self.assertIsNone(choose(body="+pass"))
+        self.assertIsNone(choose("80\t0\tunit/test_demo.py"))
+        self.assertIsNone(choose("1\t1\tunit/test_demo.py"))
+        old["passes"][0]["cached"] = True
+        self.assertIsNone(choose())

@@ -151,6 +151,39 @@ esac
         self.commit(text * 701, "beta.py")
         return first
 
+    def test_focus_small_document_revision_of_broad_review(self):
+        self.config["incremental"] = True
+        self.fake(
+            "gh",
+            """case "$*" in
+          *check-runs*) printf 'HTTP/2.0 200 OK\\n\\n'; echo '{"check_runs":[{"conclusion":"success"}]}';;
+          *) cat "$HOME/pr.json";;
+        esac""",
+        )
+        self.commit(("change " + "x" * 72 + "\n") * 700, "alpha.py")
+        self.commit(("change " + "y" * 72 + "\n") * 700, "beta.py")
+        self.commit("change help text", "README.md")
+        first = self.run_pr()
+        self.assertEqual(first["plan"]["depth"], "high")
+        self.assertEqual(first["chunks"], 2)
+        self.commit("change helpful text", "README.md")
+        second = self.run_pr()
+        self.assertEqual(second["scope"]["mode"], "incremental", second["scope"])
+        self.assertEqual(second["scope"]["delta_lines"], 2)
+        self.assertEqual(second["scope"]["selected_files"], 1)
+        self.assertEqual(second["plan"]["seats"], first["plan"]["seats"])
+        self.assertEqual((first["calls"]["reviewer"], second["calls"]["reviewer"]), (4, 2))
+        signal = self.cli("feedback", "signal", "widget", "1", second["head"], "tests")
+        self.assertFalse(json.loads(signal)["grade"])
+        trends = json.loads(self.cli("feedback", "trends"))
+        if trends["protected"]:
+            self.assertEqual(trends["total"], {})
+        else:
+            self.assertEqual(trends["total"]["agent_tests"], 1)
+            self.assertEqual(trends["total"]["small_docs"], 1)
+        self.commit("change more helpful text", "README.md")
+        self.assertEqual(self.run_pr()["scope"]["mode"], "full")
+
     def test_verified_reuse_of_clean_chunk(self):
         first = self.large_review()
         later = self.run_pr()

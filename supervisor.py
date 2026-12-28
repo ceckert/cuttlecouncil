@@ -1133,6 +1133,15 @@ def tick(config, seed=False):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
             pass
 
+        if not todo and not (ROOT / "drain").exists():
+            try:
+                import outcomes
+
+                outcomes.collect(ROOT, config)
+                outcomes.refresh(ROOT, config)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError, r.Failure):
+                pass
+
 
 def run_batch(paths, config, latest):
     """Refill from the ranked queue. Keep family limits in the router."""
@@ -1808,8 +1817,13 @@ def main():
         print(retry_current(config, *args.values[:2], large=action == "retry-large"))
     elif action == "feedback":
         import judgments
+        import outcomes
 
-        if len(args.values) == 2 and args.values[0] == "repair":
+        if args.values == ["trends"]:
+            result_data = outcomes.report(ROOT, config)
+        elif len(args.values) == 5 and args.values[0] == "signal":
+            result_data = outcomes.signal(ROOT, config, *args.values[1:])
+        elif len(args.values) == 2 and args.values[0] == "repair":
             result_data = judgments.repair(
                 ROOT, args.values[1], sys.stdin.buffer.read(2049), config["repos"]
             )
@@ -1859,6 +1873,8 @@ def main():
         )
         base, plan = inspect_pr(repo, job, config, preview=True)
         job.update(merge_base=base, plan=plan, policy=followup.policy(config, repo))
+        if followup.broad(plan):
+            job["focus"] = r.plan(base, job["head"], repo=config["repos"][repo])
         paths, raw = r.read_patch(base, job["head"], repo=config["repos"][repo])
         preview, selected = followup.select(ROOT, config, job, paths, raw, preview=True)
         preview.update(
