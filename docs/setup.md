@@ -161,7 +161,11 @@ ditto build/CuttleCouncil.app ~/Applications/CuttleCouncil.app
 open ~/Applications/CuttleCouncil.app
 ~~~
 
-Look for the eyes icon. Click it for balances, recent PR links and pause/resume. Add the app to Login Items if desired. The build uses a local ad hoc signature. There is no downloaded binary or Apple account requirement. Quit the app before replacing it. Quitting the UI leaves the timer alone.
+Look for the eyes icon or an alert bubble in the menu bar. Click it for balances, recent PR links and pause/resume.
+
+The first time you open this version from `~/Applications/CuttleCouncil.app` or `/Applications/CuttleCouncil.app`, it registers the menu bar app to open at login. Use **ⓘ → Open at Login** to change this. If macOS requires approval, choose **Open Login Items** and allow CuttleCouncil in System Settings. Later launches and upgrades respect your choice. Running a build from the checkout leaves Login Items alone.
+
+Quitting closes the UI for this session. The review timer runs separately. The build uses a local ad hoc signature. There is no downloaded binary or Apple account requirement. Quit the app before replacing it.
 
 **Waybar on Omarchy** · First try `cuttlecouncil waybar` in a terminal. In `~/.config/waybar/config.jsonc` add `"custom/cuttlecouncil"` to your existing `modules-right` array. Merge this property into the same top-level object.
 
@@ -261,7 +265,7 @@ mv ~/.config/systemd/user/cuttlecouncil.{service,timer} ~/.local/share/pr-superv
 systemctl --user daemon-reload
 ~~~
 
-Remove the Waybar module if installed. After stopping the timer, you can remove `~/.local/bin/cuttlecouncil` and the optional app. Review the private job history and caches under `~/.local/share/pr-supervisor` before deleting that directory. Removing local files leaves GitHub comments and vendor logins intact.
+On macOS, turn off **Open at Login** in the app before removing it. If approval is pending, choose **Remove Login Item**. Remove the Waybar module if installed. After stopping the timer, you can remove `~/.local/bin/cuttlecouncil` and the optional app. Review the private job history and caches under `~/.local/share/pr-supervisor` before deleting that directory. Removing local files leaves GitHub comments and vendor logins intact.
 
 ### Inspect a withheld review
 
