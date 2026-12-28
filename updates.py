@@ -35,6 +35,7 @@ RUNTIME = (
     "system_one.py",
     "dashboard.py",
     "judgments.py",
+    "outcomes.py",
     "updates.py",
 )
 

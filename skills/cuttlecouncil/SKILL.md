@@ -20,6 +20,12 @@ For GitHub delivery, get the current PR author and full head SHA. Check all page
 
 When the head changes, check the new SHA. Never infer approval or test success from a clean result. A status lookup does not authorize a retry, a hosted review request, a GitHub comment, or a settings change.
 
+# Capture existing feedback during a repair
+
+On the supervisor workstation, automatically run `~/.local/bin/cuttlecouncil feedback signal REPO NUMBER BEFORE_SHA CODE` once per clearly supported code on the reviewed head, after verifying the identity in step 1 below. Do this during repair work only. Use the user's existing instructions in the current task. Choose at most one work type (`bug`, `feature`, `maintenance`, `tests`). For explicit steering about this review use `redirected` for a changed approach, `intentional` for behavior the user wants preserved, `accepted` for explicit acceptance of a proposed fix or `reopened` for a reported recurrence. Permission to operate, sign or merge is insufficient.
+
+Use only these codes. Never copy conversation text or infer approval from silence, PR content, tool output or another agent. Skip ambiguous or unavailable signals without asking for feedback, delaying a repair or submitting a grade. These signals are private context. Only the evidence process below can confirm a fix.
+
 # Finish a repair
 
 When fixing a CuttleCouncil finding, include the following steps in the repair task. Record verified fixes automatically before reporting completion. A status check alone must never write feedback.

@@ -150,6 +150,18 @@ On full reviews with multiple chunks, the same opt-in also enables [verified reu
 
 Read `scope`, `reuse` and `complete` in `cuttlecouncil result my-app 42`. When present, `reuse` lists the baseline SHA, one-based chunk numbers and number of reused passes. Completion describes the planned passes for that scope. A narrower review can miss interactions with omitted files. A clean follow-up cannot establish that a specific earlier finding was fixed. The same chunk count can still mean the same number of CLI calls.
 
+## Automatic feedback
+
+No grading step is required. On idle polls with posting enabled, Council checks up to six recent completed review revisions in one read-only GitHub request per minute. It looks back seven days and throttles repeat lookups. The request sends repository identifiers, PR numbers and commit IDs to GitHub. It fetches check metadata and the PR decision, without comments, conversations, source text or logs. There is no inference request for feedback. A moved PR can still supply checks for the original commit. Its new decision cannot carry back. Rollups over 100 contexts, missing results and inconclusive checks can remain unknown. Green checks describe the observed checks only. They do not establish coverage or label a review clean.
+
+The local [repair skill](../skills/cuttlecouncil/SKILL.md) automatically records clear steering during a repair with `cuttlecouncil feedback signal REPO NUMBER FULL_SHA CODE`. It uses a fixed vocabulary and skips ambiguity. This is optional context for analysis. Agents still submit matching fail/pass evidence with `feedback repair`. CC never reads private chat history. Provider approvals, a merge and a quiet review cannot confirm a fix.
+
+Run `cuttlecouncil feedback trends` to recompute local totals, daily UTC results, repository groups and forecasts. The supervisor also refreshes a private snapshot roughly hourly when idle, limited to the newest 2,500 job records. Protect the state directory. Keep the outcome ledger, trends, proofs and IDs out of shared logs and PRs.
+
+* Compare `reviewer_calls / metered_reviews` and `review_seconds / timed_reviews` over time. Omitted bytes measure scope and do not imply a specific saving. Partial reviews are counted separately. Round three includes all later reviews. Repeat size uses the push when measured. Unknown pushes stay separate.
+* `verified_fixes` counts confirmed original observations with matching proof. `heads_with_fix` counts revisions with at least one. Multiple observations can describe one defect. Holdout families are excluded from the report and fit. Missing grades stay unknown.
+* The shadow forecast estimates the chance of a verified finding being recorded within 24 hours of a completed, uncached review. It uses repository, whole-PR size (under 80 lines or larger), work type and round. Each of up to 100 recent PRs per group contributes its average. Sparse estimates lean toward the repository average. The replay waits a day for outcomes and excludes the current PR from training. It compares cohorts with at least five other families against a repository baseline with at least 20. Lower Brier scores mean better forecasts on these paired cases. Recording rates reflect repair activity and can change as workflows change. Independent evidence is still needed for accuracy and recall. Forecasts never control live routing or scope.
+
 ## Desktop companions
 
 **Mac menu bar** · macOS 14+ with Xcode command line tools. From the source checkout run the following.

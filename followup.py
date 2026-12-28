@@ -2,8 +2,11 @@
 
 import hashlib
 import json
+import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+import planner
 
 import review as r
 
@@ -83,6 +86,124 @@ def finding_paths(prior):
     return paths
 
 
+def broad(plan):
+    ci = plan["ci"]
+    return (
+        plan["depth"] == "high"
+        and "broad change" in plan["reasons"]
+        and not set(plan["reasons"]).intersection(planner.RISKS)
+        and not plan["assertions_removed"]
+        and ci["checks"] > 0
+        and not ci["failed"]
+        and not ci["pending"]
+        and (ci["patch_percent"] is None or ci["patch_percent"] >= 80)
+    )
+
+
+def quiet_subset(config, job, prior, directory, paths, changed, full):
+    """The only new live exception is a small non-production push after a quiet panel."""
+    if (
+        not broad(prior["plan"])
+        or prior["plan"]["seats"] != job["plan"]["seats"]
+        or prior["focus"] != job["focus"]
+        or prior["findings"]
+        or prior["review_result"] != "clear"
+        or len(changed) > 3
+        or not changed
+        or not changed < set(paths)
+        or any(
+            {
+                "source_approval",
+                "one_time_inspection",
+                "security",
+                "error",
+                "evidence_retry",
+                "operator_retry",
+                "citation_abstention",
+            }
+            & row.keys()
+            for row in (job, prior)
+        )
+    ):
+        return None
+    expected = [
+        (i, seat["role"])
+        for i in range(1, prior["chunks"] + 1)
+        for seat in job["plan"]["seats"]
+    ]
+    passes = prior["passes"]
+    if (
+        [(p["chunk"], p["role"]) for p in passes] != expected
+        or [p["provider"] for p in passes] != prior["reviewers"]
+        or len({p["id"] for p in passes}) != len(expected)
+        or any(
+            p["verified"] is not True
+            or not re.fullmatch("[0-9a-f]{64}", p["id"])
+            or p["cached"] is not False
+            or p["observations"]
+            or p["provider"] not in config["providers"]
+            for p in passes
+        )
+    ):
+        return None
+    docs = all(path.lower().endswith(".md") for path in changed)
+    tests = all(
+        planner.TEST.search(path) and not planner.DOC.search(path) for path in changed
+    )
+    if not (docs or tests):
+        return None
+
+    def local_git(*args, cwd):
+        return r.run(
+            ["git", *args],
+            cwd=cwd,
+            env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
+            timeout=1,
+        )[0]
+
+    stats, patch = planner.read_patch(
+        prior["head"], job["head"], repo=directory, git=local_git
+    )
+    delta = planner.assess(stats, patch, job["plan"]["ci"])
+    full.update(delta_lines=delta["changed_lines"], delta_files=delta["files"])
+    edits = "\n".join(
+        line[1:] for line in patch.splitlines() if line.startswith(("+", "-"))
+    )
+    if (
+        not 0 < delta["changed_lines"] < 80
+        or delta["files"] != len(changed)
+        or any(
+            re.search(pattern, edits, re.I | re.M) for pattern in planner.RISKS.values()
+        )
+        or re.search(
+            r"^(?:new file|deleted file|old mode|new mode|Binary files |[-+]Subproject commit )",
+            patch,
+            re.M,
+        )
+        or any(planner.DEP_FILE_RE.search(p) for p in changed)
+    ):
+        return None
+    if docs:
+        full["strategy"] = "small_docs"
+        return set(changed)
+    if (
+        any(row.split("\t", 2)[1] != "0" for row in stats.rstrip("\0").split("\0"))
+        or not delta["assertions_added"]
+        or planner.SKIP_TEST_RE.search(edits)
+        or planner.ERROR_BRANCH_RE.search(edits)
+    ):
+        return None
+    # Keep all implementation and adjacent tests. Only omit other test directories and docs.
+    full["strategy"] = "add_tests"
+    parents = {PurePosixPath(p).parent for p in changed}
+    return changed | {
+        p
+        for p in paths
+        if not planner.DOC.search(p)
+        and (not planner.TEST.search(p) or PurePosixPath(p).parent in parents)
+    }
+
+
 def select(root, config, job, paths, diff, *, preview=False):
     """Return safe-to-display metadata and the full or selected patch."""
     full = dict(mode="full", files=len(paths), full_bytes=len(diff))
@@ -92,7 +213,8 @@ def select(root, config, job, paths, diff, *, preview=False):
 
     if not config.get("incremental") and not preview:
         return fallback("disabled")
-    if not usable(job["plan"]):
+    wide = broad(job["plan"])
+    if not wide and not usable(job["plan"]):
         return fallback("risk, assertion removal or CI requires full review")
     if len(paths) < 2:
         return fallback("single file")
@@ -109,7 +231,7 @@ def select(root, config, job, paths, diff, *, preview=False):
             or not prior["chunks"]
             or prior["skipped"]
             or len(prior["reviewers"]) != prior["chunks"] * len(prior["plan"]["seats"])
-            or not usable(prior["plan"])
+            or (not wide and not usable(prior["plan"]))
             or (prior["plan"]["depth"] == "low" and job["plan"]["depth"] == "medium")
             or any(f["severity"] in ("P0", "P1") for f in prior["findings"])
         ):
@@ -137,6 +259,10 @@ def select(root, config, job, paths, diff, *, preview=False):
         changed = set(names.decode().split("\0")) - {""}
         revisit = finding_paths(prior)
         keep = changed | revisit
+        if wide:
+            keep = quiet_subset(config, job, prior, directory, paths, changed, full)
+            if not keep:
+                return fallback("broad review requires full coverage")
         if not changed or not keep < set(paths) or b"Subproject commit " in diff:
             return fallback("no safe subset of current files")
 
