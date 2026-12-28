@@ -398,13 +398,20 @@ def apply_jev(
 def read_patch(base, head, *, repo=None):
     opts = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
     stats = r.git(*opts, "--numstat", "-z", base, head, cwd=repo).decode()
-    if any(line.startswith("-\t") for line in stats.split("\0")):
-        raise r.Failure("binary patch")
     diff = r.git(
         *opts, "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, cwd=repo
     )
     if len(diff) > r.MAX_PATCH_BYTES:
         raise r.Failure("oversized patch")
+    rows = stats.split("\0")
+    binary = {row[4:] for row in rows if row.startswith("-\t-\t")}
+    if binary:
+        if binary != r.binary_deletions(diff):
+            raise r.Failure("binary patch")
+        # Count the affected paths, but don't invent line churn for deleted blobs.
+        stats = "\0".join(
+            "0\t0\t" + row[4:] if row.startswith("-\t-\t") else row for row in rows
+        )
     return stats, diff.decode()
 
 
