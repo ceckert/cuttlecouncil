@@ -483,6 +483,21 @@ esac
         self.assertIn("+1:echo change-new", scans)
         self.assertFalse((self.root / "executed").exists())
 
+    def test_sensitive_markdown_requires_whole_versions_patch_and_prompt(self):
+        name = "docs/guide/secrets-reference.md"
+        (self.repo / "docs/guide").mkdir(parents=True)
+        self.commit("change-old", name)
+        self.base = self.git("rev-parse", "HEAD")
+        self.commit("change-new", name)
+        for number, marker in enumerate(("^change-old$", "^change-new$", "^diff --git", "^[+]1:"), 1):
+            self.fake("gitleaks", f"if grep -q '{marker}'; then exit 1; fi")
+            held = self.run_pr(number)
+            self.assertEqual(held["status"], "security_hold")
+            self.assertEqual(held["error"], "gitleaks scan failed")
+            self.assertFalse((self.root / "calls").exists())
+        self.fake("gitleaks", "cat >/dev/null")
+        self.assertEqual(self.run_pr(5)["status"], "clear")
+
     def test_sensitive_shell_script_scan_failure_stops_before_provider(self):
         name = "credentials.sh"
         self.commit("echo change-old", name)

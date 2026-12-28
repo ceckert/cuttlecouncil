@@ -178,12 +178,20 @@ def wait_for_ci(job, config, ci):
     )
 
 
+def large_review(job):
+    return (
+        job.get("operator_retry") is True
+        and job.get("large_review") == [job["base"], job["head"]]
+    )
+
+
 def inspect_pr(repo, job, config, *, preview=False):
     slug = config["slugs"][repo]
     directory = config["repos"][repo]
     base = ensure_commits(slug, job["base"], job["head"], directory)
+    large = not preview and large_review(job)
     if config.get("planner") == "jev":
-        stats, diff = planner.read_patch(base, job["head"], repo=directory)
+        stats, diff = planner.read_patch(base, job["head"], repo=directory, large=large)
         plan = planner.assess(stats, diff, planner.ci(slug, job["head"]))
         # A preview is local. A deferred job gets a fresh plan on the next poll.
         if preview:
@@ -194,7 +202,7 @@ def inspect_pr(repo, job, config, *, preview=False):
             plan, stats=stats, diff=diff, thresholds=config.get("jev_thresholds"),
             calls=job.get("calls"),
         )
-    return base, planner.plan(base, job["head"], slug, repo=directory)
+    return base, planner.plan(base, job["head"], slug, repo=directory, large=large)
 
 
 def pass_record(review, trace, chunk, role, depth, context):
@@ -352,6 +360,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
             select=select,
             hinted=hinted,
             links=links,
+            large=large_review(job),
         )
         job["chunks"] = len(parts)
         slug = config["slugs"][repo]
@@ -1330,6 +1339,8 @@ def diagnose(config, number, sha):
                 scan="Committed versions where present and patch passed Gitleaks",
                 reason="Legacy filename hold. The next eligible batch repeats all scans automatically.",
             )
+    elif dashboard.document_hold(job):
+        data.update(reason="Markdown filename eligible for full rescan", retry_option=True)
     elif status == "security_hold":
         data.update(reason="Hard hold. Keep withheld and inspect locally.")
     elif status in ("incomplete", "interrupted"):
@@ -1430,7 +1441,7 @@ def acknowledge(config, job_id, updated, *, restore=False):
     return "Acknowledged locally. Council review remains incomplete."
 
 
-def retry_target(config, job_id, updated):
+def retry_target(config, job_id, updated, *, large=False):
     path = next((p for p in (ROOT / "jobs").glob("*.json") if p.stem == job_id), None)
     if not path or (ROOT / "paused").exists():
         return None
@@ -1444,17 +1455,21 @@ def retry_target(config, job_id, updated):
         or job.get("kind") != "review"
         or str(job["updated"]) != updated
         or not dashboard.can_retry(job)
+        or (large and (
+            job["status"] != "incomplete"
+            or job.get("error") not in ("oversized patch", "large patch exceeds fragment limit")
+        ))
     ):
         return None
     return path, job
 
 
-def save_retry(config, job_id, updated):
+def save_retry(config, job_id, updated, *, large=False):
     # Never wait for the batch lock or modify a worker's job. Only local writers
     # contend for this short lock, with no CLI or network activity inside it.
     with (ROOT / "retry.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        target = retry_target(config, job_id, updated)
+        target = retry_target(config, job_id, updated, large=large)
         if not target:
             return "Job changed, unavailable or paused."
         path, job = target
@@ -1467,7 +1482,8 @@ def save_retry(config, job_id, updated):
             dict(
                 requested=int(time.time()),
                 updated=updated,
-                fingerprint=dashboard.job_fingerprint(job, config),
+                large=large,
+                fingerprint=dashboard.retry_fingerprint(job, config, large),
             ),
         )
         return "Retry saved. The supervisor will check eligibility and receipts."
@@ -1527,15 +1543,16 @@ def admit_retries(config, snapshot, *, exclude=()):
             continue
         try:
             pending = load(request)
-            target = retry_target(config, request.stem, pending["updated"])
+            large = pending.get("large") is True
+            target = retry_target(config, request.stem, pending["updated"], large=large)
             if target:
                 path, job = target
                 if type(health.get(job["repo"])) is not int:
                     continue
                 if path in valid and pending[
                     "fingerprint"
-                ] == dashboard.job_fingerprint(job, config):
-                    message = verify_retry(config, path, job)
+                ] == dashboard.retry_fingerprint(job, config, large):
+                    message = verify_retry(config, path, job, large=large)
                     print(request.stem, message, flush=True)
             if not (ROOT / "paused").exists():
                 request.unlink(missing_ok=True)
@@ -1544,22 +1561,22 @@ def admit_retries(config, snapshot, *, exclude=()):
             print("Retry verification deferred", flush=True)
 
 
-def retry_current(config, job_id, updated):
+def retry_current(config, job_id, updated, *, large=False):
     """Use the fast path when idle and a durable request while busy."""
     with (ROOT / "supervisor.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return save_retry(config, job_id, updated)
-        target = retry_target(config, job_id, updated)
+            return save_retry(config, job_id, updated, large=large)
+        target = retry_target(config, job_id, updated, large=large)
         if not target:
             return "Job changed, unavailable or paused."
         if (ROOT / "retry-requests" / target[0].name).exists():
             return "Retry already requested. No need to retry again."
-        return verify_retry(config, *target)
+        return verify_retry(config, *target, large=large)
 
 
-def verify_retry(config, path, job):
+def verify_retry(config, path, job, *, large=False):
     repo, number, sha = job["repo"], job["number"], job["head"]
     slug = config["slugs"][repo]
     endpoint = f"repos/{slug}/pulls/{number}"
@@ -1575,7 +1592,11 @@ def verify_retry(config, path, job):
     if (ROOT / "paused").exists() or load(path) != job or load(CONFIG) != config:
         return "State changed. Refresh before retrying."
     # Keep per-head budgets, including any spent evidence retry.
+    if dashboard.document_hold(job):
+        job.pop("security")
     job.update(operator_retry=True, base=pr["base"]["sha"])
+    if large:
+        job["large_review"] = [job["base"], sha]
     for field in ("live", "error", "retry_after", "poll_deferred"):
         job.pop(field, None)
     record(path, job, "queued")
@@ -1615,6 +1636,7 @@ def main():
             "latest",
             "retry",
             "retry-current",
+            "retry-large",
             "acknowledge",
             "waive-hold",
             "restore-hold",
@@ -1737,10 +1759,10 @@ def main():
         if len(args.values) != 3 or args.values[-1] != "confirm":
             p.error(f"{action} JOB_ID UPDATED confirm")
         print(acknowledge(config, *args.values[:2], restore=action == "restore-attention"))
-    elif action == "retry-current":
+    elif action in ("retry-current", "retry-large"):
         if len(args.values) != 3 or args.values[-1] != "confirm":
-            p.error("retry-current JOB_ID UPDATED confirm")
-        print(retry_current(config, *args.values[:2]))
+            p.error(f"{action} JOB_ID UPDATED confirm")
+        print(retry_current(config, *args.values[:2], large=action == "retry-large"))
     elif action == "feedback":
         import judgments
 
@@ -1986,6 +2008,7 @@ def main():
                 p.error("already running")
             job.pop("error", None)
             job.pop("results", None)
+            job.pop("large_review", None)
             job.pop("security", None)
             job.pop("source_approval", None)
             job.pop("post_attempts", None)

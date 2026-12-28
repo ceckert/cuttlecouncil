@@ -211,6 +211,34 @@ class Chunks(unittest.TestCase):
                     with self.assertRaisesRegex(r.Failure, "fragment limit"):
                         r.prepare("base", "head", ".")
 
+    def test_large_retry_has_separate_shared_ceiling(self):
+        for reader in (planner.read_patch, r.read_patch):
+            with patch.object(r, "git", side_effect=[b"file", b"a" * 3_000_000]):
+                self.assertEqual(len(reader("base", "head", large=True)[1]), 3_000_000)
+            with patch.object(r, "git", side_effect=[b"file", b"a" * 3_000_001]):
+                with self.assertRaisesRegex(r.Failure, "oversized patch"):
+                    reader("base", "head", large=True)
+
+    def test_large_retry_checks_every_fragment_before_returning(self):
+        for count in (36, 37):
+            files = [
+                HEADER.replace("file", f"file{i}") + "@@ -0,0 +1 @@\n+" + "x" * 65_000 + "\n"
+                for i in range(count)
+            ]
+            raw = "".join(files).encode()
+            paths = b"\0".join(f"file{i}".encode() for i in range(count))
+            with patch.object(r, "git", side_effect=[paths, raw]), patch.object(r, "scan") as scan:
+                if count == 36:
+                    parts = r.prepare("base", "head", ".", large=True)
+                    self.assertEqual(len(parts), count)
+                    self.assertEqual([c.args[0] for c in scan.call_args_list],
+                                     [raw.decode()] + [prompt for prompt, _ in parts])
+                    self.assertTrue(all(len(text.encode()) <= r.LIMIT
+                                        for text, _ in r.number_patch(raw.decode())))
+                else:
+                    with self.assertRaisesRegex(r.Failure, "fragment limit"):
+                        r.prepare("base", "head", ".", large=True)
+
     def test_raw_byte_boundary_shared_by_planner_and_review(self):
         for reader in (planner.read_patch, r.read_patch):
             with patch.object(r, "git", side_effect=[b"file", b"a" * 1_000_000]):
