@@ -553,7 +553,12 @@ private struct OverridePanel: View {
                         let checked = Binding(get: { selected.contains(item.id) }, set: { on in
                             if on { selected.insert(item.id) } else { selected.remove(item.id) }
                         })
-                        Toggle(isOn: checked) {
+                        HStack(alignment: .top, spacing: 6) {
+                            if confirming {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal)
+                            } else {
+                                Toggle(item.label, isOn: checked).toggleStyle(.checkbox).labelsHidden()
+                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: item.label).fontWeight(.semibold)
                                 Text(verbatim: item.reason).foregroundStyle(.secondary)
@@ -562,7 +567,7 @@ private struct OverridePanel: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        .toggleStyle(.checkbox).disabled(confirming)
+                        .accessibilityElement(children: .contain)
                     }
                     if eligible.count < jobs.count {
                         Text("Other alerts need individual inspection.").foregroundStyle(.secondary)
