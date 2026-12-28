@@ -1133,7 +1133,7 @@ def tick(config, seed=False):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
             pass
 
-        if not todo and not (ROOT / "drain").exists():
+        if not todo:
             try:
                 import outcomes
 
