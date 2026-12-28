@@ -40,38 +40,29 @@ def repair_prompt(lines, dispute):
 
 
 def check_repair(lines, dispute, findings):
-    """Offline acceptance control. A partial or unrelated answer cannot pass."""
+    """Validate every quote and restrict the independent answer to the target set."""
     publish.verify_evidence(findings, lines)
     checked = publish.validate(findings, dispute.locations, unique=False)
     dispute.check_replacement(checked)
     return checked
 
 
-def measure_repair(timing, prompt, lines, dispute):
-    if timing is None:
-        return
+def prepare_repair(timing, prompt, lines, dispute, cwd):
+    """Use the scanned original if the window would be too large to build."""
     try:
         candidate = repair_prompt(lines, dispute)
-        timing["repair_shadow"] = dict(
+    except r.Failure:
+        if timing is not None:
+            timing["citation_repair"] = dict(unavailable=True)
+        return prompt
+    r.scan(candidate, cwd)
+    if timing is not None:
+        timing["citation_repair"] = dict(
             targets=len(dispute.locations),
             original_bytes=len(prompt.encode()),
             focused_bytes=len(candidate.encode()),
         )
-    except Exception:
-        # Optional measurements must never interrupt the independent retry.
-        timing["repair_shadow"] = dict(unavailable=True)
-
-
-def compare_repair(timing, lines, dispute, findings):
-    """Can the actual second answer also pass the narrower location checks?"""
-    if timing is None or "focused_bytes" not in timing.get("repair_shadow", {}):
-        return
-    try:
-        check_repair(lines, dispute, findings)
-    except Exception:
-        timing["repair_shadow"]["compatible"] = False
-    else:
-        timing["repair_shadow"]["compatible"] = True
+    return candidate
 
 
 def local_git(*args, cwd):
@@ -285,7 +276,9 @@ def report(root, config, limit, verify):
     by_depth = Counter()
     projected = comparison()
     identical = comparison()
-    repairs = Counter(retries=0, measured=0)
+    repairs = Counter(
+        retries=0, measured=0, focused_attempts=0, focused_verified=0, partial_reports=0
+    )
     repeats = small = small_calls = recorded = 0
     for job in rows:
         key = families.family(job)
@@ -295,7 +288,20 @@ def report(root, config, limit, verify):
             continue
         if job.get("evidence_retry"):
             repairs["retries"] += 1
-            info = job.get("repair_shadow", {})
+            info = job.get("citation_repair", job.get("repair_shadow", {}))
+            if "citation_repair" in job:
+                if info.get("attempted"):
+                    repairs["focused_attempts"] += 1
+                    if job["evidence_retry"] == "verified":
+                        repairs["focused_verified"] += 1
+                if (
+                    any(
+                        item.get("reason") == "unconfirmed citations"
+                        for item in job.get("skipped", [])
+                    )
+                    and job["status"] in evaluation.DELIVERED
+                ):
+                    repairs["partial_reports"] += 1
             if "focused_bytes" in info:
                 repairs["measured"] += 1
                 if "compatible" in info:

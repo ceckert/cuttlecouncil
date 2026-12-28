@@ -19,7 +19,7 @@ Run `cuttlecouncil result my-app 42` from the supervisor host. Check the full he
 | Partial review, 2/3 passes | Read which role was skipped. If resilience was missing on a refund change, manually check what happens when a worker retries after a timeout. |
 | Pending publication | Give delivery time to retry. Check the current head again before intervening. |
 | Incomplete or interrupted | Inspect the local job with `cuttlecouncil show JOB_ID`. Check Git access, scanner availability and citation failures. Fix the cause before a manual retry. |
-| Patch exceeds byte or fragment limit | Split the PR into smaller changes. The maximum is 768,000 raw bytes, with a 12-fragment limit above 384,000 bytes. More fragments can use more subscription calls. Retrying unchanged will hit the same limit. |
+| Patch exceeds byte or fragment limit | Split the PR into smaller changes. The maximum is 1,000,000 raw bytes, with a 12-fragment limit above 384,000 bytes. More fragments can use more subscription calls. Retrying unchanged will hit the same limit. |
 | Legacy filename hold | The next eligible batch repeats local scans automatically. |
 | Security hold | Follow [local inspection instructions](setup.md#inspect-a-withheld-review). Avoid copying the blocked patch into another reviewer. |
 

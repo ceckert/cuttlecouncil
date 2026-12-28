@@ -19,7 +19,7 @@ PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Keep per-call and full-source inspection budgets independent of PR size.
 STANDARD_PATCH_BYTES = 384_000
-MAX_PATCH_BYTES = 768_000
+MAX_PATCH_BYTES = 1_000_000
 MAX_LARGE_PATCH_FRAGMENTS = 12
 # Seconds allowed for one Claude review. High effort on a full chunk has been
 # measured at 130 to 160 seconds, so 240 left too little room for a slow response.

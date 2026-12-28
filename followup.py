@@ -29,6 +29,7 @@ def policy(config, repo):
         "followup.py",
         "supervisor.py",
         "routing.py",
+        "replanning.py",
     ):
         digest.update(Path(__file__).with_name(name).read_bytes())
     return digest.hexdigest()

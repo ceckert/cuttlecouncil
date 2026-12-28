@@ -301,13 +301,16 @@ def handle_pr(repo, job, config, guard=None, report=None):
     claims = []
     links = {}
     job.pop("defects", None)
+    job.pop("findings", None)
     job.pop("reuse", None)
     job.pop("repair_shadow", None)
+    job.pop("citation_repair", None)
     job.pop("replan_shadow", None)
     job.update(policy=followup.policy(config, repo), complete=False)
 
     lock = threading.Lock()
     retry_owner = None
+    citation_gap = False
 
     def claim_evidence_retry(step):
         nonlocal retry_owner
@@ -471,12 +474,14 @@ def handle_pr(repo, job, config, guard=None, report=None):
                             # wakes us, so no optional worker can be stranded.
                             future.add_done_callback(lambda _: admitted.set())
                             admitted.wait()
-                            if future.done() and future.exception() is not None:
+                            if future.done() and not isinstance(
+                                future.exception(), (type(None), publish.UnconfirmedCitation)
+                            ):
                                 break
                     errors = [f.exception() for f in wave]
                     for i in range(offset, offset + len(wave)):
-                        if "repair_shadow" in timings[i]:
-                            job["repair_shadow"] = timings[i]["repair_shadow"]
+                        if "citation_repair" in timings[i]:
+                            job["citation_repair"] = timings[i]["citation_repair"]
                         calls["reviewer"] += timings[i].get("calls", 0)
                         timing = job.setdefault("seconds", {})
                         timing["model"] = timing.get("model", 0) + timings[i].get(
@@ -500,16 +505,30 @@ def handle_pr(repo, job, config, guard=None, report=None):
                                 claims.append((finding, row, run["verified"] is True))
                     for error in errors:
                         if error and not isinstance(
-                            error, (routing.Deferred, PollUnavailable)
+                            error,
+                            (routing.Deferred, PollUnavailable, publish.UnconfirmedCitation),
                         ):
                             raise error
-                    if retry_owner and job.get("evidence_retry") == "unconfirmed":
+                    # Only a validated abstention may leave a gap. Failed
+                    # scans, invalid locations and provider failures still stop.
+                    if any(isinstance(e, publish.UnconfirmedCitation) for e in errors):
+                        citation_gap = True
+                    if retry_owner and job.get("evidence_retry") == "unconfirmed" and (
+                        not citation_gap
+                        or (offset == 0 and isinstance(errors[0], routing.Deferred))
+                        or any(isinstance(e, PollUnavailable) for e in errors)
+                    ):
                         raise publish.UnverifiedEvidence(
                             "evidence retry did not complete"
                         )
                     for i, future in enumerate(wave, offset):
                         try:
                             results.append(future.result())
+                        except publish.UnconfirmedCitation:
+                            job["skipped"].append(
+                                dict(chunk=index, role=seats[i]["role"], reason="unconfirmed citations")
+                            )
+                            results.append(None)
                         except routing.Deferred:
                             if i == 0:
                                 attempts = timings[i].get("calls", 0)
@@ -522,16 +541,12 @@ def handle_pr(repo, job, config, guard=None, report=None):
                                 ):
                                     raise MalformedResponse from None
                                 raise
+                            job["skipped"].append(
+                                dict(chunk=index, role=seats[i]["role"], reason="no other eligible provider")
+                            )
                             results.append(None)
             for seat, review in zip(seats, results):
                 if review is None:
-                    job["skipped"].append(
-                        dict(
-                            chunk=index,
-                            role=seat["role"],
-                            reason="no other eligible provider",
-                        )
-                    )
                     continue
                 job["reviewers"].append(review["provider"])
                 job["models"].append(
@@ -541,6 +556,10 @@ def handle_pr(repo, job, config, guard=None, report=None):
     job["complete"] = not job["skipped"] and len(job["reviewers"]) == len(parts) * len(
         plan["seats"]
     )
+    if citation_gap:
+        covered = {p["chunk"] for p in job["passes"] if p["verified"]}
+        if not claims or len(covered) != len(parts) or not all(ok for _, _, ok in claims):
+            raise publish.UnverifiedEvidence("retry did not confirm all cited lines")
     return "findings" if claims else "clear"
 
 
