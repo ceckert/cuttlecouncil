@@ -5,6 +5,7 @@ import json
 import re
 import tempfile
 import time
+from typing import NamedTuple
 
 import review as r
 
@@ -695,6 +696,27 @@ def related_location(item):
     return " · Related " + location(item["related"]) if "related" in item else ""
 
 
+class _Signals(NamedTuple):
+    fields: list[set[str]]
+    words: set[str]
+    qualifiers: set[str]
+    trigger: str
+    directions: set[str]
+    actions: set[str]
+    failures: set[str]
+    codes: set[str]
+
+
+def _identifiers(text):
+    # Keep compound names intact. A few shared words inside two different
+    # function names or error labels do not establish a common failure.
+    return {
+        name
+        for name in re.findall(r"\b[A-Za-z][A-Za-z0-9_]{4,}\b", text)
+        if "_" in name or re.search(r"[a-z][A-Z]", name)
+    }
+
+
 def _signals(detail):
     fields = semantics(detail)
     if not fields["trigger"]:
@@ -716,7 +738,16 @@ def _signals(detail):
         )
     )
     trigger = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", fields["trigger"]).lower()
-    return features, set.union(*features), qualifiers, trigger, _directions(trigger)
+    return _Signals(
+        features,
+        set.union(*features),
+        qualifiers,
+        trigger,
+        _directions(trigger),
+        _identifiers(fields["trigger"]),
+        _identifiers(fields["mechanism"]),
+        set(re.findall(r"\b[1-5][0-9]{2}\b", fields["mechanism"])),
+    )
 
 
 _COMMON = frozenset(
@@ -788,10 +819,13 @@ def _switch_match(change, action):
 def _overlap(left, right, distance):
     # A presentation hint only. Require shared trigger, mechanism and impact
     # vocabulary independently. Similar fixes alone say little about the defect.
-    fields, words, qualifiers, trigger, first = left
-    other, terms, guards, peer, second = right
-    if first and second and first.isdisjoint(second):
+    if (
+        left.directions
+        and right.directions
+        and left.directions.isdisjoint(right.directions)
+    ):
         return False
+    qualifiers, guards = left.qualifiers, right.qualifiers
     flags = {"enabled", "disabled"}
     if qualifiers & flags and guards & flags and qualifiers != guards:
         return False
@@ -799,12 +833,39 @@ def _overlap(left, right, distance):
         # Only a same-line paraphrase can explain differing boolean literals.
         if distance or (qualifiers ^ guards) - {"true", "false"}:
             return False
-        if not (_switch_match(trigger, peer) or _switch_match(peer, trigger)):
+        if not (
+            _switch_match(left.trigger, right.trigger)
+            or _switch_match(right.trigger, left.trigger)
+        ):
             return False
-    common = len(words & terms)
+    fields, other = left.fields, right.fields
+    common = len(left.words & right.words)
+    shorter = min(len(left.words), len(right.words))
+    if distance == 1:
+        if left.codes and right.codes and left.codes != right.codes:
+            return False
+        for a, b in ((left.actions, right.actions), (left.failures, right.failures)):
+            if a and b and a.isdisjoint(b):
+                return False
+        # Neighboring lines can cite an operation and its error handling.
+        # Two distinct shared identifiers must independently corroborate
+        # the trigger and the mechanism before accepting less prose overlap.
+        actions = left.actions & right.actions
+        failures = left.failures & right.failures
+        if (
+            actions
+            and failures
+            and len(actions | failures) >= 2
+            and common >= 12
+            and common >= 0.45 * shorter
+            and len(fields[0] & other[0]) >= 3
+            and len(fields[2] & other[2]) >= 3
+            and len(fields[3] & other[3]) >= 2
+        ):
+            return True
     return (
         common >= 8
-        and common >= (0.55 if distance else 0.30) * min(len(words), len(terms))
+        and common >= (0.55 if distance else 0.30) * shorter
         and len(fields[0] & other[0]) >= 2
         and bool(fields[2] & other[2])
         and bool(fields[3] & other[3])
@@ -848,21 +909,26 @@ def receipt_groups(job, inline, digest):
                 neighbors.setdefault(id(peer), []).append(item)
         peers.append((item, origin, signals))
 
-    # Keep existing inline anchors. Attach the other cited line to the
-    # thread instead of starting another discussion or hiding a rating.
-    remaining = {id(row) for row in digest}
+    # Decide inline eligibility first. Two adjacent inline reports can
+    # share the higher-priority thread. Never promote a new thread.
+    summary_ids = {id(row) for row in digest}
+    remaining = summary_ids | {id(row) for row in inline}
 
     def render(items, thread):
         result = []
         for item in sorted(items, key=lambda row: row["severity"]):
-            if not thread and id(item) not in remaining:
+            if id(item) not in remaining:
                 continue
-            remaining.discard(id(item))
+            remaining.remove(id(item))
             peers = neighbors.get(id(item), [])
             if len(peers) == 1:
                 peer = peers[0]
                 if (
                     id(peer) in remaining
+                    and (
+                        id(peer) in summary_ids
+                        or (thread and abs(item["line"] - peer["line"]) == 1)
+                    )
                     and len(neighbors[id(peer)]) == 1
                     and item["severity"] <= peer["severity"]
                 ):

@@ -301,6 +301,118 @@ class ReportPairs(unittest.TestCase):
                     len(publish.receipt_groups(job, [], job["findings"])[1]), 2
                 )
 
+    def adjacent_claims(self):
+        a = dict(
+            self.first,
+            line=27,
+            detail=(
+                "When a courier accepts a parcel and label printing fails after ReserveSlot succeeds. "
+                "Expected booking and dispatch to commit together or restore the previous manifest. "
+                "Instead the handler returns 503 label_queue_failed with a permanent reservation and a pending pickup. "
+                "Impact the courier receives a failed request but the parcel still occupies a reserved slot. Fix retry."
+            ),
+        )
+        b = dict(
+            self.other,
+            line=28,
+            detail=(
+                "When ReserveSlot succeeds and printing a shipping label fails. "
+                "Expected atomic checkout or automatic recovery of the lost delivery window. "
+                "Instead the handler reports HTTP 503 label_queue_failed although the booking was saved. "
+                "Impact a failed parcel request leaves the courier with an orphan shipment, exhausting warehouse capacity. Fix reconcile."
+            ),
+        )
+        return a, b
+
+    def test_adjacent_reports_preserve_both_ratings_lines_and_details(self):
+        high, low = self.adjacent_claims()
+        for x, y in ((low, high), (high, low), (dict(high, severity="P2"), low)):
+            job = self.make(x, y)
+            before = deepcopy(job)
+            for size in (0, 1, 2):
+                ordered = sorted(job["findings"], key=lambda a: a["severity"])
+                threads, rows = publish.receipt_groups(
+                    job, ordered[:size], ordered[size:]
+                )
+                self.assertEqual(len(threads), int(size > 0))
+                (group,) = threads + rows
+                self.assertEqual(group["severity"], ordered[0]["severity"])
+                self.assertEqual(group["line"], ordered[0]["line"])
+                self.assertEqual(group["overlap"], ordered[1])
+                self.assertEqual(ordered[0]["detail"], group["detail"])
+                self.assertEqual(job, before)
+
+    def test_adjacent_exception_requires_matched_cause_and_impact(self):
+        high, low = self.adjacent_claims()
+        for change in [
+            dict(line=29),
+            dict(path="carrier.py"),
+            dict(detail=low["detail"].replace("ReserveSlot", "ReleaseSlot")),
+            dict(
+                detail=low["detail"].replace("label_queue_failed", "label_queue_full")
+            ),
+            dict(detail=low["detail"].replace("503", "409")),
+            dict(
+                detail=low["detail"].replace(
+                    "ReserveSlot succeeds", "ReserveSlot never succeeds"
+                )
+            ),
+            dict(
+                detail=low["detail"].split(". Impact")[0]
+                + ". Impact operator dashboard goes blank. Fix retry."
+            ),
+        ]:
+            with self.subTest(change=change):
+                job = self.make(high, dict(low, **change))
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+
+    def test_adjacent_match_rejects_ambiguity_and_unverified_roles(self):
+        high, low = self.adjacent_claims()
+        for field, value in [
+            ("verified", False),
+            ("role", "0"),
+            ("chunk", 2),
+            ("context", "other"),
+        ]:
+            job = self.make(high, low)
+            job["passes"][1][field] = value
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+            )
+        job = self.make(high, low, dict(low, line=26))
+        self.assertEqual(len(publish.receipt_groups(job, [], job["findings"])[1]), 3)
+
+    def test_adjacent_conflicts_override_similar_prose(self):
+        first, _ = self.adjacent_claims()
+        for term, replacement in [
+            ("ReserveSlot", "ReleaseSlot"),
+            ("label_queue_failed", "label_queue_full"),
+            ("503", "409"),
+        ]:
+            second = dict(
+                first, line=28, detail=first["detail"].replace(term, replacement)
+            )
+            job = self.make(first, second)
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+            )
+
+    def test_adjacent_inline_pair_keeps_citations_and_thread_limit(self):
+        high, low = self.adjacent_claims()
+        third = dict(self.other, path="hub.py")
+        fourth = dict(self.other, path="zones.py")
+        job = self.make(high, low, third, fourth)
+        inline, digest = publish.split_findings(job, [], None)
+        self.assertEqual(len(inline), 3)
+        threads, rows = publish.receipt_groups(job, inline, digest)
+        self.assertEqual([t["path"] for t in threads], ["cart.py", "hub.py"])
+        self.assertEqual(rows, [fourth])
+        self.assertEqual(threads[0]["line"], high["line"])
+        self.assertIn("cart.py:28", publish.review_detail(threads[0]))
+        self.assertIn("label", publish.review_detail(threads[0]))
+
     def test_priority_rubric(self):
         self.assertIn("P1", review.PROMPT)
         self.assertIn("reachable", review.PROMPT)

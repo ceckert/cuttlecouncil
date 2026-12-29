@@ -122,6 +122,8 @@ The `review-priority-v2` reviewer reserves P1 for serious failures with a reacha
 
 A receipt can mark two observations as **Possible overlap**. Each must come from a different verified role in the same chunk and context, on the same file within 24 lines. The comparison requires shared language in the trigger, mechanism and consequence. It ignores proposed fixes, uses stricter overlap across different lines and leaves ambiguous matches separate. A pair can still describe two defects.
 
+Reports one line apart can cite an operation and its error handling separately. CC allows more variation in the wording when both reviewers name the same operation and failure and describe a similar impact. Conflicting identifiers or status codes keep neighboring reports separate. When both would qualify for inline comments, a matched pair shares one thread at the higher priority with both locations shown. No extra thread is opened in its place.
+
 Different priority ratings do not prevent grouping. On the same cited line, an explicit switch of a named enable flag from true to false can match a reviewer describing the corresponding disable action, and vice versa. Opposite directions stay separate. An additional condition, an ambiguous target or insufficient shared evidence can prevent a match.
 
 Both descriptions, ratings and locations remain available. The higher priority comes first. An inline thread can include a report on another line in the same file, with its location shown. Long summaries revert to separate entries before shortening. Local counts, repair evidence, feedback IDs, grading, follow-up scope and routing are unchanged. No extra model calls are made for grouping.
