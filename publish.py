@@ -705,6 +705,8 @@ class _Signals(NamedTuple):
     actions: set[str]
     failures: set[str]
     codes: set[str]
+    mechanism: str
+    impact: str
 
 
 def _identifiers(text):
@@ -747,6 +749,8 @@ def _signals(detail):
         _identifiers(fields["trigger"]),
         _identifiers(fields["mechanism"]),
         set(re.findall(r"\b[1-5][0-9]{2}\b", fields["mechanism"])),
+        fields["mechanism"].lower(),
+        fields["consequence"].lower(),
     )
 
 
@@ -816,6 +820,66 @@ def _switch_match(change, action):
     return not re.search(r"\b(?:true|false|enabled|disabled)\b", rest)
 
 
+def _pending_cache_match(pending, concurrent):
+    """'Not yet cached' describes timing only for a corroborated stale fill."""
+    if pending.qualifiers != {"not"} or concurrent.qualifiers:
+        return False
+    before, peer = pending.trigger, concurrent.trigger
+    if not re.search(r"\bnot yet cached\b", before) or re.search(
+        r"\bnot\b|n['’]t\b", before.replace("not yet cached", "", 1) + " " + peer
+    ):
+        return False
+    if not re.search(r"\bmisses (?:[a-z]+ ){0,3}cache\b", peer) or not re.search(
+        r"\b(?:concurrently|overlaps?|in[- ]flight)\b", peer
+    ):
+        return False
+    # Require the same named lookup and invalidator. In the timing account,
+    # the lookup has returned and invalidation occurs before cache publication.
+    shared = pending.actions & concurrent.actions
+    lookup, _, invalidation = before.partition("not yet cached")
+    if not (
+        any(
+            re.match(r"(?:Get|Fetch|Load|Read)[A-Z]", name)
+            and _words(name) in _words(lookup)
+            for name in shared
+        )
+        and any(
+            re.match(r"(?:Invalidate|Evict)[A-Z]", name)
+            and _words(name) in _words(invalidation)
+            for name in shared
+        )
+    ):
+        return False
+    for claim in (pending, concurrent):
+        if not re.search(
+            r"\bunconditionally (?:stores?|writes?|inserts?)\b.*\bafter (?:the )?"
+            r"(?:invalidation|eviction|delete|removal)\b",
+            claim.mechanism,
+        ):
+            return False
+    return len(pending.fields[3] & concurrent.fields[3]) >= 3
+
+
+def _missed_check(left, right):
+    """Connect two descriptions of a test passing despite a skipped check."""
+    subjects = (left.fields[0] & right.fields[0]) - {"test", "regression"}
+    if not all(
+        "test" in claim.fields[1]
+        and "skip" in claim.fields[2]
+        and not re.search(r"\b(?:not|never|cannot|no)\b|n['’]t\b", claim.mechanism)
+        and subjects & claim.fields[3]
+        for claim in (left, right)
+    ):
+        return False
+    return bool(
+        re.search(r"\b(?:are|is) (?:silently )?ignored\b", left.impact)
+        and re.search(
+            r"\btests? (?:can |may |still )?pass(?:es)? (?:while|despite|even)\b",
+            right.impact,
+        )
+    )
+
+
 def _overlap(left, right, distance):
     # A presentation hint only. Require shared trigger, mechanism and impact
     # vocabulary independently. Similar fixes alone say little about the defect.
@@ -830,10 +894,15 @@ def _overlap(left, right, distance):
     if qualifiers & flags and guards & flags and qualifiers != guards:
         return False
     if qualifiers - flags != guards - flags:
-        # Only a same-line paraphrase can explain differing boolean literals.
-        if distance or (qualifiers ^ guards) - {"true", "false"}:
+        # Qualifier exceptions require positive evidence at the identical line.
+        if distance:
             return False
-        if not (
+        if (qualifiers ^ guards) == {"not"}:
+            if not (
+                _pending_cache_match(left, right) or _pending_cache_match(right, left)
+            ):
+                return False
+        elif (qualifiers ^ guards) - {"true", "false"} or not (
             _switch_match(left.trigger, right.trigger)
             or _switch_match(right.trigger, left.trigger)
         ):
@@ -868,7 +937,13 @@ def _overlap(left, right, distance):
         and common >= (0.55 if distance else 0.30) * shorter
         and len(fields[0] & other[0]) >= 2
         and bool(fields[2] & other[2])
-        and bool(fields[3] & other[3])
+        and (
+            bool(fields[3] & other[3])
+            or (
+                not distance
+                and (_missed_check(left, right) or _missed_check(right, left))
+            )
+        )
     )
 
 

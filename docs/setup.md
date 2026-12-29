@@ -126,6 +126,8 @@ Reports one line apart can cite an operation and its error handling separately. 
 
 Different priority ratings do not prevent grouping. On the same cited line, an explicit switch of a named enable flag from true to false can match a reviewer describing the corresponding disable action, and vice versa. Opposite directions stay separate. An additional condition, an ambiguous target or insufficient shared evidence can prevent a match.
 
+Two additional wording checks apply only at the same line. “Not yet cached” can describe a lookup in progress when both accounts identify the same lookup and invalidation operations and describe a later stale write. A skipped test check can also be described as a regression going unnoticed or a test passing despite the defect. Both accounts must identify a skipped check and tie the impact to the same affected subject. Each rule still requires a unique pair from verified roles.
+
 Both descriptions, ratings and locations remain available. The higher priority comes first. An inline thread can include a report on another line in the same file, with its location shown. Long summaries revert to separate entries before shortening. Local counts, repair evidence, feedback IDs, grading, follow-up scope and routing are unchanged. No extra model calls are made for grouping.
 
 Council opens at most three inline threads per commit, highest severity first. After the first Council receipt on a PR, only new or escalated P0/P1 findings qualify for inline discussion. A prior finding of equal or greater severity at the same file and line, or with the same wording in the same file, goes in the receipt. If local history cannot be matched to the earlier GitHub reviews, all findings stay in the receipt.
