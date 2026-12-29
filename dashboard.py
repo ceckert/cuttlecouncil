@@ -152,7 +152,7 @@ def project_retry(root, path, job, config):
 
 
 def phase(job):
-    if job.get("retry_pending"):
+    if job.get("retry_pending") or (job["status"] == "queued" and job.get("restart_pending")):
         return "retry"
     if job["status"] == "queued" and job.get("fetch_pending"):
         return "fetch"

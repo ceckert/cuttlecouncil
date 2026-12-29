@@ -47,6 +47,112 @@ class Intervention(unittest.TestCase):
     def retry(self):
         return s.retry_current(self.config, self.path.stem, "100")
 
+    def orphan(self, **changes):
+        job = dict(self.job, status="running", live=dict(stage="Reviewing"),
+                   calls=dict(reviewer=3, jev=1), validation_deferred=True)
+        job.pop("findings")
+        s.save(self.path, job | changes)
+        return dict(number=12, headRefOid=self.sha, baseRefOid="b" * 40)
+
+    def test_restart_recovers_once_without_spending_operator_retry(self):
+        pr = self.orphan()
+        with patch.object(s, "prs", return_value=[pr]), patch.object(
+            s, "handle_pr", return_value="clear"
+        ) as run:
+            s.tick(self.config)
+            run.assert_called_once()
+            job = s.load(self.path)
+            self.assertEqual(job["status"], "clear")
+            self.assertEqual(job["base"], "b" * 40)
+            self.assertTrue(job["restart_retry"])
+            self.assertNotIn("operator_retry", job)
+            self.assertNotIn("live", job)
+            self.assertEqual(job["calls"], dict(reviewer=3, jev=1))
+            self.assertTrue(job["validation_deferred"])
+            self.assertEqual(job["evidence_retry"], "unconfirmed")
+            s.tick(self.config)
+            run.assert_called_once()
+
+    def test_restart_during_recovery_stops_and_keeps_manual_option(self):
+        pr = self.orphan()
+        with patch.object(s, "prs", return_value=[pr]), patch.object(
+            s, "handle_pr", side_effect=SystemExit
+        ) as run:
+            with self.assertRaises(SystemExit):
+                s.tick(self.config)
+            self.assertTrue(s.load(self.path)["restart_retry"])
+            s.tick(self.config)
+            run.assert_called_once()
+        job = s.load(self.path)
+        self.assertEqual(job["status"], "interrupted")
+        self.assertTrue(s.dashboard.can_retry(job))
+
+    def test_restart_waits_for_poll_and_receipts_and_respects_pause(self):
+        pr = self.orphan(ci_deferred=True)
+        pause = self.root / "paused"
+        with patch.object(s, "prs", return_value=[pr]) as poll, patch.object(
+            s, "handle_pr", return_value="clear"
+        ) as run:
+            poll.side_effect = OSError("offline")
+            s.tick(self.config)
+            self.api.assert_not_called()
+            poll.side_effect = None
+            self.api.side_effect = s.r.Failure("offline")
+            s.tick(self.config)
+            self.api.side_effect = self.fake
+            result = s.result(self.config, "reef", 12)
+            self.assertTrue(result["retry_pending"])
+            self.assertFalse(result["waiting_for_ci"])
+            self.assertNotIn("restart_retry", s.load(self.path))
+
+            def pause_during_check(endpoint, **kwargs):
+                pause.touch()
+                return self.fake(endpoint, **kwargs)
+
+            self.api.side_effect = pause_during_check
+            s.tick(self.config)
+            run.assert_not_called()
+            pause.unlink()
+            self.api.side_effect = self.fake
+            s.tick(self.config)
+            run.assert_called_once()
+
+    def test_restart_declines_receipt_or_ineligible_pr_at_dispatch(self):
+        original = self.pr
+        for change in (dict(draft=True), dict(state="closed"), dict(user=dict(login="other")),
+                       dict(head=dict(original["head"], sha="d" * 40)),
+                       dict(head=dict(original["head"], repo=dict(full_name="fork/reef"))),
+                       {}):
+            self.pr = original | change
+            if not change:
+                self.reviews[1].append(dict(user=dict(login="owner"), state="COMMENTED",
+                                            commit_id=self.sha,
+                                            body=f"<!-- pr-supervisor:v1:{self.sha} -->"))
+            pr = self.orphan()
+            with patch.object(s, "prs", return_value=[pr]), patch.object(s, "handle_pr") as run:
+                s.tick(self.config)
+                run.assert_not_called()
+            self.assertEqual(s.load(self.path)["status"], "interrupted")
+
+    def test_restart_only_claims_abandoned_ordinary_reviews(self):
+        snapshot = ({self.path}, {"reef": 1})
+        self.orphan()
+        self.assertFalse(s.ready(snapshot, set()))
+        self.assertEqual(s.load(self.path)["status"], "running")
+        for change in (dict(status="interrupted"), dict(status="incomplete"),
+                       dict(status="security_hold"), dict(security={}), dict(source_approval=[]),
+                       dict(one_time_inspection=True), dict(review_result="clear"),
+                       dict(url="posted"), dict(post_attempts=1), dict(findings=[]),
+                       dict(complete=True), dict(operator_retry=True), dict(number=13)):
+            self.orphan(**change)
+            self.assertFalse(s.ready(snapshot, set(), recover=True))
+            self.assertNotIn("restart_pending", s.load(self.path))
+        self.orphan()
+        with patch.object(s, "prs", return_value=[]):
+            s.tick(self.config)
+        self.assertEqual(s.load(self.path)["status"], "superseded")
+        self.api.assert_not_called()
+
     def test_handoff_does_not_copy_private_fields(self):
         s.save(self.root / "health.json", dict(heads={"reef": {"12": self.sha}}))
         for status in ("incomplete", "security_hold", "inspection_required"):

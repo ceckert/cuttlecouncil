@@ -286,7 +286,7 @@ A secondary rate limit, a permission error, a timeout or an ambiguous write does
 | No jobs | Check `gh auth status`, origin casing, author, head, draft and fork state. A baseline waits for the next commit. |
 | Waiting | Check `quota` for a reserve, unknown CLI login or cooldown. Waiting jobs retry in about ten minutes. |
 | Incomplete | Use `show JOB_ID`. Inspect Gitleaks locally, the patch size, Git fetch access and CLI versions. Fix the cause before `retry JOB_ID`. |
-| Interrupted | A previous process stopped during work. Inspect the job before retrying. |
+| Interrupted | Automatic recovery was unavailable or already used. Inspect the job and check for a receipt before retrying. |
 | Stale poll | Check the timer, logs and sleep state. A long review may keep the worker busy. |
 | CLI works only in Terminal | Re-run setup after changing PATH, Python, Node or CLI versions. Check keyring access from your desktop session. |
 | Duplicate reviews from another bot | Check hosted review settings and dedicated review workflows. Keep regular GitHub test workflows enabled. |
@@ -324,6 +324,14 @@ Run `cuttlecouncil inspect JOB_ID` for local hold metadata. The first scanner fi
 Supported source names such as `secret_store.go`, `credentials.ts` and `rotate-secrets.sh` trigger extra local scans. The service reads each committed version where present without running the script and scans the entire patch. If those pass, the review continues automatically with normal prompt scans. The next eligible batch requeues older inspection requests for the same checks. Existing hard holds stay withheld. The same scans apply to non-hidden Markdown files under `docs/` with names like `secret-reference.md`. For an older hold caused solely by such a Markdown filename before any reviewer call, check the current job with `cuttlecouncil result REPO NUMBER`. Run `cuttlecouncil retry-current JOB_ID UPDATED confirm` once to repeat the scans. This does not approve content. For a prior shell filename block, verify the exact current revision and repeat the local checks before retrying. Credential files, scanner findings and scanner errors still block review.
 
 A newly added frontend settings file may qualify for [verified local redaction](../SECURITY.md#verified-frontend-settings). Only independently verified settings can be pinned. CC withholds the corresponding rows, including exact duplicates in scanner rules, and rechecks the entire patch. For a previously held revision, verify the current open head, absence of a receipt and absence of reviewer calls before running `cuttlecouncil retry JOB_ID` once on the supervisor host. A local waiver alone cannot authorize release.
+
+### Automatic restart recovery
+
+After a restart the next supervisor batch detects reviews left running without a worker. Each ordinary review can recover once per commit without approval. **Retry queued for verification** means the supervisor is waiting to confirm the current PR author, repository, open state, exact commit and absence of a matching receipt. A pause or a temporary GitHub outage delays recovery. A newer commit supersedes the abandoned review.
+
+Recovery runs the normal planning, scans and evidence checks again using the current base. It can use subscription calls and post under your existing settings. It preserves the provider reserve, spent retry budgets and the separate menu retry. It does not enable paid credits. A second interruption of the same commit stops for inspection.
+
+Existing interrupted and acknowledged records stay in history. Holds, previous source approvals, operator retries and completed reviews are excluded. Pending publication continues through the existing delivery path without another review.
 
 ### Clear a backlog
 
