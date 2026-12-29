@@ -47,6 +47,104 @@ class ReportPairs(unittest.TestCase):
         findings, defects = publish.defect_report(claims, {})
         return dict(findings=findings, defects=defects, passes=passes)
 
+    def test_listing_failure_during_real_execution(self):
+        left = dict(
+            self.first,
+            detail=(
+                "When listing CronJobs fails during parking. Expected an error. Instead the script discards the error and assumes an empty result. Impact parking continues without suspending scheduled tasks and wake leaves jobs suspended. Fix propagate errors."
+            ),
+        )
+        right = dict(
+            self.other,
+            detail=(
+                "When running without dry-run and listing CronJobs fails during parking. Expected the lookup to abort. Instead the exit status is discarded and the list appears empty. Impact wake leaves jobs suspended and parking continues without suspending scheduled tasks. Fix check errors."
+            ),
+        )
+        for a, b in ((left, right), (right, left)):
+            job = self.make(a, b)
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 1
+            )
+        for old, new in [
+            ("dry-run", "confirmation"),
+            ("dry-run", "dry-run or in dry-run"),
+            ("dry-run", "dry-run and without logging"),
+            ("fails", "succeeds"),
+            ("is discarded", "is never discarded"),
+            ("CronJobs", "Deployments"),
+            ("without suspending scheduled", "after suspending scheduled"),
+        ]:
+            job = self.make(left, dict(right, detail=right["detail"].replace(old, new)))
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+            )
+
+        for a, b in [
+            (left, dict(right, line=right["line"] + 1)),
+            (
+                dict(
+                    left, detail=left["detail"].replace("during parking", "in dry-run")
+                ),
+                right,
+            ),
+            (
+                dict(left, detail=left["detail"].replace("error and", "error 403 and")),
+                dict(
+                    right,
+                    detail=right["detail"].replace("exit status", "exit status 503"),
+                ),
+            ),
+        ]:
+            job = self.make(a, b)
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+            )
+
+    def test_plan_halt_and_disable_direction(self):
+        a = dict(
+            self.first,
+            path="env/qa/main.tfvars",
+            line=5,
+            detail=(
+                "When a previously enabled configuration includes a parcel bucket. Expected a safe upgrade. Instead disabling the default schedules destruction that Terraform rejects due to prevent_destroy. Impact the QA plan cannot proceed. Fix preserve the resource."
+            ),
+        )
+        b = dict(
+            self.other,
+            path="module/main.tf",
+            line=75,
+            detail=(
+                "When the setting goes from true to false in env/qa/main.tfvars and QA has a parcel bucket. Expected a safe upgrade. Instead the lifecycle schedules destruction despite prevent_destroy. Impact the Terraform plan halts in QA because changing an alias does not help. Fix keep storage."
+            ),
+        )
+
+        def count(a, b):
+            job = self.make(a, b)
+            return len(publish.receipt_groups(job, [], job["findings"])[1])
+
+        self.assertEqual(count(a, b), 1)
+        self.assertEqual(count(b, a), 1)
+        self.assertEqual(
+            count(a, dict(b, detail=b["detail"].replace("halts", "remains blocked"))),
+            1,
+        )
+        for old, new in [
+            ("from true to false", "from false to true"),
+            ("from true to false", "from true to false and back to true"),
+            ("halts in QA because", "halts in PROD because QA"),
+            ("halts", "never halts"),
+            ("halts", "does not halt"),
+            ("QA", "TEST"),
+            ("parcel bucket", "credit account"),
+        ]:
+            self.assertEqual(count(a, dict(b, detail=b["detail"].replace(old, new))), 2)
+        self.assertEqual(
+            count(
+                dict(a, detail=a["detail"].replace("cannot proceed", "can proceed")), b
+            ),
+            2,
+        )
+
     def test_dependent_priority(self):
         self.assertIn("deployment inventory", review.PROMPT)
         self.assertIn("supported prior state", review.PROMPT)

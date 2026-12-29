@@ -918,6 +918,21 @@ def _adjacent_audit(left, right):
     return True
 
 
+def _blocked_plan(impact, environment):
+    # Constrain negation to the failure clause. Later consequences may explain
+    # why an attempted mitigation does not resolve an established failure.
+    clause = re.split(r"\b(?:because|until)\b", impact, maxsplit=1)[0]
+    return bool(
+        re.search(r"\b" + re.escape(environment) + r"\b", clause)
+        and re.search(
+            r"\bplans?\b(?: (?:for|in) [\w-]+)? "
+            r"(?:(?:is|are|remains?) (?:still )?blocked|halts?|cannot proceed)\b",
+            clause,
+        )
+        and not re.search(r"\b(?:not|never|no)\b|n['’]t\b", clause)
+    )
+
+
 def _linked_lifecycle(config, source, module, implementation):
     """Require an explicit config reference, resource and failed plan on both sides."""
     path = config["path"]
@@ -931,7 +946,14 @@ def _linked_lifecycle(config, source, module, implementation):
     trigger = semantics(module["detail"])["trigger"]
     if not re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)", trigger):
         return False
-    if "false" not in implementation.qualifiers or "true" in implementation.qualifiers:
+    if "false" not in implementation.qualifiers:
+        return False
+    if "true" in implementation.qualifiers and (
+        not re.search(r"\bfrom true to false\b", implementation.trigger)
+        or re.search(
+            r"\b(?:false to true|to true|enabled again)\b", implementation.trigger
+        )
+    ):
         return False
     if not re.search(r"\benabled\b", source.trigger) or not re.search(
         r"\bdisabl\w*\b", source.mechanism
@@ -945,11 +967,9 @@ def _linked_lifecycle(config, source, module, implementation):
                 claim.trigger + " " + claim.mechanism,
             )
             or "prevent_destroy" not in claim.failures
-            or "terraform" not in claim.mechanism
+            or "terraform" not in (claim.mechanism + " " + claim.impact)
             or "destruction" not in claim.mechanism
-            or not re.search(r"\b" + re.escape(env) + r"\b", claim.impact)
-            or not re.search(r"\bplans?\b.*\bblocked\b", claim.impact)
-            or re.search(r"\b(?:not|never|no)\b|n['’]t\b", claim.impact)
+            or not _blocked_plan(claim.impact, env)
         ):
             return False
         # Exclude the file reference and generic plan vocabulary.
@@ -980,6 +1000,35 @@ def _linked_lifecycle(config, source, module, implementation):
     return bool(subjects[0] & subjects[1])
 
 
+def _failed_listing(left, right):
+    """The mode qualifier applies to execution, not to the failed listing."""
+    if left.qualifiers != {"without"} or right.qualifiers:
+        return False
+    remainder, count = re.subn(r"\bwithout dry[- ]run\b", "", left.trigger)
+    if count != 1 or re.search(
+        r"\b(?:without|dry[- ]run)\b", remainder + " " + right.trigger
+    ):
+        return False
+    if left.codes and right.codes and left.codes != right.codes:
+        return False
+    for claim in (left, right):
+        if not (
+            "CronJobs" in claim.actions
+            and re.search(r"\blisting cron_jobs fails\b", claim.trigger)
+            and re.search(r"\bdiscard(?:s|ed)?\b", claim.mechanism)
+            and re.search(r"\b(?:error|exit status)\b", claim.mechanism)
+            and "empty" in claim.fields[2]
+            and "suspended" in claim.fields[3]
+            and "without suspending scheduled" in claim.impact
+            and not re.search(
+                r"\b(?:not|never|cannot)\b|n['’]t\b",
+                claim.mechanism + " " + claim.impact,
+            )
+        ):
+            return False
+    return True
+
+
 def _overlap(left, right, distance):
     # A presentation hint only. Require shared trigger, mechanism and impact
     # vocabulary independently. Similar fixes alone say little about the defect.
@@ -994,6 +1043,8 @@ def _overlap(left, right, distance):
     if qualifiers & flags and guards & flags and qualifiers != guards:
         return False
     if distance == 1 and _adjacent_audit(left, right):
+        return True
+    if not distance and (_failed_listing(left, right) or _failed_listing(right, left)):
         return True
     if qualifiers - flags != guards - flags:
         # Qualifier exceptions require positive evidence at the identical line.
