@@ -11,6 +11,7 @@ import re
 import tempfile
 import time
 
+import audits
 import families
 import judgments as j
 import publish
@@ -353,19 +354,187 @@ def forecast(samples, now):
     )
 
 
+def _severity_votes(job):
+    """One rating per verified attempt and unambiguous evidence anchor."""
+    if not (
+        job.get("complete") is True
+        and not job.get("skipped")
+        and job.get("review_version")
+        and j.SHA.fullmatch(job.get("head") or "")
+    ):
+        return
+    claims = {
+        obs: defect["id"]
+        for defect in job.get("defects", [])
+        if defect.get("reason") in ("distinct", "equivalent")
+        if j.HEX.fullmatch(defect.get("id") or "")
+        for obs in defect["observations"]
+    }
+    # Never conflate distinct paths sharing a remedy with paraphrases.
+    overlaps = {}
+    findings = job.get("findings", [])
+    if findings and len(findings) == len(job.get("defects", [])):
+        ids = {
+            id(item): d["observations"][0]
+            for item, d in zip(findings, job["defects"])
+            if len(d["observations"]) == 1
+        }
+        neighbors = publish.neighbors_for(job)
+        for item_id, peers in neighbors.items():
+            if len(peers) == 1:
+                peer, label = peers[0]
+                if label == "Possible overlap" and len(neighbors[id(peer)]) == 1:
+                    overlaps[ids[item_id]] = ids[id(peer)]
+    for run in job.get("passes", []):
+        if (
+            run.get("verified") is not True
+            or run.get("cached") is not False
+            or not run.get("role")
+            or not j.HEX.fullmatch(run.get("id") or "")
+            or not j.HEX.fullmatch(run.get("context") or "")
+        ):
+            continue
+        ratings = run.get("observations", [])
+        counts = Counter(obs.get("evidence") for obs in ratings)
+        for obs in ratings:
+            evidence = obs.get("evidence")
+            if (
+                counts[evidence] != 1
+                or not j.HEX.fullmatch(evidence or "")
+                or not j.HEX.fullmatch(obs.get("id") or "")
+                or obs.get("severity") not in ("P0", "P1", "P2", "P3")
+            ):
+                continue
+            yield dict(
+                anchor=audits.fingerprint(
+                    [job["head"], job["review_version"], run["context"], evidence]
+                ),
+                attempt=run["id"],
+                role=audits.fingerprint(run["role"]),
+                observation=obs["id"],
+                claim=claims.get(obs["id"]),
+                overlap=overlaps.get(obs["id"]),
+                severity=obs["severity"],
+            )
+
+
+def severity_benchmark(root, config, jobs, *, remember=False):
+    """Compare ratings within a panel and across repeats of the same input.
+
+    The idle collector retains opaque votes across job replacement. Replaying
+    a saved panel never adds another independent vote. Each anchor contributes
+    at most once to each denominator, regardless of how often it was replayed.
+    """
+    path = root / "severity-panels.json"
+    if path.is_symlink():
+        raise ValueError("unexpected severity panel symlink")
+    held = families.held(root)
+    repos = {audits.fingerprint([k, v]) for k, v in config["slugs"].items()}
+    panels = {}
+    if path.exists():
+        for panel in json.loads(path.read_text()):
+            if panel["repo"] in repos and panel["family"] not in held:
+                panels[panel["id"]] = panel
+    for job in jobs:
+        if (
+            job.get("kind") != "review"
+            or job.get("status") not in DONE
+            or job["repo"] not in config["slugs"]
+            or families.family(job) in held
+        ):
+            continue
+        votes = list(_severity_votes(job))
+        if votes:
+            repo = job["repo"]
+            ident = audits.fingerprint(
+                [families.family(job), job["head"], sorted({v["attempt"] for v in votes})]
+            )
+            panels[ident] = dict(
+                id=ident,
+                family=families.family(job),
+                repo=audits.fingerprint([repo, config["slugs"][repo]]),
+                updated=job["updated"],
+                votes=votes,
+            )
+    if remember:
+        recent = sorted(panels.values(), key=lambda p: p["updated"])[-2500:]
+        with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as f:
+            json.dump(recent, f)
+        os.replace(f.name, path)
+
+    anchors = defaultdict(dict)
+    for panel in panels.values():
+        for vote in panel["votes"]:
+            key = panel["repo"], panel["family"], vote["anchor"]
+            anchors[key].setdefault(vote["attempt"], (panel["id"], vote))
+    result = dict(
+        mode="shadow",
+        cases=[],
+        reviewer=dict(compared=0, disagreed=0),
+        repeat=dict(compared=0, disagreed=0),
+    )
+    for key, attempts in sorted(anchors.items()):
+        if len(attempts) < 2:
+            continue
+        by_panel = defaultdict(list)
+        for panel, vote in attempts.values():
+            by_panel[panel].append(vote)
+        flags = []
+        independent = [
+            votes for votes in by_panel.values() if len({v["role"] for v in votes}) > 1
+        ]
+        if independent:
+            result["reviewer"]["compared"] += 1
+            if any(len({v["severity"] for v in votes}) > 1 for votes in independent):
+                flags.append("reviewer")
+        by_role = defaultdict(dict)
+        for panel, vote in attempts.values():
+            by_role[vote["role"]][panel] = vote["severity"]
+        repeats = [ratings for ratings in by_role.values() if len(ratings) > 1]
+        if repeats:
+            result["repeat"]["compared"] += 1
+            if any(len(set(ratings.values())) > 1 for ratings in repeats):
+                flags.append("repeat")
+        if flags:
+            for flag in flags:
+                result[flag]["disagreed"] += 1
+            claims = {v["claim"] for _, v in attempts.values()}
+            match = "anchor_only"
+            if len(claims) == 1 and None not in claims:
+                match = "equivalent"
+            elif (
+                len(attempts) == 2
+                and len(by_panel) == 1
+                and {v["overlap"] for _, v in attempts.values()}
+                == {v["observation"] for _, v in attempts.values()}
+            ):
+                match = "possible_overlap"
+            result["cases"].append(
+                dict(
+                    id=audits.fingerprint(key),
+                    match=match,
+                    sources=flags,
+                    ratings=sorted(
+                        (v["observation"], v["severity"]) for _, v in attempts.values()
+                    ),
+                )
+            )
+    return result
+
+
 def refresh(root, config):
     """Rebuild a private shadow snapshot at most hourly, outside the delivery path."""
     path = root / "feedback-trends.json"
     if path.exists() and time.time() - path.stat().st_mtime < 3600:
         return
     # Limit the scheduled fit. The explicit report can replay the whole archive.
-    summary = report(root, config, limit=2500)
+    summary = report(root, config, limit=2500, remember=True)
     with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as f:
         json.dump(summary, f)
     os.replace(f.name, path)
 
 
-def report(root, config, limit=None):
+def report(root, config, limit=None, *, remember=False):
     """Join on demand so corrected evidence, new holdouts and replays stay accurate."""
     rows = load(root)
     held = families.held(root)
@@ -376,7 +545,7 @@ def report(root, config, limit=None):
     seen = Counter()
     samples = []
     protected = 0
-    for job in sorted(
+    jobs = sorted(
         (
             x
             for x in islice(j.records(root), limit)
@@ -385,7 +554,12 @@ def report(root, config, limit=None):
             and x["repo"] in config["slugs"]
         ),
         key=lambda x: x["updated"],
-    ):
+    )
+    severity = severity_benchmark(root, config, jobs, remember=remember)
+    cases = severity.pop("cases")
+    severity["unstable"] = len(cases)
+    severity["matches"] = Counter(c["match"] for c in cases)
+    for job in jobs:
         family = families.family(job)
         if family in held:
             protected += 1
@@ -441,6 +615,7 @@ def report(root, config, limit=None):
         mode="shadow",
         as_of=int(time.time()),
         archive_limit=limit,
+        severity=severity,
         forecast=forecast(samples, int(time.time())),
         protected=protected,
         total=total,
