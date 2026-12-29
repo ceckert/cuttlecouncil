@@ -715,7 +715,8 @@ def _signals(detail):
             fields["trigger"].lower(),
         )
     )
-    return features, set.union(*features), qualifiers
+    trigger = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", fields["trigger"]).lower()
+    return features, set.union(*features), qualifiers, trigger, _directions(trigger)
 
 
 _COMMON = frozenset(
@@ -728,18 +729,78 @@ _COMMON = frozenset(
 )
 
 
+def _directions(trigger):
+    # A set of qualifiers alone loses the order of "true to false".
+    directions = set()
+    for start, end in re.findall(r"\b(true|false) to (true|false)\b", trigger):
+        if start != end:
+            directions.add(end)
+    for verb in re.findall(r"\b(enables?|disables?)\b", trigger):
+        directions.add("true" if verb.startswith("en") else "false")
+    return directions
+
+
+def _switch_match(change, action):
+    """Match a positive flag transition to one action on the same subject."""
+    explicit = re.search(
+        r"\b([a-z][a-z0-9_]*)_enabled (?:transitions|changes|switches|goes) "
+        r"from (true|false) to (true|false)\b",
+        change,
+    )
+    if not explicit or explicit[2] == explicit[3]:
+        return False
+    if re.search(
+        r"\b(?:no|not|never|without|cannot)\b|n['’]t\b", change + " " + action
+    ):
+        return False
+    if re.search(r"\b(?:enables?|disables?)\b", change):
+        return False
+    verbs = re.findall(r"\b(?:enables?|disables?)\b", action)
+    if len(verbs) != 1 or re.search(r"\b(?:true|false|enabled|disabled)\b", action):
+        return False
+    verb = "enable" if explicit[3] == "true" else "disable"
+    target = explicit[1].replace("_", " ")
+    if len(target) < 3 or re.search(r"\b(?:no|not|disabled)\b", target):
+        return False
+    subject = re.search(
+        rf"\b{verb}s? (?:the )?((?:[a-z0-9]+ ){{0,2}}{re.escape(target)})"
+        r"(?=$|[,.;:]| (?:as|when|during|in|on|with|after|before)\b)",
+        action,
+    )
+    if not subject:
+        return False
+    # A second setting can qualify the subject, e.g. express_mode_enabled
+    # for "express shipping". Reject other targets and remaining conditions.
+    modifier = subject[1].removesuffix(target).strip()
+    rest = change[: explicit.start()] + " " + change[explicit.end() :]
+    if modifier:
+        name = re.escape(modifier.replace(" ", "_"))
+        alias = re.search(
+            rf"\bswitches {name}(?:_mode|_provider|_feature|_service)?_enabled to {explicit[3]}\b",
+            rest,
+        )
+        if not alias:
+            return False
+        rest = rest[: alias.start()] + " " + rest[alias.end() :]
+    return not re.search(r"\b(?:true|false|enabled|disabled)\b", rest)
+
+
 def _overlap(left, right, distance):
     # A presentation hint only. Require shared trigger, mechanism and impact
     # vocabulary independently. Similar fixes alone say little about the defect.
-    fields, words, qualifiers = left
-    other, terms, guards = right
-    # A reviewer may mention a feature flag that the other leaves implicit.
-    # Conflicting explicit states must remain separate.
-    flags = {"enabled", "disabled"}
-    if qualifiers - flags != guards - flags:
+    fields, words, qualifiers, trigger, first = left
+    other, terms, guards, peer, second = right
+    if first and second and first.isdisjoint(second):
         return False
+    flags = {"enabled", "disabled"}
     if qualifiers & flags and guards & flags and qualifiers != guards:
         return False
+    if qualifiers - flags != guards - flags:
+        # Only a same-line paraphrase can explain differing boolean literals.
+        if distance or (qualifiers ^ guards) - {"true", "false"}:
+            return False
+        if not (_switch_match(trigger, peer) or _switch_match(peer, trigger)):
+            return False
     common = len(words & terms)
     return (
         common >= 8

@@ -211,6 +211,96 @@ class ReportPairs(unittest.TestCase):
             publish.receipt_groups(job, [other], [self.first]), ([other], [self.first])
         )
 
+    def transition_pair(self, change, action, offset=0):
+        first = dict(
+            self.first,
+            detail=self.first["detail"].replace(
+                "a delivery arrives", "a delivery arrives and " + change
+            ),
+        )
+        other = dict(
+            self.other,
+            line=self.first["line"] + offset,
+            detail=self.other["detail"].replace(
+                "a delivery", "a delivery and an operator " + action
+            ),
+        )
+        return first, other
+
+    def test_mixed_priority_transition_both_directions_and_orders(self):
+        for change, action in [
+            ("shipping_enabled transitions from true to false", "disables shipping"),
+            ("shippingEnabled changes from false to true", "enables the shipping"),
+            (
+                "var.shipping_enabled transitions from true to false after settings switches express_mode_enabled to false",
+                "disables the express shipping",
+            ),
+        ]:
+            high, low = self.transition_pair(change, action)
+            for items in ((low, high), (high, low)):
+                with self.subTest(change=change, first=items[0]["severity"]):
+                    job = self.make(*items)
+                    original = deepcopy(job)
+                    inline, digest = publish.receipt_groups(job, [], job["findings"])
+                    self.assertEqual(digest, [dict(high, overlap=low)])
+                    self.assertEqual(job, original)
+                    self.assertFalse(inline)
+                    inline, digest = publish.receipt_groups(job, [high], [low])
+                    self.assertFalse(digest)
+                    self.assertIn(
+                        "Possible overlap · P2", publish.review_detail(inline[0])
+                    )
+            # Priority can also be higher on the prose version.
+            a, b = dict(high, severity="P3"), dict(low, severity="P1")
+            job = self.make(a, b)
+            self.assertEqual(
+                publish.receipt_groups(job, [], job["findings"])[1],
+                [dict(b, overlap=a)],
+            )
+
+    def test_transition_does_not_erase_other_guards(self):
+        change = "shipping_enabled transitions from true to false"
+        for left, right, offset in [
+            (change, "enables shipping", 0),
+            (change, "disables billing", 0),
+            (change, "disables express shipping", 0),
+            (
+                change + " after settings switches express_mode_enabled to true",
+                "disables express shipping",
+                0,
+            ),
+            (
+                change + " after settings switches express_alerts_enabled to false",
+                "disables express shipping",
+                0,
+            ),
+            (
+                change + " after settings switches express_mode_enabled to false",
+                "disables shipping",
+                0,
+            ),
+            (change, "disables shipping", 1),
+            (change + " on day 3", "disables shipping on day 4", 0),
+            (change + " when paid is true", "disables shipping", 0),
+            (change + " while tracking is false", "disables shipping", 0),
+            (change, "never disables shipping", 0),
+            (change, "doesn't disable shipping", 0),
+            (change, "disables shipping and enables handling", 0),
+            (change, "shipping_enabled transitions from false to true", 0),
+            ("disables shipping", "enables shipping", 0),
+            (
+                "shipping_disabled transitions from true to false",
+                "disables shipping",
+                0,
+            ),
+            ("shipping_enabled is false", "disables shipping", 0),
+        ]:
+            with self.subTest(left=left, right=right, offset=offset):
+                job = self.make(*self.transition_pair(left, right, offset))
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+
     def test_priority_rubric(self):
         self.assertIn("P1", review.PROMPT)
         self.assertIn("reachable", review.PROMPT)
