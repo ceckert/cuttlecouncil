@@ -413,5 +413,5 @@ def command(root, args):
     if len(args) == 8 and args[0] == "record-repro":
         return record_repro(root, *args[1:])
     raise ValueError(
-        "feedback list [REPO NUMBER HEAD] | inspect ID | context ID | reveal PASS_ID | history ID | repair ID [CODE ...] < proof.json | signal REPO NUMBER HEAD CODE | trends | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
+        "feedback list [REPO NUMBER HEAD] | inspect ID | context ID | reveal PASS_ID | history ID | repair ID [CODE ...] < proof.json | signal REPO NUMBER HEAD CODE | trends | severity | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
     )

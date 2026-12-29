@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "review-priority-v2"
+REVIEW_VERSION = "review-priority-v3"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Keep per-call and full-source inspection budgets independent of PR size.
@@ -75,8 +75,14 @@ line in this fragment, preserving case and internal whitespace. Exclude the
 +NNN: prefix. For shorter lines copy all nonblank content. Do not quote secrets.
 Keep the excerpt out of detail. For no concrete findings return {"findings":[]}. At most five findings.
 P0 means immediate critical harm. Reserve P1 for a reachable failure with
-serious impact. State the supporting path or contract. Check defaults,
+serious impact. Rate the demonstrated consequence, not a conditional
+worst case. State the supporting path or contract. Check defaults,
 ordering and guards. Do not assume live data, deployment state or races.
+Trace the trigger through the last guard to the actual harm. A wrong
+decision alone does not prove an outage. Name the affected state and
+show how it is reached. A blocked supported workflow or loss of committed
+data can qualify without a live incident if the path establishes it.
+Separate distinct triggers sharing one remedy.
 Use P2 for bounded defects and P3 for minor ones. Omit unsupported claims.
 Distinguish pre-existing behavior from new regressions. Combine symptoms
 of one root cause. Keep distinct defects separate even on the same line.

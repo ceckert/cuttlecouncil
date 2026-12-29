@@ -118,9 +118,11 @@ After checking local output, enable publishing with `cuttlecouncil posting on`. 
 
 ### Read the whole receipt
 
-The `review-priority-v2` reviewer reserves P1 for serious failures with a reachable trigger. It asks for a supported path or contract and distinguishes existing behavior from new regressions. This version starts a fresh audit cohort. The next review can need a full pass because policy and prompt hashes change.
+The `review-priority-v3` reviewer reserves P1 for serious failures with a reachable trigger. Trace the failure through its last guard and rate the demonstrated consequence. An observed incident is unnecessary when a supported path establishes the harm. It asks for a supported path or contract and distinguishes existing behavior from new regressions. This version starts a fresh audit cohort. The next review can need a full pass because policy and prompt hashes change.
 
 A receipt can mark two observations as **Possible overlap**. Each must come from a different verified role in the same chunk and context, on the same file within 24 lines. The comparison requires shared language in the trigger, mechanism and consequence. It ignores proposed fixes, uses stricter overlap across different lines and leaves ambiguous matches separate. A pair can still describe two defects.
+
+**Shared remedy** identifies separate failure paths that can be addressed together. This requires the same verified role and location checks as overlap grouping. Two rollback branches can both require revision ownership. Other paths require identical specific advice naming a common failing operation and corroborating impact. Both findings keep their own citation, priority and repair record.
 
 Reports one line apart can cite an operation and its error handling separately. CC allows more variation in the wording when both reviewers name the same operation and failure and describe a similar impact. Conflicting identifiers or status codes keep neighboring reports separate. When both would qualify for inline comments, a matched pair shares one thread at the higher priority with both locations shown. No extra thread is opened in its place.
 
@@ -171,6 +173,12 @@ No grading step is required. On idle polls with posting enabled, Council checks 
 The local [repair skill](../skills/cuttlecouncil/SKILL.md) automatically records clear steering during a repair with `cuttlecouncil feedback signal REPO NUMBER FULL_SHA CODE`. It uses a fixed vocabulary and skips ambiguity. This is optional context for analysis. Agents still submit matching fail/pass evidence with `feedback repair`. CC never reads private chat history. Provider approvals, a merge and a quiet review cannot confirm a fix.
 
 Run `cuttlecouncil feedback trends` to recompute local totals, daily UTC results, repository groups and forecasts. The supervisor also refreshes a private snapshot roughly hourly when idle, limited to the newest 2,500 job records. Protect the state directory. Keep the outcome ledger, trends, proofs and IDs out of shared logs and PRs.
+
+Run `cuttlecouncil feedback severity` to replay disagreement cases offline. The command returns private observation IDs, ratings, match strength and the reason each case was selected. `feedback trends` includes only aggregate severity counts. Neither command runs a model or assigns grades.
+
+Each comparison requires the same repository, PR, revision, review version, input context and evidence line. Only verified, uncached passes in completed reviews count. Multiple claims from one pass on the same line are ambiguous and skipped. The reviewer denominator counts anchors with independent roles in a review. The repeat denominator counts anchors with the same role in distinct runs. Each anchor counts once per denominator. An anchor can qualify for both.
+
+The idle refresh keeps up to 2,500 panels of hashed references and ratings in private `severity-panels.json` so a later run can be compared after a job is replaced. A run replaced before collection can be missed. Protected families are excluded at collection and replay. `equivalent` means matching structured claims, `possible_overlap` means a corroborated paraphrase and `anchor_only` means the same line could contain different defects. Treat disagreement as a prompt for investigation. It does not establish which severity is right.
 
 * Compare `reviewer_calls / metered_reviews` and `review_seconds / timed_reviews` over time. Omitted bytes measure scope and do not imply a specific saving. Partial reviews are counted separately. Round three includes all later reviews. Repeat size uses the push when measured. Unknown pushes stay separate.
 * `verified_fixes` counts confirmed original observations with matching proof. `heads_with_fix` counts revisions with at least one. Multiple observations can describe one defect. Holdout families are excluded from the report and fit. Missing grades stay unknown.

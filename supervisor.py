@@ -1852,7 +1852,9 @@ def main():
         import judgments
         import outcomes
 
-        if args.values == ["trends"]:
+        if args.values == ["severity"]:
+            result_data = outcomes.severity_benchmark(ROOT, config, judgments.records(ROOT))
+        elif args.values == ["trends"]:
             result_data = outcomes.report(ROOT, config)
         elif len(args.values) == 5 and args.values[0] == "signal":
             result_data = outcomes.signal(ROOT, config, *args.values[1:])

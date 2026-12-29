@@ -308,7 +308,9 @@ class UnverifiedEvidence(r.Failure):
 
     def check_replacement(self, findings):
         if not self.locations.issubset({(f["path"], f["line"]) for f in findings}):
-            raise UnconfirmedCitation("retry did not confirm all cited lines", self.locations)
+            raise UnconfirmedCitation(
+                "retry did not confirm all cited lines", self.locations
+            )
 
 
 class UnconfirmedCitation(UnverifiedEvidence):
@@ -397,7 +399,9 @@ def pass_summary(job):
             f"Partial review · {done}/{total} passes completed · "
             f"incomplete {', '.join(roles)} · unconfirmed citations withheld"
         )
-    return f"Partial review · {done}/{total} passes completed · skipped {', '.join(roles)}"
+    return (
+        f"Partial review · {done}/{total} passes completed · skipped {', '.join(roles)}"
+    )
 
 
 def prior_receipts(pages, author):
@@ -947,12 +951,62 @@ def _overlap(left, right, distance):
     )
 
 
-def receipt_groups(job, inline, digest):
-    """Pair unique neighbors for display only, after deciding inline eligibility."""
+def _relationship(item, left, peer, right, distance):
+    """Shared remedies never imply equivalent defects."""
+    fixes = [row["detail"].split(". Fix ")[1] for row in (item, peer)]
+
+    def rollback_branch(signals):
+        trigger = signals.trigger
+        if not (
+            re.search(r"\b(?:deploy|deployment)\b", trigger)
+            and re.search(r"\brevisions?\b", signals.mechanism)
+            and re.search(r"\b(?:rolled back|roll back|rollback)\b", signals.impact)
+        ):
+            return None
+        if re.search(
+            r"\b(?:probes? fails?|unknown baseline|without a baseline)\b", trigger
+        ):
+            return "unknown"
+        if re.search(
+            r"\b(?:captur\w*|record\w*)\b.*\b(?:baseline|revision)\b", trigger
+        ):
+            return "recorded"
+        return None
+
+    # Missing and recorded baselines are different failure paths.
+    if {rollback_branch(left), rollback_branch(right)} == {"unknown", "recorded"}:
+        for advice in fixes:
+            fix = advice.casefold()
+            if not (
+                re.search(r"\brollback\b", fix)
+                and re.search(r"\b(?:ownership|own|owns|owned)\b", fix)
+                and re.search(r"\b(?:skip|restrict|require|verify|check|only)\b", fix)
+                and not re.search(r"\b(?:never|ignore|not|disable)\b", fix)
+            ):
+                return None
+        return "Shared remedy"
+    if _overlap(left, right, distance):
+        return "Possible overlap"
+    # Otherwise require identical, substantive advice naming a shared
+    # operation and independent agreement about the harm.
+    if (
+        distance
+        and fixes[0] == fixes[1]
+        and len(set(fixes[0].split())) >= 6
+        and left.trigger != right.trigger
+        and left.failures & right.failures & _identifiers(fixes[0])
+        and len(left.fields[3] & right.fields[3]) >= 3
+    ):
+        return "Shared remedy"
+    return None
+
+
+def neighbors_for(job):
+    """Map verified observations to candidate neighbors within this report."""
     findings = job["findings"]
     defects = job.get("defects", [])
     if len(defects) != len(findings):
-        return inline, digest
+        return {}
     sources = {
         obs["id"]: p
         for p in job.get("passes", [])
@@ -978,13 +1032,21 @@ def receipt_groups(job, inline, digest):
                 distance <= 24
                 and origin["role"] != prior["role"]
                 and origin["id"] != prior["id"]
-                and _overlap(signals, features, distance)
+                and (label := _relationship(item, signals, peer, features, distance))
             ):
-                neighbors.setdefault(id(item), []).append(peer)
-                neighbors.setdefault(id(peer), []).append(item)
+                neighbors.setdefault(id(item), []).append((peer, label))
+                neighbors.setdefault(id(peer), []).append((item, label))
         peers.append((item, origin, signals))
 
-    # Decide inline eligibility first. Two adjacent inline reports can
+    return neighbors
+
+
+def receipt_groups(job, inline, digest):
+    """Pair unique neighbors for display only, after deciding inline eligibility."""
+    if len(job.get("defects", [])) != len(job["findings"]):
+        return inline, digest
+    neighbors = neighbors_for(job)
+    # Decide inline eligibility first. Eligible pairs can
     # share the higher-priority thread. Never promote a new thread.
     summary_ids = {id(row) for row in digest}
     remaining = summary_ids | {id(row) for row in inline}
@@ -997,18 +1059,26 @@ def receipt_groups(job, inline, digest):
             remaining.remove(id(item))
             peers = neighbors.get(id(item), [])
             if len(peers) == 1:
-                peer = peers[0]
+                peer, label = peers[0]
                 if (
                     id(peer) in remaining
                     and (
                         id(peer) in summary_ids
-                        or (thread and abs(item["line"] - peer["line"]) == 1)
+                        or (
+                            thread
+                            and (
+                                label == "Shared remedy"
+                                or abs(item["line"] - peer["line"]) == 1
+                            )
+                        )
                     )
                     and len(neighbors[id(peer)]) == 1
                     and item["severity"] <= peer["severity"]
                 ):
                     remaining.remove(id(peer))
                     item = dict(item, overlap=peer)
+                    if label == "Shared remedy":
+                        item["shared_remedy"] = True
             result.append(item)
         return result
 
@@ -1019,8 +1089,9 @@ def receipt_groups(job, inline, digest):
 def review_detail(item):
     text = escape(item["detail"]) + related_location(item)
     if other := item.get("overlap"):
+        label = "Shared remedy" if item.get("shared_remedy") else "Possible overlap"
         text += (
-            f"  \n  **Possible overlap · {other['severity']}** "
+            f"  \n  **{label} · {other['severity']}** "
             f"{location(other)} {escape(other['detail'])}"
         )
     return text
@@ -1069,7 +1140,8 @@ def digest_text(items):
     grouped = sum("overlap" in item for item in items)
     title = f"Findings in this receipt ({len(rows)})"
     if grouped:
-        title = f"{len(rows) + grouped} findings in {len(rows)} groups"
+        noun = "group" if len(rows) == 1 else "groups"
+        title = f"{len(rows) + grouped} findings in {len(rows)} {noun}"
     parts = [f"**{title}**{note}"]
     if urgent:
         parts.append("\n".join(lines[:urgent]))
