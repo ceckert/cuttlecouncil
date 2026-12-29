@@ -132,6 +132,10 @@ Two additional wording checks apply only at the same line. “Not yet cached” 
 
 CC labels related configuration and implementation findings **Linked findings** when the implementation report explicitly names the configuration file, both describe disabling a previously enabled Terraform resource with the same environment and resource subject, and both identify a plan blocked by lifecycle protection. This cross-file check requires the same patch context and independent verified roles. It keeps both locations and ratings, even if one report also covers another resource. References to a basename alone do not qualify.
 
+An explicit switch from true to false can match a disablement when both reports establish the protected resource and the same environment's blocked plan. A later explanation of why mitigation does not work can follow the failure. Reversed transitions remain separate.
+
+For a failed CronJob listing, one reviewer may explicitly describe running without dry-run. A same-line match requires both reviewers to describe the discarded error, empty result and consequences for suspension and resumption. Conflicting execution modes or status codes prevent this match.
+
 For adjacent audit failures, a source locator can differ when both accounts name at least two shared operations, the same response status, a committed update, an audit failure and a retry that loses the distinction between old and new values. Numeric business conditions remain significant.
 
 Both descriptions, ratings and locations remain available. The higher priority comes first. An inline thread can include a report on another line in the same file, with its location shown. Long summaries revert to separate entries before shortening. Local counts, repair evidence, feedback IDs, grading, follow-up scope and routing are unchanged. No extra model calls are made for grouping.
