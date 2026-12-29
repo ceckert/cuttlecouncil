@@ -413,6 +413,158 @@ class ReportPairs(unittest.TestCase):
         self.assertIn("cart.py:28", publish.review_detail(threads[0]))
         self.assertIn("label", publish.review_detail(threads[0]))
 
+    def cache_reports(self):
+        a = dict(
+            self.first,
+            line=17,
+            severity="P3",
+            detail=(
+                "When a request has fetched a price from FetchQuote but not yet cached it, and InvalidatePrice runs in between. "
+                "Expected price invalidation to force a new lookup. "
+                "Instead the request unconditionally stores the earlier price after invalidation. "
+                "Impact shoppers receive stale prices until the cache expires. Fix check the generation."
+            ),
+        )
+        b = dict(
+            self.other,
+            line=17,
+            detail=(
+                "When a request misses the price cache and calls FetchQuote concurrently with InvalidatePrice. "
+                "Expected the next request to refresh the price. "
+                "Instead the resumed lookup unconditionally writes a stale price after invalidation. "
+                "Impact stale prices reach shoppers until cache expiry. Fix prevent stale writes."
+            ),
+        )
+        return a, b
+
+    def coverage_reports(self):
+        a = dict(
+            self.first,
+            path="exports_test.go",
+            line=61,
+            severity="P3",
+            detail=(
+                "When a regression test inspects invoice exports with obsolete currency columns in the archive. "
+                "Expected the test to check every invoice export. "
+                "Instead the exemption skips both file types in every folder. "
+                "Impact regressions leaving obsolete currency columns are silently ignored. Fix tighten the exemption."
+            ),
+        )
+        b = dict(
+            self.other,
+            path=a["path"],
+            line=61,
+            detail=(
+                "When an invoice export includes a currency field from the old format. "
+                "Expected the regression test to reject that archive. "
+                "Instead the exemption skips both entries in every environment. "
+                "Impact the test can pass while an invoice still uses an invalid layout. Fix check all exports."
+            ),
+        )
+        return a, b
+
+    def test_same_line_paraphrases_preserve_priority_and_observations(self):
+        for pair in (self.cache_reports(), self.coverage_reports()):
+            for order in (pair, pair[::-1]):
+                with self.subTest(path=pair[0]["path"], first=order[0]["severity"]):
+                    job = self.make(*order)
+                    before = deepcopy(job)
+                    _, rows = publish.receipt_groups(job, [], job["findings"])
+                    self.assertEqual(rows, [dict(pair[1], overlap=pair[0])])
+                    self.assertEqual(job, before)
+
+    def test_cache_timing_keeps_negation_contradictions_and_other_operations(self):
+        a, b = self.cache_reports()
+        for left, right in [
+            (a["detail"].replace("not yet cached", "never cached"), b["detail"]),
+            (
+                a["detail"].replace(
+                    "not yet cached", "not yet cached or not persisted"
+                ),
+                b["detail"],
+            ),
+            (a["detail"], b["detail"].replace("InvalidatePrice", "InvalidateStock")),
+            (a["detail"], b["detail"].replace("FetchQuote", "FetchStock")),
+            (a["detail"], b["detail"].replace("misses", "hits")),
+            (
+                a["detail"].replace("FetchQuote", "EvictQuote"),
+                b["detail"].replace("FetchQuote", "EvictQuote"),
+            ),
+            (
+                a["detail"].replace(
+                    "from FetchQuote but not yet cached it, and InvalidatePrice",
+                    "from InvalidatePrice but not yet cached it, and FetchQuote",
+                ),
+                b["detail"],
+            ),
+            (
+                a["detail"],
+                b["detail"].replace("unconditionally writes", "never writes"),
+            ),
+            (a["detail"], b["detail"].replace("after invalidation", "after refresh")),
+            (a["detail"], b["detail"].replace("concurrently with", "long after")),
+            (
+                a["detail"],
+                b["detail"].replace("after invalidation", "before invalidation"),
+            ),
+            (
+                a["detail"],
+                b["detail"].replace(
+                    "stale prices reach shoppers until cache expiry",
+                    "fresh prices appear immediately",
+                ),
+            ),
+        ]:
+            with self.subTest(left=left, right=right):
+                job = self.make(dict(a, detail=left), dict(b, detail=right))
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+
+    def test_test_gap_requires_both_omission_and_same_subject(self):
+        a, b = self.coverage_reports()
+        for term, other in [
+            ("the test can pass while", "the test cannot pass while"),
+            ("the test can pass while", "the test fails when"),
+            (
+                "the test can pass while an invoice",
+                "the test can pass while a statement",
+            ),
+            ("skips", "includes"),
+            ("skips", "never skips"),
+            ("skips", "does not skip"),
+            ("Expected the regression test", "Expected the exporter"),
+        ]:
+            with self.subTest(other=other):
+                job = self.make(a, dict(b, detail=b["detail"].replace(term, other)))
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+
+    def test_same_line_paraphrases_need_unambiguous_verified_evidence(self):
+        for a, b in (self.cache_reports(), self.coverage_reports()):
+            for change in (dict(line=b["line"] + 1), dict(path="another.go")):
+                job = self.make(a, dict(b, **change))
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+            job = self.make(a, b)
+            job["passes"][1]["verified"] = False
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+            )
+            job = self.make(
+                a,
+                b,
+                dict(
+                    b,
+                    detail=b["detail"].replace("Expected the", "Expected usually the"),
+                ),
+            )
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 3
+            )
+
     def test_priority_rubric(self):
         self.assertIn("P1", review.PROMPT)
         self.assertIn("reachable", review.PROMPT)
