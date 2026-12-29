@@ -538,7 +538,13 @@ def report(root, config, limit=None, *, remember=False):
     """Join on demand so corrected evidence, new holdouts and replays stay accurate."""
     rows = load(root)
     held = families.held(root)
-    decisions = j.latest(j.history(root))
+    events = j.history(root)
+    decisions = j.latest(events)
+    reviewer = {
+        (e["id"], e["review_head"]): e["review_reason"]
+        for e in events
+        if e["source"] == "suggestion" and e.get("review_reason") in j.REVIEW_REASONS
+    }
     total = Counter()
     daily = defaultdict(Counter)
     groups = defaultdict(Counter)
@@ -567,6 +573,15 @@ def report(root, config, limit=None, *, remember=False):
         repo = job["repo"]
         day = datetime.fromtimestamp(job["updated"], timezone.utc).date().isoformat()
         c = metrics(job, rows.get(key(job, config), {}), decisions)
+        for ident, kind_id, _, run, _ in j.identities([job]):
+            if kind_id != "finding" or run.get("verified") is not True:
+                continue
+            c["reviewer_eligible"] += 1
+            if reason := reviewer.get((ident, job["head"])):
+                c["reviewer_feedback"] += 1
+                c["reviewer_" + reason] += 1
+                if ident in decisions:
+                    c["reviewer_later_graded"] += 1
         plan = job.get("plan", {})
         kind = (
             "code"

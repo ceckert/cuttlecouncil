@@ -1852,7 +1852,9 @@ def main():
         import judgments
         import outcomes
 
-        if args.values == ["severity"]:
+        if len(args.values) == 4 and args.values[0] == "review":
+            result_data = judgments.reviewer_feedback(ROOT, config["repos"], *args.values[1:])
+        elif args.values == ["severity"]:
             result_data = outcomes.severity_benchmark(ROOT, config, judgments.records(ROOT))
         elif args.values == ["trends"]:
             result_data = outcomes.report(ROOT, config)

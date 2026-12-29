@@ -77,6 +77,79 @@ class Repair(unittest.TestCase):
             input=json.dumps(proof), text=True, capture_output=True, timeout=15,
         )
 
+    def test_reviewer_feedback_is_private_exact_and_advisory(self):
+        import outcomes
+
+        path = self.root / "jobs" / "one.json"
+        job = dict(json.loads(path.read_text()), kind="review", updated=1)
+        job["passes"][0].update(verified=True, cached=False)
+        path.write_text(json.dumps(job))
+
+        def advise(head, reason):
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-IB",
+                    str(Path(__file__).with_name("supervisor.py")),
+                    "feedback",
+                    "review",
+                    self.key,
+                    head,
+                    reason,
+                ],
+                env=dict(HOME=str(self.home), PATH=os.environ["PATH"]),
+                text=True,
+                capture_output=True,
+                timeout=15,
+            )
+
+        for changed in [dict(verified=False), dict(cached=True)]:
+            modified = dict(job, passes=[dict(job["passes"][0], **changed)])
+            path.write_text(json.dumps(modified))
+            self.assertNotEqual(advise(job["head"], "existing_guard").returncode, 0)
+        path.write_text(json.dumps(job))
+        for head, reason in [("b" * 40, "existing_guard"), (job["head"], "free text")]:
+            self.assertNotEqual(advise(head, reason).returncode, 0)
+        self.assertEqual(judgments.history(self.root), [])
+        for _ in range(2):
+            run = advise(job["head"], "existing_guard")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            data = json.loads(run.stdout)
+            self.assertEqual(data["recorded"], "existing_guard")
+            self.assertFalse(data["grade"])
+        hist = judgments.history(self.root)
+        self.assertFalse(judgments.latest(hist))
+        listed = judgments.command(self.root, ["list", "reef", "7", job["head"]])
+        finding = next(r for r in listed if r["id"] == self.key)
+        self.assertEqual(finding["review_reason"], "existing_guard")
+        self.assertEqual(finding["label"], "unknown")
+        self.assertEqual(len(hist), 1)
+        self.assertNotIn("PRIVATE", json.dumps(hist))
+        cfg = dict(slugs={"reef": "example/reef"})
+        total = outcomes.report(self.root, cfg)["total"]
+        self.assertEqual(total["reviewer_existing_guard"], 1)
+        self.assertEqual(total["reviewer_feedback"], 1)
+        self.assertEqual(total["finding_unknown"], 1)
+        self.assertNotIn("verified_fixes", total)
+        self.assertEqual(total["reviewer_eligible"], 1)
+        self.assertNotEqual(advise(job["head"], "same_cause").returncode, 0)
+        judgments.save(self.root, self.key, "confirmed", revision="0")
+        self.assertNotEqual(advise(job["head"], "existing_guard").returncode, 0)
+        self.assertEqual(
+            judgments.latest(judgments.history(self.root))[self.key]["label"],
+            "confirmed",
+        )
+
+        self.assertEqual(
+            outcomes.report(self.root, cfg)["total"]["reviewer_later_graded"], 1
+        )
+
+    def test_reason_codes_are_in_skill(self):
+        skill = (Path(__file__).parent / "skills/cuttlecouncil/SKILL.md").read_text()
+        for reason in judgments.REVIEW_REASONS:
+            self.assertIn(f"`{reason}`", skill)
+        self.assertIn("feedback review ID BEFORE_SHA REASON", skill)
+
     def test_agent_signals_follow_verified_repair_once(self):
         import outcomes
 

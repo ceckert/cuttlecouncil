@@ -211,7 +211,30 @@ def record_repro(
         return event
 
 
-def save(root, key, label, *, revision=None):
+# Reviewer assessments are suggestions, never owner decisions or repair proofs.
+REVIEW_REASONS = {
+    "reproduced": "confirmed",
+    "supported_path": "confirmed",
+    "existing_guard": "incorrect",
+    "contract_mismatch": "incorrect",
+    "contradicted_by_test": "incorrect",
+    "same_cause": "duplicate",
+    "valid_deferred": "deferred",
+    "state_unknown": "unknown",
+    "inconclusive": "unknown",
+    "priority_high": "unknown",
+    "priority_low": "unknown",
+}
+
+
+def reviewer_feedback(root, repos, key, head, reason):
+    if not SHA.fullmatch(head) or reason not in REVIEW_REASONS:
+        raise ValueError("expected reviewed SHA and a supported reviewer reason")
+    save(root, key, REVIEW_REASONS[reason], assessment=(repos, head, reason))
+    return dict(recorded=reason, grade=False)
+
+
+def save(root, key, label, *, revision=None, assessment=None):
     """No proposal can supersede a decision. Reject stale edits across UI and CLI."""
     if not HEX.fullmatch(key):
         raise ValueError("expected a full local observation or audit ID")
@@ -226,11 +249,45 @@ def save(root, key, label, *, revision=None):
         events = history(root)
         trusted = revision is not None
         old = latest(events).get(key, {})
+        if assessment is not None:
+            repos, head, reason = assessment
+            _, _, job, run, _ = target
+            if (
+                trusted
+                or old
+                or kind != "finding"
+                or job.get("kind") != "review"
+                or job.get("head") != head
+                or job.get("repo") not in repos
+                or run.get("verified") is not True
+                or run.get("cached") is not False
+                or REVIEW_REASONS.get(reason) != label
+            ):
+                raise ValueError(
+                    "expected an ungraded verified finding at the reviewed revision"
+                )
+            inspect(root, key)
+            existing = next(
+                (
+                    e
+                    for e in reversed(events)
+                    if e["id"] == key and e.get("review_reason")
+                ),
+                None,
+            )
+            if existing:
+                if existing["review_reason"] == reason:
+                    return existing
+                raise ValueError("reviewer feedback already recorded")
         if trusted and str(old.get("revision", 0)) != revision:
             raise ValueError("decision changed, refresh the inbox")
-        if not trusted and any(
-            e["id"] == key and e["source"] == "suggestion" and e["label"] == label
-            for e in events
+        if (
+            not trusted
+            and assessment is None
+            and any(
+                e["id"] == key and e["source"] == "suggestion" and e["label"] == label
+                for e in events
+            )
         ):
             return dict(status="already suggested")
         event = dict(
@@ -242,6 +299,9 @@ def save(root, key, label, *, revision=None):
             time=int(time.time()),
             supersedes=old.get("revision") if trusted else None,
         )
+        if assessment is not None:
+            event["review_reason"] = reason
+            event["review_head"] = head
         events.append(event)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as staging:
             json.dump(dict(version=1, events=events), staging)
@@ -281,6 +341,7 @@ def inbox(jobs, events, limit=40):
                     label=outcome(accepted, key, head),
                     revision=grade.get("revision", 0),
                     suggestion=hints.get(key, {}).get("label"),
+                    review_reason=hints.get(key, {}).get("review_reason"),
                     followup=revisions[family] != head,
                 )
             )
@@ -413,5 +474,5 @@ def command(root, args):
     if len(args) == 8 and args[0] == "record-repro":
         return record_repro(root, *args[1:])
     raise ValueError(
-        "feedback list [REPO NUMBER HEAD] | inspect ID | context ID | reveal PASS_ID | history ID | repair ID [CODE ...] < proof.json | signal REPO NUMBER HEAD CODE | trends | severity | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
+        "feedback list [REPO NUMBER HEAD] | inspect ID | context ID | reveal PASS_ID | history ID | repair ID [CODE ...] < proof.json | signal REPO NUMBER HEAD CODE | trends | severity | review ID BEFORE_SHA REASON | suggest ID LABEL | grade ID LABEL REVISION confirm | record-repro ID LABEL BEFORE_SHA AFTER_SHA BEFORE_EXIT AFTER_EXIT COMMAND_SHA256"
     )

@@ -47,6 +47,109 @@ class ReportPairs(unittest.TestCase):
         findings, defects = publish.defect_report(claims, {})
         return dict(findings=findings, defects=defects, passes=passes)
 
+    def test_dependent_priority(self):
+        self.assertIn("deployment inventory", review.PROMPT)
+        self.assertIn("supported prior state", review.PROMPT)
+        self.assertIn("concrete prerequisite", review.PROMPT)
+
+    def test_adjacent_audit_write(self):
+        first = dict(
+            self.first,
+            detail=(
+                "When a shipment audit write fails after SaveShipment and orderRef.Update succeed at the warehouse. Expected a recoverable shipment. "
+                "Instead the handler returns HTTP 500 with the shipment already committed. Impact a retry records a failed shipment audit with identical values. Fix record the intent."
+            ),
+        )
+        second = dict(
+            first,
+            line=13,
+            detail=(
+                "When SaveShipment and orderRef.Update at line 91 succeed at the warehouse and writeAudit fails. Expected a recoverable shipment. "
+                "Instead the handler commits the shipment and returns 500. Impact a failed shipment retry records an audit where before equals after. Fix use a transaction."
+            ),
+        )
+        job = self.make(second, first)
+        self.assertEqual(len(publish.receipt_groups(job, [], job["findings"])[1]), 1)
+        for word, change in [
+            ("line 91", "quantity 91"),
+            ("line 91", "line 91 after 3 failures"),
+            ("500", "409"),
+            ("commits", "never commits"),
+            ("equals", "differs from"),
+            ("orderRef", "basketRef"),
+            ("writeAudit", "readInvoice"),
+            ("SaveShipment", "CancelShipment"),
+        ]:
+            with self.subTest(change=change):
+                job = self.make(
+                    first, dict(second, detail=second["detail"].replace(word, change))
+                )
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+
+    def test_verified_cross_file_lifecycle_paths(self):
+        a = dict(
+            self.first,
+            path="env/qa/release.tfvars",
+            line=2,
+            detail=(
+                "When QA has the previous enabled configuration and its protected shipping bucket remains in state. Expected a safe upgrade. "
+                "Instead disabling storage requests destruction that Terraform rejects because of prevent_destroy. Impact the QA plan is blocked. Fix keep the default."
+            ),
+        )
+        b = dict(
+            self.other,
+            path="modules/storage/main.tf",
+            line=187,
+            detail=(
+                "When storage_enabled is set to false in env/qa/release.tfvars against QA state with a shipping bucket. Expected a safe upgrade. "
+                "Instead Terraform schedules destruction despite prevent_destroy. Impact the QA plan is blocked. Fix retain the bucket."
+            ),
+        )
+        for rows in [(a, b), (b, a)]:
+            job = self.make(*rows)
+            inline, summary = publish.receipt_groups(job, [], job["findings"])
+            self.assertEqual(len(summary), 1)
+            self.assertIn("Linked findings", publish.digest_text(summary))
+            self.assertIn("modules/storage/main.tf:187", publish.digest_text(summary))
+            self.assertEqual(len(job["defects"]), 2)
+            self.assertEqual(
+                len(publish.receipt_groups(job, job["findings"], [])[0]), 1
+            )
+        job = self.make(
+            dict(a, detail=a["detail"].replace("shipping bucket", "storage key")),
+            dict(b, detail=b["detail"].replace("shipping bucket", "storage KMS key")),
+        )
+        self.assertEqual(len(publish.receipt_groups(job, [], job["findings"])[1]), 1)
+        for word, change in [
+            ("env/qa/", "tmp/env/qa/"),
+            ("release.tfvars", "release.tfvars.old"),
+            ("shipping bucket", "queue topic"),
+            ("false", "true"),
+            ("QA plan", "PROD plan"),
+            ("is blocked", "is not blocked"),
+            ("prevent_destroy", "create_before_destroy"),
+        ]:
+            with self.subTest(change=change):
+                job = self.make(a, dict(b, detail=b["detail"].replace(word, change)))
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+        for change in [
+            dict(role="0"),
+            dict(verified=False),
+            dict(context="another"),
+            dict(chunk=3),
+        ]:
+            job = self.make(a, b)
+            job["passes"][1].update(change)
+            self.assertEqual(
+                len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+            )
+        job = self.make(a, b, dict(b, line=199))
+        self.assertEqual(len(publish.receipt_groups(job, [], job["findings"])[1]), 3)
+
     def test_one_visible_group_both_ratings_and_evidence(self):
         job = self.make(self.other, self.first)
         before = deepcopy(job)

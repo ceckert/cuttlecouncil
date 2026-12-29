@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "review-priority-v3"
+REVIEW_VERSION = "review-priority-v4"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Keep per-call and full-source inspection budgets independent of PR size.
@@ -82,6 +82,11 @@ Trace the trigger through the last guard to the actual harm. A wrong
 decision alone does not prove an outage. Name the affected state and
 show how it is reached. A blocked supported workflow or loss of committed
 data can qualify without a live incident if the path establishes it.
+When harm depends on deployment inventory, current traffic or operator
+actions, cite evidence for each concrete prerequisite. Distinguish a
+supported prior state established by code or a migration contract from
+a hypothetical live condition. If only the safeguard gap is established,
+rate that gap, not the assumed outage. Omit unsupported speculation.
 Separate distinct triggers sharing one remedy.
 Use P2 for bounded defects and P3 for minor ones. Omit unsupported claims.
 Distinguish pre-existing behavior from new regressions. Combine symptoms
