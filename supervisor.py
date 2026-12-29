@@ -681,8 +681,9 @@ def result(config, repo, number):
     )
     if path.exists():
         job = dashboard.project_retry(ROOT, path, load(path), config)
+        pending = dashboard.phase(job) == "retry"
         data.update(
-            retry_pending=job.get("retry_pending", False),
+            retry_pending=pending,
             waived=dashboard.waived(ROOT, path, job, slug),
             job_id=path.stem,
             status=job["status"],
@@ -703,7 +704,7 @@ def result(config, repo, number):
             reuse=job.get("reuse"),
             complete=job.get("complete", False),
             waiting_for_ci=job["status"] == "queued"
-            and not job.get("retry_pending")
+            and not pending
             and job.get("ci_deferred", False)
             and "review_result" not in job,
         )
@@ -730,6 +731,32 @@ def execute(path, config, guard=None):
         # Preserve phase start time while exposing live state to local readers.
         job["live"] = dict(since=int(time.time()), **fields)
         save(path, job)
+
+    if job["status"] == "queued" and job.get("restart_pending"):
+        # Verify at dispatch, after any queue wait. A failed probe leaves the
+        # durable request for the next batch without spending a reviewer call.
+        try:
+            if guard is None or (ROOT / "paused").exists():
+                return "queued"
+            base = None
+            if can_restart(path, job):
+                base, _ = retry_base(guard.config, job)
+            if (
+                (ROOT / "paused").exists()
+                or load(path) != job
+                or load(CONFIG) != guard.config
+            ):
+                return "queued"
+        except (r.Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+            return "queued"
+        del job["restart_pending"]
+        if not base:
+            record(path, job, "interrupted")
+            return "interrupted"
+        # The running transition below persists this marker atomically.
+        job.update(restart_retry=True, base=base)
+        job.pop("error", None)
+        job.pop("retry_after", None)
 
     job.pop("live", None)
     publishing = job["status"] == "pending-post"
@@ -1093,6 +1120,22 @@ def queue_priority(job, hint, now):
     )
 
 
+def can_restart(path, job):
+    """Apply the ordinary retry exclusions and reject any sign of delivery."""
+    return (
+        job.get("kind") == "review"
+        and type(job.get("number")) is int
+        and isinstance(job.get("head"), str)
+        and re.fullmatch("[0-9a-f]{40}", job["head"])
+        and path == jobfile(job["repo"], dict(number=job["number"], headRefOid=job["head"]))
+        and dashboard.can_retry(dict(job, status="interrupted"))
+        and not job.get("complete")
+        and not any(key in job for key in (
+            "restart_retry", "one_time_inspection", "findings", "large_review",
+        ))
+    )
+
+
 def ready(snapshot, seen, *, recover=False):
     valid, health = snapshot
     todo = []
@@ -1105,7 +1148,14 @@ def ready(snapshot, seen, *, recover=False):
         if job["kind"] != "review":
             continue
         if recover and job["status"] == "running":
-            record(path, job, "interrupted")
+            # Only the lock owner, before launching any workers, can infer
+            # abandonment. Never sweep historical interrupted jobs for retries.
+            if can_restart(path, job):
+                job.pop("live", None)
+                job["restart_pending"] = True
+                record(path, job, "queued")
+            else:
+                record(path, job, "interrupted")
         # Previous versions paused after successful source scans. Re-admit
         # only a currently eligible head, through the normal full scan path.
         if (
@@ -1661,27 +1711,35 @@ def retry_current(config, job_id, updated, *, large=False):
         return verify_retry(config, *target, large=large)
 
 
-def verify_retry(config, path, job, *, large=False):
+def retry_base(config, job):
+    """Share exact-head eligibility and receipt checks across retry paths."""
     repo, number, sha = job["repo"], job["number"], job["head"]
     slug = config["slugs"][repo]
     endpoint = f"repos/{slug}/pulls/{number}"
     author = publish.api("user")["login"]
     if not author:
-        return "Could not verify author."
+        return None, "Could not verify author."
     pages = publish.api(endpoint + "/reviews?per_page=100", paginate=True)
     if publish.receipt(pages, author, sha):
-        return "Receipt already posted for this commit."
+        return None, "Receipt already posted for this commit."
     pr = publish.api(endpoint)
     if not matches_revision(pr, slug, author, number, sha):
-        return "This PR is no longer eligible at that commit."
+        return None, "This PR is no longer eligible at that commit."
+    return pr["base"]["sha"], None
+
+
+def verify_retry(config, path, job, *, large=False):
+    base, reason = retry_base(config, job)
+    if reason:
+        return reason
     if (ROOT / "paused").exists() or load(path) != job or load(CONFIG) != config:
         return "State changed. Refresh before retrying."
     # Keep per-head budgets, including any spent evidence retry.
     if dashboard.document_hold(job):
         job.pop("security")
-    job.update(operator_retry=True, base=pr["base"]["sha"])
+    job.update(operator_retry=True, base=base)
     if large:
-        job["large_review"] = [job["base"], sha]
+        job["large_review"] = [base, job["head"]]
     for field in ("live", "error", "retry_after", "poll_deferred"):
         job.pop(field, None)
     record(path, job, "queued")
