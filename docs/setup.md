@@ -118,6 +118,12 @@ After checking local output, enable publishing with `cuttlecouncil posting on`. 
 
 ### Read the whole receipt
 
+The `review-priority-v2` reviewer reserves P1 for serious failures with a reachable trigger. It asks for a supported path or contract and distinguishes existing behavior from new regressions. This version starts a fresh audit cohort. The next review can need a full pass because policy and prompt hashes change.
+
+A receipt can mark two observations as **Possible overlap**. Each must come from a different verified role in the same chunk and context, on the same file within 24 lines. The comparison requires shared language in the trigger, mechanism and consequence. It ignores proposed fixes, uses stricter overlap across different lines and leaves ambiguous matches separate. This is a reading aid. A pair can still describe two defects.
+
+Both descriptions, ratings and locations remain available. The higher priority comes first. An inline thread can include a report on another line in the same file, with its location shown. Long summaries revert to separate entries before shortening. Local counts, repair evidence, feedback IDs, grading, follow-up scope and routing are unchanged. No extra model calls are made for grouping.
+
 Council opens at most three inline threads per commit, highest severity first. After the first Council receipt on a PR, only new or escalated P0/P1 findings qualify for inline discussion. A prior finding of equal or greater severity at the same file and line, or with the same wording in the same file, goes in the receipt. If local history cannot be matched to the earlier GitHub reviews, all findings stay in the receipt.
 
 Read the review body as well as the threads. Unthreaded P0/P1 findings are visible there and P2/P3 findings are expandable. Each includes a file and line. For unusually large reports, the receipt marks shortened descriptions and the local job retains the full text. A receipt can report findings with zero inline comments. Existing discussions stay untouched.

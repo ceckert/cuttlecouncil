@@ -695,6 +695,135 @@ def related_location(item):
     return " · Related " + location(item["related"]) if "related" in item else ""
 
 
+def _signals(detail):
+    fields = semantics(detail)
+    if not fields["trigger"]:
+        return None
+    features = []
+    for text in fields.values():
+        text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower()
+        features.append(
+            {
+                word.removesuffix("s")
+                for word in re.findall("[a-z0-9]+", text)
+                if len(word) >= 3 and word not in _COMMON
+            }
+        )
+    qualifiers = set(
+        re.findall(
+            r"\b(?:no|not|never|true|false|enabled|disabled|without|\d+)\b",
+            fields["trigger"].lower(),
+        )
+    )
+    return features, set.union(*features), qualifiers
+
+
+_COMMON = frozenset(
+    "the are was then this there any into other both some does with their under them "
+    "has for more when not new all another also each from instead because and between "
+    "such will than out use one two different only through have already these over same "
+    "using value state time first case next even being they call returns existing current "
+    "later may should still must previous operation target during changed change "
+    "before after that while its can but".split()
+)
+
+
+def _overlap(left, right, distance):
+    # A presentation hint only. Require shared trigger, mechanism and impact
+    # vocabulary independently. Similar fixes alone say little about the defect.
+    fields, words, qualifiers = left
+    other, terms, guards = right
+    # A reviewer may mention a feature flag that the other leaves implicit.
+    # Conflicting explicit states must remain separate.
+    flags = {"enabled", "disabled"}
+    if qualifiers - flags != guards - flags:
+        return False
+    if qualifiers & flags and guards & flags and qualifiers != guards:
+        return False
+    common = len(words & terms)
+    return (
+        common >= 8
+        and common >= (0.55 if distance else 0.30) * min(len(words), len(terms))
+        and len(fields[0] & other[0]) >= 2
+        and bool(fields[2] & other[2])
+        and bool(fields[3] & other[3])
+    )
+
+
+def receipt_groups(job, inline, digest):
+    """Pair unique neighbors for display only, after deciding inline eligibility."""
+    findings = job["findings"]
+    defects = job.get("defects", [])
+    if len(defects) != len(findings):
+        return inline, digest
+    sources = {
+        obs["id"]: p
+        for p in job.get("passes", [])
+        if p.get("verified") is True
+        for obs in p["observations"]
+    }
+    by_file = {}
+    neighbors = {}
+    for item, defect in zip(findings, defects, strict=True):
+        if defect.get("reason") != "distinct" or len(defect["observations"]) != 1:
+            continue
+        origin = sources.get(defect["observations"][0])
+        if not origin or not origin.get("context") or "related" in item:
+            continue
+        signals = _signals(item["detail"])
+        if not signals:
+            continue
+        key = item["path"], origin["chunk"], origin["context"]
+        peers = by_file.setdefault(key, [])
+        for peer, prior, features in peers:
+            distance = abs(item["line"] - peer["line"])
+            if (
+                distance <= 24
+                and origin["role"] != prior["role"]
+                and origin["id"] != prior["id"]
+                and _overlap(signals, features, distance)
+            ):
+                neighbors.setdefault(id(item), []).append(peer)
+                neighbors.setdefault(id(peer), []).append(item)
+        peers.append((item, origin, signals))
+
+    # Keep existing inline anchors. Attach the other cited line to the
+    # thread instead of starting another discussion or hiding a rating.
+    remaining = {id(row) for row in digest}
+
+    def render(items, thread):
+        result = []
+        for item in sorted(items, key=lambda row: row["severity"]):
+            if not thread and id(item) not in remaining:
+                continue
+            remaining.discard(id(item))
+            peers = neighbors.get(id(item), [])
+            if len(peers) == 1:
+                peer = peers[0]
+                if (
+                    id(peer) in remaining
+                    and len(neighbors[id(peer)]) == 1
+                    and item["severity"] <= peer["severity"]
+                ):
+                    remaining.remove(id(peer))
+                    item = dict(item, overlap=peer)
+            result.append(item)
+        return result
+
+    threads = render(inline, True)
+    return threads, render(digest, False)
+
+
+def review_detail(item):
+    text = escape(item["detail"]) + related_location(item)
+    if other := item.get("overlap"):
+        text += (
+            f"  \n  **Possible overlap · {other['severity']}** "
+            f"{location(other)} {escape(other['detail'])}"
+        )
+    return text
+
+
 def digest_text(items):
     if not items:
         return ""
@@ -703,10 +832,25 @@ def digest_text(items):
     rows = []
     for item in items:
         prefix = f"- **{item['severity']}** {location(item)}{related_location(item)} "
-        rows.append((prefix, escape(item["detail"])))
+        rows.append(
+            (
+                prefix,
+                review_detail(item) if "overlap" in item else escape(item["detail"]),
+            )
+        )
     # Bound pathological multi-chunk reports without dropping findings.
     budget = SUMMARY_BYTES
     if sum(len((prefix + detail).encode()) for prefix, detail in rows) > budget:
+        # Never truncate a grouped row before its second location.
+        if any("overlap" in item for item in items):
+            separate = []
+            for item in items:
+                original = item.copy()
+                peer = original.pop("overlap", None)
+                separate.append(original)
+                if peer:
+                    separate.append(peer)
+            return digest_text(separate)
         budget //= len(rows)
     lines = []
     shortened = False
@@ -720,13 +864,17 @@ def digest_text(items):
         lines.append(prefix + detail)
     note = " · Shortened descriptions, full text in local job" if shortened else ""
     urgent = sum(item["severity"] in ("P0", "P1") for item in items)
-    parts = [f"**Findings in this receipt ({len(rows)})**{note}"]
+    grouped = sum("overlap" in item for item in items)
+    title = f"Findings in this receipt ({len(rows)})"
+    if grouped:
+        title = f"{len(rows) + grouped} findings in {len(rows)} groups"
+    parts = [f"**{title}**{note}"]
     if urgent:
         parts.append("\n".join(lines[:urgent]))
     if urgent < len(lines):
         count = len(lines) - urgent
         parts.append(
-            f"<details><summary>P2/P3 findings ({count})</summary>\n\n"
+            f"<details><summary>P2/P3 {'groups' if grouped else 'findings'} ({count})</summary>\n\n"
             + "\n".join(lines[urgent:])
             + "\n\n</details>"
         )
@@ -744,10 +892,10 @@ def post(job, slug, *, root=None):
         return existing["html_url"]
     providers = ", ".join(sorted({p.split(":")[0] for p in job["reviewers"]}))
     reviews = list(prior_receipts(pages, author))
-    inline, digest = split_findings(job, reviews, root)
+    inline, digest = receipt_groups(job, *split_findings(job, reviews, root))
     comments = []
     for item in inline:
-        detail = escape(item["detail"]) + related_location(item)
+        detail = review_detail(item)
         comments.append(
             dict(
                 path=item["path"],
