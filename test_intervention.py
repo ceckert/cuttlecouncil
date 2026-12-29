@@ -275,6 +275,7 @@ class Intervention(unittest.TestCase):
         action = snapshot["history"][0]["action"]
         self.assertFalse(action["retry"])
         self.assertIn("feedback signal", action["handoff"])
+        self.assertIn("feedback review ID BEFORE_SHA REASON", action["handoff"])
         self.assertIn("feedback repair ID", action["handoff"])
         self.assertIn("regression tests", action["handoff"])
         self.assertIn("push normally", action["handoff"])

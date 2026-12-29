@@ -884,6 +884,102 @@ def _missed_check(left, right):
     )
 
 
+def _adjacent_audit(left, right):
+    """An operation and its failed audit write can cite neighboring lines."""
+    if (
+        len(left.actions & right.actions) < 2
+        or left.codes != right.codes
+        or len(left.codes) != 1
+        or (
+            left.failures
+            and right.failures
+            and left.failures.isdisjoint(right.failures)
+        )
+    ):
+        return False
+    if len(left.fields[3] & right.fields[3]) < 3:
+        return False
+    for claim in (left, right):
+        # A source locator is not a numeric business constraint.
+        trigger = re.sub(r"\bat line [1-9][0-9]*\b", "", claim.trigger)
+        if (
+            re.search(
+                r"\b(?:\d+|not|never|no|without|true|false|enabled|disabled)\b", trigger
+            )
+            or not re.search(r"\b(?:write_audit|audit (?:document )?write)\b", trigger)
+            or not re.search(r"\bfails?\b", trigger)
+            or not re.search(r"\b(?:committed|commits)\b", claim.mechanism)
+            or re.search(r"\b(?:never|not|uncommitted)\b|n['’]t\b", claim.mechanism)
+            or not {"retry", "audit"} <= claim.fields[3]
+            or not re.search(r"\b(?:identical|before equals after)\b", claim.impact)
+            or re.search(r"\b(?:never|not)\b|n['’]t\b", claim.impact)
+        ):
+            return False
+    return True
+
+
+def _linked_lifecycle(config, source, module, implementation):
+    """Require an explicit config reference, resource and failed plan on both sides."""
+    path = config["path"]
+    if not (
+        path.endswith(".tfvars")
+        and module["path"].endswith(".tf")
+        and re.fullmatch(r"[\w./-]+/[\w-]+/[\w.-]+", path)
+    ):
+        return False
+    env = path.split("/")[-2].lower()
+    trigger = semantics(module["detail"])["trigger"]
+    if not re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)", trigger):
+        return False
+    if "false" not in implementation.qualifiers or "true" in implementation.qualifiers:
+        return False
+    if not re.search(r"\benabled\b", source.trigger) or not re.search(
+        r"\bdisabl\w*\b", source.mechanism
+    ):
+        return False
+    subjects = []
+    for claim in (source, implementation):
+        if (
+            re.search(
+                r"\b(?:not|never|no|without)\b|n['’]t\b",
+                claim.trigger + " " + claim.mechanism,
+            )
+            or "prevent_destroy" not in claim.failures
+            or "terraform" not in claim.mechanism
+            or "destruction" not in claim.mechanism
+            or not re.search(r"\b" + re.escape(env) + r"\b", claim.impact)
+            or not re.search(r"\bplans?\b.*\bblocked\b", claim.impact)
+            or re.search(r"\b(?:not|never|no)\b|n['’]t\b", claim.impact)
+        ):
+            return False
+        # Exclude the file reference and generic plan vocabulary.
+        subject = re.sub(
+            r"\bkms (?=key\b)", "", claim.trigger.replace(path.lower(), "")
+        )
+        words = re.findall("[a-z]+", subject)
+        subjects.append(
+            {
+                (a, b)
+                for a, b in zip(words, words[1:])
+                if {a, b} <= claim.fields[0]
+                and not {a, b}
+                & {
+                    env,
+                    "configuration",
+                    "enabled",
+                    "disabled",
+                    "terraform",
+                    "protected",
+                    "default",
+                    "plan",
+                    "false",
+                    "true",
+                }
+            }
+        )
+    return bool(subjects[0] & subjects[1])
+
+
 def _overlap(left, right, distance):
     # A presentation hint only. Require shared trigger, mechanism and impact
     # vocabulary independently. Similar fixes alone say little about the defect.
@@ -897,6 +993,8 @@ def _overlap(left, right, distance):
     flags = {"enabled", "disabled"}
     if qualifiers & flags and guards & flags and qualifiers != guards:
         return False
+    if distance == 1 and _adjacent_audit(left, right):
+        return True
     if qualifiers - flags != guards - flags:
         # Qualifier exceptions require positive evidence at the identical line.
         if distance:
@@ -1013,7 +1111,7 @@ def neighbors_for(job):
         if p.get("verified") is True
         for obs in p["observations"]
     }
-    by_file = {}
+    by_context = {}
     neighbors = {}
     for item, defect in zip(findings, defects, strict=True):
         if defect.get("reason") != "distinct" or len(defect["observations"]) != 1:
@@ -1024,16 +1122,23 @@ def neighbors_for(job):
         signals = _signals(item["detail"])
         if not signals:
             continue
-        key = item["path"], origin["chunk"], origin["context"]
-        peers = by_file.setdefault(key, [])
+        key = origin["chunk"], origin["context"]
+        peers = by_context.setdefault(key, [])
         for peer, prior, features in peers:
-            distance = abs(item["line"] - peer["line"])
-            if (
-                distance <= 24
-                and origin["role"] != prior["role"]
-                and origin["id"] != prior["id"]
-                and (label := _relationship(item, signals, peer, features, distance))
+            if origin["role"] == prior["role"] or origin["id"] == prior["id"]:
+                continue
+            if item["path"] == peer["path"]:
+                distance = abs(item["line"] - peer["line"])
+                if distance > 24:
+                    continue
+                label = _relationship(item, signals, peer, features, distance)
+            elif _linked_lifecycle(item, signals, peer, features) or _linked_lifecycle(
+                peer, features, item, signals
             ):
+                label = "Linked findings"
+            else:
+                continue
+            if label:
                 neighbors.setdefault(id(item), []).append((peer, label))
                 neighbors.setdefault(id(peer), []).append((item, label))
         peers.append((item, origin, signals))
@@ -1067,7 +1172,7 @@ def receipt_groups(job, inline, digest):
                         or (
                             thread
                             and (
-                                label == "Shared remedy"
+                                label in ("Shared remedy", "Linked findings")
                                 or abs(item["line"] - peer["line"]) == 1
                             )
                         )
@@ -1079,6 +1184,8 @@ def receipt_groups(job, inline, digest):
                     item = dict(item, overlap=peer)
                     if label == "Shared remedy":
                         item["shared_remedy"] = True
+                    elif label == "Linked findings":
+                        item["linked"] = True
             result.append(item)
         return result
 
@@ -1090,6 +1197,8 @@ def review_detail(item):
     text = escape(item["detail"]) + related_location(item)
     if other := item.get("overlap"):
         label = "Shared remedy" if item.get("shared_remedy") else "Possible overlap"
+        if item.get("linked"):
+            label = "Linked findings"
         text += (
             f"  \n  **{label} · {other['severity']}** "
             f"{location(other)} {escape(other['detail'])}"
@@ -1189,6 +1298,9 @@ def post(job, slug, *, root=None):
         with tempfile.TemporaryDirectory() as cwd:
             texts = [item["detail"] for item in job["findings"]]
             texts.extend(item["path"] for item in digest)
+            texts.extend(
+                item["overlap"]["path"] for item in inline + digest if item.get("linked")
+            )
             for item in job["findings"]:
                 if related := item.get("related"):
                     texts.extend((related["path"], related["detail"]))
@@ -1214,7 +1326,8 @@ def post(job, slug, *, root=None):
     if job["findings"]:
         summary += (
             "\n\nLocal repair note: if you have the `cuttlecouncil` skill and "
-            "repair a finding, use its local feedback steps for supported steering "
+            "investigate or repair a finding, use its private feedback steps for reviewer "
+            "assessments, supported steering "
             "signals and verified outcomes. Keep feedback private."
         )
     body["body"] = f"{summary}\n\n{marker}"
