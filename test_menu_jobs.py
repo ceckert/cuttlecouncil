@@ -24,6 +24,46 @@ class Jobs(unittest.TestCase):
         s.save(path, dict(repo="app", number=n, status=status, updated=100 + n, **kw))
         return path
 
+    def test_failed_delivery_survives_merge_without_exposing_content_or_actions(self):
+        path = self.write(1, "superseded", kind="review", head="a"*40,
+                          post_attempts=2, review_result="findings", findings=["PRIVATE"],
+                          error="PRIVATE", retry_after=9999)
+        self.write(2, "superseded", kind="review", head="b"*40, review_result="findings")
+        self.write(3, "posted", kind="review", head="c"*40, post_attempts=1, url="ok")
+        self.write(4, "pending-post", head="d"*40, post_attempts=1)
+        for n in range(5, 23):
+            self.write(n, "clear")
+        s.save(self.root / "health.json", dict(heads={"app": {}}))
+        with patch.object(s.dashboard.time, "time", return_value=200):
+            data = s.dashboard.snapshot(self.root, self.cfg)
+        self.assertEqual(data["active"], 1)
+        self.assertEqual(data["jobs"][0]["stage"], "Delivery failed · retry pending")
+        self.assertFalse(data["blocked"])
+        row, = data["deliveries"]
+        self.assertEqual(row["head"], "aaaaaaaa")
+        self.assertNotIn("action", row)
+        self.assertIn("2 attempts", row["detail"])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        self.assertIn("Delivery unconfirmed", s.dashboard.render(data))
+        older = s.dashboard.snapshot(self.root, self.cfg)
+        self.assertFalse(older["deliveries"])
+        self.assertEqual(older["past_deliveries"][0]["label"], "app #1")
+        s.save(path, dict(s.load(path), url="ok"))
+        self.assertFalse(s.dashboard.snapshot(self.root, self.cfg)["past_deliveries"])
+
+    def test_publication_failure_leaving_current_heads_moves_to_history(self):
+        self.write(1, "incomplete", kind="review", head="a"*40,
+                   post_attempts=4, review_result="clear")
+        health = self.root / "health.json"
+        s.save(health, dict(heads={"app": {"1": "a"*40}}))
+        current = s.dashboard.snapshot(self.root, self.cfg)
+        self.assertEqual(len(current["blocked"]), 1)
+        self.assertFalse(current["past_deliveries"])
+        s.save(health, dict(heads={"app": {}}))
+        merged = s.dashboard.snapshot(self.root, self.cfg)
+        self.assertFalse(merged["blocked"])
+        self.assertEqual(len(merged["past_deliveries"]), 1)
+
     def test_queue_is_not_truncated_or_hidden_by_history(self):
         for n in range(1, 12):
             self.write(n, "queued", ci_deferred=n == 2)

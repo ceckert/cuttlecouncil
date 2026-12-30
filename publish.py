@@ -54,6 +54,96 @@ def api(path, body=None, paginate=False, *, timeout=45):
         raise r.Failure("invalid GraphQL review response") from None
 
 
+class InlineRejected(r.Failure):
+    """GitHub definitively rejected the proposed inline locations."""
+
+
+def inline_error(data):
+    # 422 also covers spam and unrelated validation failures. Require a
+    # location-specific error for every reported failure. Never log its text.
+    errors = data.get("errors") if isinstance(data, dict) else None
+    if not isinstance(errors, list) or not errors:
+        return False
+    for error in errors:
+        if isinstance(error, dict):
+            if (
+                error.get("resource") in ("PullRequestReviewComment", "PullRequestReviewThread")
+                and error.get("field") in ("line", "path", "position", "side", "diff_hunk")
+                and error.get("code") == "invalid"
+            ):
+                continue
+            error = error.get("message")
+        if not isinstance(error, str) or not re.search(
+            r"\b(?:line|path|position|side|diff[ _]hunk)\b (?:must be (?:part of|in) the diff|"
+            r"is (?:invalid|not (?:part of|in) the diff)|could not be resolved|"
+            r"can't be blank|does not exist in the diff)\b", error, re.I
+        ):
+            return False
+    return True
+
+
+def added_lines(patch):
+    """Only complete GitHub hunks can authorize a RIGHT-side inline comment."""
+    if not isinstance(patch, str):
+        return set()
+    added = set()
+    old = new = line = 0
+    for row in patch.removesuffix("\n").split("\n"):
+        header = re.fullmatch(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*", row)
+        if header:
+            if old or new:
+                return set()
+            old, line, new = int(header[1] or 1), int(header[2]), int(header[3] or 1)
+            continue
+        if row == "\\ No newline at end of file":
+            continue
+        if not row or row[0] not in "+- ":
+            return set()
+        if row[0] == "+":
+            added.add(line)
+        if row[0] != "-":
+            new -= 1
+            line += 1
+        if row[0] != "+":
+            old -= 1
+        if min(old, new) < 0:
+            return set()
+    return set() if old or new else added
+
+
+def github_anchors(endpoint, inline):
+    """Read only candidate files' hunks. Unavailable locations stay in the digest."""
+    paths = {item["path"] for item in inline}
+    anchors = set()
+    deadline = time.monotonic() + 15
+    try:
+        for page in range(1, 31):
+            remaining = deadline - time.monotonic()
+            if not paths or remaining <= 0 or time.time() < _rest_reset:
+                break
+            path = endpoint + "/files?per_page=100"
+            result = _rest(path if page == 1 else f"{path}&page={page}", None, remaining)
+            if result is None:
+                break
+            files, more = result
+            if not isinstance(files, list):
+                break
+            for entry in files:
+                name = entry.get("filename")
+                if name in paths:
+                    paths.remove(name)
+                    lines = added_lines(entry.get("patch"))
+                    anchors.update(
+                        (name, item["line"]) for item in inline
+                        if item["path"] == name and item["line"] in lines
+                    )
+            if not more:
+                break
+    except (r.Failure, OSError, ValueError, TypeError, AttributeError):
+        return set()
+    return anchors
+
+
 def _rest(path, body, timeout):
     """Only a definite primary-limit rejection can switch a write to GraphQL."""
     global _rest_reset
@@ -94,6 +184,12 @@ def _rest(path, body, timeout):
         ):
             _rest_reset = int(reset)
             return None
+        if (
+            code == 1 and status[1] == b"422" and "retry-after" not in headers
+            and body and body.get("comments") and path.endswith("/reviews")
+            and inline_error(data)
+        ):
+            raise InlineRejected("GitHub rejected inline locations")
         raise r.Failure("GitHub REST request failed")
     return data, b'rel="next"' in headers.get(b"link", b"")
 
@@ -1315,18 +1411,10 @@ def digest_text(items):
     return "\n\n" + "\n\n".join(parts)
 
 
-def post(job, slug, *, root=None):
-    number = job["number"]
-    endpoint = f"repos/{slug}/pulls/{number}"
+def review_body(job, inline, digest):
     sha = job["head"]
     marker = f"<!-- pr-supervisor:v1:{sha} -->"
-    author = api("user")["login"]
-    pages = api(endpoint + "/reviews?per_page=100", paginate=True)
-    if existing := receipt(pages, author, sha):
-        return existing["html_url"]
     providers = ", ".join(sorted({p.split(":")[0] for p in job["reviewers"]}))
-    reviews = list(prior_receipts(pages, author))
-    inline, digest = receipt_groups(job, *split_findings(job, reviews, root))
     comments = []
     for item in inline:
         detail = review_detail(item)
@@ -1382,18 +1470,49 @@ def post(job, slug, *, root=None):
             "signals and verified outcomes. Keep feedback private."
         )
     body["body"] = f"{summary}\n\n{marker}"
-    pr = api(endpoint)
-    if not (
-        pr["state"] == "open"
-        and pr["draft"] is False
-        and pr["number"] == number
-        and pr["user"]["login"] == author
-        and pr["head"]["sha"] == sha
-        and pr["base"]["repo"]["full_name"] == slug
-        and (pr["head"]["repo"] or {}).get("full_name") == slug
-    ):
-        return None
-    review = api(endpoint + "/reviews", body)
-    if review.get("commit_id") != sha or review.get("state") != "COMMENTED":
-        raise r.Failure("unconfirmed GitHub review")
-    return review["html_url"]
+    return body
+
+
+def post(job, slug, *, root=None):
+    number = job["number"]
+    endpoint = f"repos/{slug}/pulls/{number}"
+    sha = job["head"]
+    author = api("user")["login"]
+    if not author:
+        raise r.Failure("missing GitHub author")
+    for summary_only in (False, True):
+        if summary_only and api("user")["login"] != author:
+            raise r.Failure("GitHub author changed")
+        pages = api(endpoint + "/reviews?per_page=100", paginate=True)
+        if existing := receipt(pages, author, sha):
+            return existing["html_url"]
+        reviews = list(prior_receipts(pages, author))
+        inline, digest = receipt_groups(job, *split_findings(job, reviews, root))
+        if inline:
+            anchors = set() if summary_only else github_anchors(endpoint, inline)
+            threads = []
+            for item in inline:
+                target = threads if (item["path"], item["line"]) in anchors else digest
+                target.append(item)
+            inline = threads
+        body = review_body(job, inline, digest)
+        pr = api(endpoint)
+        if not (
+            pr["state"] == "open"
+            and pr["draft"] is False
+            and pr["number"] == number
+            and pr["user"]["login"] == author
+            and pr["head"]["sha"] == sha
+            and pr["base"]["repo"]["full_name"] == slug
+            and (pr["head"]["repo"] or {}).get("full_name") == slug
+        ):
+            return None
+        try:
+            review = api(endpoint + "/reviews", body)
+        except InlineRejected:
+            if not inline:
+                raise
+            continue
+        if review.get("commit_id") != sha or review.get("state") != "COMMENTED":
+            raise r.Failure("unconfirmed GitHub review")
+        return review["html_url"]
