@@ -1129,6 +1129,34 @@ def _failed_listing(left, right):
     return True
 
 
+def _lost_reset(left, right):
+    """Pair an in-memory reset with its missing durable marker on retry."""
+    if left.qualifiers != right.qualifiers or left.qualifiers & {"no", "not", "never", "without"}:
+        return False
+    triggers, duties, causes, effects = [
+        a & b for a, b in zip(left.fields, right.fields)
+    ]
+    if not (
+        "fail" in triggers and len(triggers) >= 4
+        and {"reset", "retry"} <= duties and len(duties) >= 4
+        and {"retry", "false", "reset"} <= causes and len(causes) >= 5
+        and {"keep", "stale"} <= effects and len(effects) >= 6
+    ):
+        return False
+    for claim in (left, right):
+        if (
+            not re.search(
+                r"\b(?:only in memory|no durable (?:[\w-]+ )?marker)\b", claim.mechanism
+            )
+            or re.search(r"\b(?:not|never) (?:only in memory|recorded)\b", claim.mechanism)
+            or re.search(r"\b(?:true|never false|not false)\b", claim.mechanism)
+            or not re.search(r"\bkeep stale\b", claim.impact)
+            or re.search(r"\b(?:never|not|cannot|no longer) keep stale\b", claim.impact)
+        ):
+            return False
+    return True
+
+
 def _overlap(left, right, distance):
     # A presentation hint only. Require shared trigger, mechanism and impact
     # vocabulary independently. Similar fixes alone say little about the defect.
@@ -1169,6 +1197,8 @@ def _overlap(left, right, distance):
         for a, b in ((left.actions, right.actions), (left.failures, right.failures)):
             if a and b and a.isdisjoint(b):
                 return False
+        if _lost_reset(left, right):
+            return True
         # Neighboring lines can cite an operation and its error handling.
         # Two distinct shared identifiers must independently corroborate
         # the trigger and the mechanism before accepting less prose overlap.

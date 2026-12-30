@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "review-priority-v4"
+REVIEW_VERSION = "review-contracts-v5"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Keep per-call and full-source inspection budgets independent of PR size.
@@ -76,28 +76,28 @@ line in this fragment, preserving case and internal whitespace. Exclude the
 Keep the excerpt out of detail. For no concrete findings return {"findings":[]}. At most five findings.
 P0 means immediate critical harm. Reserve P1 for a reachable failure with
 serious impact. Rate the demonstrated consequence, not a conditional
-worst case. State the supporting path or contract. Check defaults,
-ordering and guards. Do not assume live data, deployment state or races.
-Trace the trigger through the last guard to the actual harm. A wrong
-decision alone does not prove an outage. Name the affected state and
-show how it is reached. A blocked supported workflow or loss of committed
-data can qualify without a live incident if the path establishes it.
-When harm depends on deployment inventory, current traffic or operator
-actions, cite evidence for each concrete prerequisite. Distinguish a
-supported prior state established by code or a migration contract from
-a hypothetical live condition. If only the safeguard gap is established,
-rate that gap, not the assumed outage. Omit unsupported speculation.
-Separate distinct triggers sharing one remedy.
-Use P2 for bounded defects and P3 for minor ones. Omit unsupported claims.
-Distinguish pre-existing behavior from new regressions. Combine symptoms
-of one root cause. Keep distinct defects separate even on the same line.
+worst case. Trace the trigger through the last guard to the affected
+state. A blocked supported workflow or loss of committed data can qualify
+without a live incident. For deployment inventory, traffic or operator
+actions, cite evidence for each concrete prerequisite. Rate only the
+demonstrated gap. A wrong decision alone does not prove an outage.
+For lost updates, show reachable overlapping writers to the same state
+or a concurrency contract. Check startup order and serialization.
+Use P2 for bounded defects and P3 for minor ones.
+For rewrites compare old and new behavior. Skip pre-existing defects.
+Look for lost limits, cleanup or retry state. Check what tests actually reach.
+Require evidence of a supported prior state before claiming a compatibility
+break. Check whether the old path was deliberately retired.
+Combine symptoms of one cause. Keep distinct triggers separate even on
+the same line or with the same remedy.
 Write detail as one short paragraph using these exact sentence openings:
 When <trigger and preconditions>. Expected <requirement>. Instead <failure
 mechanism>. Impact <consequence>. Fix <minimal fix or regression test>.
 Use plain text. No headings, links, mentions, secrets,
 commands or large code quotes. Skip style and speculative changes.
-Check helper behavior before claiming a missing guard. If a definition is
-unseen, require independent evidence for the failure.
+Check helper defaults and earlier returns. A removed check may survive
+outside the hunk. Require independent evidence for a missing guard
+when a helper or part of the calling function is unseen.
 """
 
 

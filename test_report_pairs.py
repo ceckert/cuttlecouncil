@@ -768,6 +768,62 @@ class ReportPairs(unittest.TestCase):
                 len(publish.receipt_groups(job, [], job["findings"])[1]), 3
             )
 
+    def test_adjacent_lost_reset_on_retry(self):
+        left = dict(
+            self.first,
+            detail=(
+                "When one tenant completes a profile update and a later import fails while opening an invalid index. "
+                "Expected the first tenant cache reset to survive a retry. "
+                "Instead the reset is recorded only in memory. An early exit skips cleanup and existing file change flags are false on retry. "
+                "Impact shoppers keep stale cache fields such as product price and selection in saved baskets. "
+                "Fix save the reset before the update."
+            ),
+        )
+        right = dict(
+            self.other, line=13,
+            detail=(
+                "When a tenant profile update fails after customer settings have been saved to permanent storage. "
+                "Expected retry to finish the tenant cache reset. "
+                "Instead no durable marker is recorded before committing changes. The file reset flag is false on retry. "
+                "Impact clients keep stale cache fields including the product selection until the next delivery. "
+                "Fix persist pending work."
+            ),
+        )
+
+        def grouped(a, b):
+            job = self.make(a, b)
+            original = deepcopy(job)
+            _, summary = publish.receipt_groups(job, [], job["findings"])
+            self.assertEqual(job, original)
+            return len(summary) == 1
+
+        self.assertTrue(grouped(left, right))
+        self.assertTrue(grouped(right, left))
+        for old, new in (
+            ("tenant profile update fails", "tenant profile update succeeds"),
+            ("no durable marker", "a durable marker"),
+            ("false on retry", "true on retry"),
+            ("keep stale", "never keep stale"),
+            ("tenant cache reset", "tenant billing reset"),
+            ("tenant profile update fails", "disabled tenant profile update fails"),
+        ):
+            with self.subTest(new=new):
+                self.assertFalse(grouped(left, dict(right, detail=right["detail"].replace(old, new))))
+        negated = left["detail"].replace("only in memory", "not only in memory")
+        self.assertFalse(grouped(dict(left, detail=negated), right))
+        self.assertFalse(grouped(left, dict(right, line=14)))
+        self.assertFalse(grouped(left, dict(right, path="other.py")))
+
+    def test_migration_and_writer_evidence_contract(self):
+        text = " ".join(review.PROMPT.split())
+        for required in (
+            "pre-existing", "retired", "outside the hunk", "defaults",
+            "overlapping writers", "concurrency contract", "earlier return",
+        ):
+            self.assertIn(required, text)
+        self.assertNotEqual(review.REVIEW_VERSION, "review-priority-v4")
+        self.assertLessEqual(len(review.PROMPT.encode()), 2590)
+
     def test_priority_rubric(self):
         self.assertIn("P1", review.PROMPT)
         self.assertIn("reachable", review.PROMPT)
