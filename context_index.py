@@ -180,8 +180,95 @@ def lcov(data):
     return reports
 
 
+def github(path, *, cache=False):
+    args = ["gh", "api", "--hostname", "github.com"]
+    if cache:
+        args.extend(["--cache", "24h"])
+    out, _ = r.run([*args, "repos/" + path], env=r.environment(), timeout=5)
+    require(len(out) <= MAX_ARCHIVE)
+    return out
+
+
+def collector_tree(pin):
+    # Only query immutable full commits of the reviewed composite action.
+    entries = json.loads(
+        github(f"ceckert/cuttlecouncil/contents/actions?ref={pin}", cache=True)
+    )
+    (entry,) = [item for item in entries if item["path"] == "actions/coverage"]
+    require(entry["type"] == "dir" and re.fullmatch("[0-9a-f]{40}", entry["sha"]))
+    return entry["sha"]
+
+
+# Only the literal versions in the audited producer's step layout may vary.
+# Split into byte ranges so a placeholder in the workflow cannot match a pin.
+NODE = re.compile(
+    rb"(?m)(^      - uses: actions/setup-node@[0-9a-f]{40}\n"
+    rb"        with:\n          node-version: ')[0-9]{1,3}(?:\.[0-9]{1,3}){2}('$)"
+)
+COLLECTOR = re.compile(
+    rb"(?m)^      - uses: ceckert/cuttlecouncil/actions/coverage@([0-9a-f]{40})$"
+)
+
+
+def workflow_parts(directory, blob):
+    require(int(git(directory, "cat-file", "-s", blob)) <= 16_384)
+    raw = git(directory, "cat-file", "blob", blob)
+    prefix, pin, suffix = COLLECTOR.split(raw)
+    parts = NODE.split(prefix)
+    require(len(parts) in (1, 4))
+    return (parts, suffix), pin.decode()
+
+
+def workflow_blob(directory, commit, workflow):
+    entry = git(directory, "ls-tree", "-z", commit, "--", workflow)
+    meta, path = entry.split(b"\t")
+    mode, kind, blob = meta.decode().split()
+    require(
+        mode in ("100644", "100755")
+        and kind == "blob"
+        and path == workflow.encode() + b"\0"
+    )
+    require(re.fullmatch("[0-9a-f]{40}", blob))
+    return blob
+
+
+def verify_workflow(directory, slug, head, trust):
+    workflow = trust["workflow"]
+    actual = workflow_blob(directory, head, workflow)
+    if actual == trust["blob"]:
+        return actual
+    require(trust.get("follow_main") is True)
+    approved, old = workflow_parts(directory, trust["blob"])
+    candidate, new = workflow_parts(directory, actual)
+    require(candidate == approved)
+
+    # Use GitHub's tip, never the PR's base or a possibly stale tracking ref.
+    ref = json.loads(github(f"{slug}/git/ref/heads/main"))
+    require(ref["ref"] == "refs/heads/main" and ref["object"]["type"] == "commit")
+    tip = ref["object"]["sha"]
+    require(re.fullmatch("[0-9a-f]{40}", tip))
+    revisions = (
+        git(
+            directory,
+            "log",
+            "--no-show-signature",
+            "--first-parent",
+            "-4",
+            "--format=%H",
+            tip,
+            "--",
+            workflow,
+        )
+        .decode()
+        .splitlines()
+    )
+    require(any(workflow_blob(directory, rev, workflow) == actual for rev in revisions))
+    require(old == new or collector_tree(old) == collector_tree(new))
+    return actual
+
+
 def artifact(directory, slug, head, trust):
-    """Require a pinned workflow and a successful first-attempt same-repo push."""
+    """Require an approved workflow and a successful first-attempt same-repo push."""
     workflow = trust["workflow"]
     suite = trust["suite"]
     require(
@@ -190,19 +277,10 @@ def artifact(directory, slug, head, trust):
     require(re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", workflow))
     require(re.fullmatch(r"[\w-]{1,60}", suite))
     require(re.fullmatch("[0-9a-f]{40}", trust["blob"]))
-    require(
-        git(directory, "rev-parse", "--verify", head + ":" + workflow).decode().strip()
-        == trust["blob"]
-    )
+    actual = verify_workflow(directory, slug, head, trust)
 
     def get(path):
-        out, _ = r.run(
-            ["gh", "api", "--hostname", "github.com", f"repos/{slug}/actions/{path}"],
-            env=r.environment(),
-            timeout=5,
-        )
-        require(len(out) <= MAX_ARCHIVE)
-        return out
+        return github(f"{slug}/actions/{path}")
 
     name = workflow.split("/")[-1]
     runs = json.loads(
@@ -237,9 +315,7 @@ def artifact(directory, slug, head, trust):
         require(stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG))
         require(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
         lines = lcov(archive.read(info))
-    return lines, dict(
-        run=rid, workflow_blob=trust["blob"], artifact=item["id"], suite=suite
-    )
+    return lines, dict(run=rid, workflow_blob=actual, artifact=item["id"], suite=suite)
 
 
 def coverage(files, reports):

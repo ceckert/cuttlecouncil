@@ -152,7 +152,15 @@ class Context(unittest.TestCase):
         self.assertEqual(sum(g["hunks"] for g in result["groups"]), 4)
         self.assertIn("other", [g["language"] for g in result["groups"]])
 
-    def github(self, report=None, run_update=None, artifact_update=None):
+    def github(
+        self,
+        report=None,
+        run_update=None,
+        artifact_update=None,
+        *,
+        main=None,
+        tree="c" * 40,
+    ):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("lcov.info", self.report if report is None else report)
@@ -185,6 +193,22 @@ class Context(unittest.TestCase):
         def fake(args, **kwargs):
             if args[0] == "git":
                 return real(args, **kwargs)
+            if args[-1] == "repos/reef/kelp/git/ref/heads/main":
+                return (
+                    json.dumps(
+                        dict(
+                            ref="refs/heads/main", object=dict(type="commit", sha=main)
+                        )
+                    ).encode(),
+                    b"",
+                )
+            for pin, sha in [("a", "c" * 40), ("b", tree)]:
+                if (
+                    args[-1]
+                    == "repos/ceckert/cuttlecouncil/contents/actions?ref=" + pin * 40
+                ):
+                    row = dict(type="dir", path="actions/coverage", sha=sha)
+                    return json.dumps([row]).encode(), b""
             reply = {
                 f"workflows/unit.yml/runs?head_sha={self.head}&event=push&per_page=1": json.dumps(
                     dict(workflow_runs=[run])
@@ -197,6 +221,114 @@ class Context(unittest.TestCase):
             return reply[args[-1].removeprefix("repos/reef/kelp/actions/")], b""
 
         return patch.object(s.r, "run", side_effect=fake)
+
+    def workflow_commit(self, node="24.1.0", pin="a", extra=""):
+        setup = (
+            (
+                "      - uses: actions/setup-node@" + "e" * 40 + "\n"
+                "        with:\n"
+                f"          node-version: '{node}'\n"
+                "          package-manager-cache: false\n"
+            )
+            if node
+            else ""
+        )
+        content = (
+            "jobs:\n  measure:\n    steps:\n"
+            + setup
+            + "      - uses: ceckert/cuttlecouncil/actions/coverage@"
+            + pin * 40
+            + "\n        with:\n          smoke-file: main.go\n"
+            + extra
+        )
+        (self.repo / self.workflow).write_text(content)
+        sha = self.commit()
+        return sha, self.git("rev-parse", sha + ":" + self.workflow)
+
+    def test_merged_version_changes_both_directions_bind_actual_blob(self):
+        old, before = self.workflow_commit()
+        new, after = self.workflow_commit("26.1.0", "b")
+        (self.repo / "other").write_text("later")
+        main = self.commit()
+        for self.head, anchor, actual in [(new, before, after), (old, after, before)]:
+            trust = self.trust | dict(blob=anchor)
+            with self.github(main=main), patch.object(s.r, "scan"):
+                self.assertIsNone(self.build(trust)["coverage"]["percent"])
+                result = self.build(trust | dict(follow_main=True))
+                self.assertEqual(result["coverage"]["percent"], 66.67)
+                self.assertEqual(result["provenance"]["workflow_blob"], actual)
+            for failure in [
+                dict(tree="d" * 40),
+                dict(tree="invalid"),
+                dict(artifact_update=dict(digest="wrong")),
+                dict(run_update=dict(head_sha=self.base)),
+            ]:
+                with self.github(main=main, **failure), patch.object(s.r, "scan"):
+                    self.assertIsNone(
+                        self.build(trust | dict(follow_main=True))["coverage"][
+                            "percent"
+                        ]
+                    )
+
+    def test_unmerged_or_substantive_workflow_changes_are_unknown(self):
+        main, anchor = self.workflow_commit()
+        trust = self.trust | dict(blob=anchor, follow_main=True)
+        self.head, _ = self.workflow_commit("26.1.0")
+        with self.github(main=main):
+            with self.assertRaises(ValueError):
+                ctx.artifact(self.repo, self.slug, self.head, trust)
+        with self.github(main=self.head):
+            ctx.artifact(self.repo, self.slug, self.head, trust)
+        for change in [
+            dict(node="latest"),
+            dict(node="26.1.0", extra="      - run: echo changed\n"),
+            dict(pin="b", extra="          vitest-workspaces: other\n"),
+            dict(pin="x"),
+            dict(node=None),
+        ]:
+            self.head, _ = self.workflow_commit(**change)
+            with self.github(main=self.head), self.assertRaises(ValueError):
+                ctx.artifact(self.repo, self.slug, self.head, trust)
+
+    def test_side_branch_and_symlinks_do_not_establish_trust(self):
+        base, anchor = self.workflow_commit()
+        trust = self.trust | dict(blob=anchor, follow_main=True)
+        self.head, candidate = self.workflow_commit("26.1.0")
+        # Merge the branch without taking its workflow.
+        self.git("checkout", "-qb", "integration", base)
+        self.git(
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "-q",
+            "-s",
+            "ours",
+            "--no-ff",
+            "-m",
+            "merge",
+            self.head,
+        )
+        with self.github(main=self.git("rev-parse", "HEAD")), self.assertRaises(
+            ValueError
+        ):
+            ctx.artifact(self.repo, self.slug, self.head, trust)
+        main = self.head
+        self.git("update-index", "--cacheinfo", "120000", candidate, self.workflow)
+        self.git("commit", "-qm", "same bytes, symlink")
+        self.head = self.git("rev-parse", "HEAD")
+        with self.github(main=main), self.assertRaises(ValueError):
+            ctx.artifact(self.repo, self.slug, self.head, trust)
+
+    def test_collector_only_without_node_and_history_limit(self):
+        self.head, old = self.workflow_commit(node=None)
+        main, current = self.workflow_commit(node=None, pin="b")
+        trust = self.trust | dict(blob=current, follow_main=True)
+        with self.github(main=main):
+            ctx.artifact(self.repo, self.slug, self.head, trust)
+        for changes in range(3):
+            main, _ = self.workflow_commit(node=f"26.1.{changes}")
+        with self.github(main=main), self.assertRaises(ValueError):
+            ctx.artifact(self.repo, self.slug, self.head, trust)
 
     def test_pinned_lcov_uses_only_changed_executable_lines(self):
         with self.github(), patch.object(s.r, "scan"):
