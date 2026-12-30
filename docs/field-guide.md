@@ -17,6 +17,7 @@ Run `cuttlecouncil result my-app 42` from the supervisor host. Check the full he
 | --- | --- |
 | Clean or inline findings | Read the scope and findings. Check CI and approvals separately. |
 | Partial review, 2/3 passes | Read which role was skipped. If resilience was missing on a refund change, manually check what happens when a worker retries after a timeout. |
+| Delivery unconfirmed | Check the linked PR for a receipt at that revision. Older failures remain in Jobs. Avoid retrying a merged PR. |
 | Pending publication | Give delivery time to retry. Check the current head again before intervening. |
 | Incomplete or interrupted | Inspect the local job with `cuttlecouncil show JOB_ID`. Check Git access, scanner availability and citation failures. Fix the cause before a manual retry. |
 | Patch exceeds byte or fragment limit | [Automatic large reviews](setup.md#automatic-large-reviews) allow up to 3,000,000 raw bytes and 36 numbered chunks. Split larger patches and push a new revision. |

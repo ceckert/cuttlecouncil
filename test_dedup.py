@@ -309,7 +309,9 @@ class Consolidation(unittest.TestCase):
         receipt = dict(commit_id=job["head"], state="COMMENTED", html_url="earlier")
         with patch.object(
             s.publish, "api", side_effect=[user, [[]], pr, receipt]
-        ) as api, patch.object(s.r, "scan") as scan:
+        ) as api, patch.object(s.r, "scan") as scan, patch.object(
+            s.publish, "github_anchors", return_value={(self.helper["path"], self.helper["line"])}
+        ):
             s.publish.post(job, "org/toy")
             (comment,) = api.call_args.args[1]["comments"]
             self.assertEqual(comment["path"], self.helper["path"])

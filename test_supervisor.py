@@ -245,6 +245,8 @@ class Publish(unittest.TestCase):
         self.addCleanup(ctx.close)
         ctx.enter_context(patch.object(s.r, "scan"))
         self.api = ctx.enter_context(patch.object(s.publish, "api"))
+        ctx.enter_context(patch.object(s.publish, "github_anchors",
+                                       return_value={("file", n) for n in range(1, 21)}))
 
     def test_receipt_pinned_without_approval(self):
         self.job.update(findings=[], review_result="clear")

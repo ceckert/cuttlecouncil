@@ -142,6 +142,10 @@ Both descriptions, ratings and locations remain available. The higher priority c
 
 Council opens at most three inline threads per commit, highest severity first. After the first Council receipt on a PR, only new or escalated P0/P1 findings qualify for inline discussion. A prior finding of equal or greater severity at the same file and line, or with the same wording in the same file, goes in the receipt. If local history cannot be matched to the earlier GitHub reviews, all findings stay in the receipt.
 
+Before opening a thread, Council checks the exact file and added line in GitHub’s PR diff. GitHub can display a rename where local Git sees a new file. Missing patches, context lines and locations that cannot be checked within the 15-second lookup budget stay in the summary. The lookup uses the existing GitHub account and skips REST during a known primary limit. Clean receipts and reviews with no candidate threads skip the lookup.
+
+If GitHub explicitly rejects inline locations with HTTP 422, Council checks the signed-in account, receipts and PR again. It can submit one rescanned, summary-only review for the same open revision. Other failures, including timeouts and ambiguous responses, stay on the normal delivery schedule. No new model calls are needed.
+
 Read the review body as well as the threads. Unthreaded P0/P1 findings are visible there and P2/P3 findings are expandable. Each includes a file and line. For unusually large reports, the receipt marks shortened descriptions and the local job retains the full text. A receipt can report findings with zero inline comments. Existing discussions stay untouched.
 
 These limits affect publication only. High-risk changes still get the full review plan. Before another subscription call, the worker checks the latest discovery poll. If that poll has not advanced since the last call on this revision, it refreshes eligible PR metadata through GitHub CLI. A superseded revision stops before the next call once detected. Calls already in flight can finish.
@@ -243,6 +247,8 @@ A recheck time is the earliest time a provider can qualify again. The worker sti
 
 **Overview** puts running PRs and their timers above subscription quotas. **Jobs** counts active revisions plus those that need attention. The Needs attention section keeps inspection and security holds, incomplete reviews and interrupted workers visible beyond the 12 recent results. It follows eligible PR heads from each repository’s last successful poll, so a poll error can leave stale entries until the next success. The terminal and Waybar tooltip also list these revisions. A partial receipt stays in history. Use `cuttlecouncil result my-app 42` to check the current revision before taking action. Click a card to open its PR. The app remembers your tab. The top refresh button reads local jobs. Refresh quotas separately to probe provider CLIs.
 
+**Unconfirmed deliveries** shows revisions with a failed publication attempt and no local receipt after they leave the active PR list, including merged PRs. Overview flags them for 24 hours. Jobs keeps older records in an expandable section. Each entry opens the PR so you can check the exact revision. A lost response can mean GitHub accepted the review. These records never add pending work, request another review or offer an override. Current retrying jobs stay in Pending and exhausted attempts on eligible heads stay in Needs attention.
+
 In **Jobs → Owner override → Choose holds…**, select individual alerts or **Select all**, then **Review selection…**. Check the listed commits before confirming. The app rechecks each selected review separately. A changed commit needs a fresh decision. Newly arriving alerts stay unselected. Alerts without an eligible local action still need individual inspection.
 
 An override closes a local alert only. It cannot release withheld content, approve a GitHub PR, create a receipt or count as a completed review. Use **Jobs → Local overrides → Undo override** to restore an alert, even after it leaves Recent.
@@ -275,7 +281,7 @@ Each attempt also adds one line to `YYYY-MM-DD.outcomes` in the state folder wit
 
 ## GitHub review delivery during rate limits
 
-The supervisor normally uses GitHub REST for the signed-in user, PR details, review receipts, check runs and submitting reviews. When GitHub explicitly rejects a request because the [primary REST core limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) is exhausted, the process uses GraphQL through the same GitHub CLI login for those operations until the reported reset. It starts receipt pagination over, checks the author, repository and exact head again and preserves inline comments. The fallback cannot approve or merge a PR.
+The supervisor normally uses GitHub REST for the signed-in user, PR details, review receipts, check runs and submitting reviews. When GitHub explicitly rejects a request because the [primary REST core limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) is exhausted, the process uses GraphQL through the same GitHub CLI login for those operations until the reported reset. It starts receipt pagination over, checks the author, repository and exact head again and preserves verified inline comments when available. The fallback cannot approve or merge a PR.
 
 A secondary rate limit, a permission error, a timeout or an ambiguous write does not trigger a second submission. Incomplete GraphQL data cannot authorize posting. Publication failures follow the usual pending-post retry schedule, which checks for an existing receipt before sending. Release verification and artifact downloads still require REST. There is no new token, provider login or model call.
 

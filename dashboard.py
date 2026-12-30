@@ -575,6 +575,8 @@ def job_row(job, slug, now):
     }.get(current, status.replace("_", " ").capitalize())
     if status in ("incomplete", "interrupted"):
         stage = failure_label(job)
+    if status == "pending-post" and job.get("post_attempts"):
+        stage = "Delivery failed · retry pending"
     if status == "posted":
         count = len(job.get("findings", []))
         stage = f"{count} finding" + ("" if count == 1 else "s")
@@ -621,6 +623,23 @@ def job_row(job, slug, now):
     )
 
 
+def delivery_row(job, slug, now):
+    """Show unconfirmed delivery after eligibility ends, never a retry action."""
+    attempts = job["post_attempts"]
+    count = len(job.get("findings", []))
+    result = f"{count} local finding" + ("" if count == 1 else "s") if count else "Clean receipt"
+    return dict(
+        label=f"{job['repo']} #{job['number']}",
+        status="delivery_failed",
+        stage="Delivery unconfirmed",
+        head=job["head"][:8],
+        updated=job["updated"],
+        detail=f"{result} · {attempts} attempt{'s' if attempts != 1 else ''} · "
+               f"{duration(now - job['updated'])} ago · Check GitHub before taking action",
+        url=f"https://github.com/{slug}/pull/{job['number']}",
+    )
+
+
 def snapshot(root, config):
     now = time.time()
     health = read(root / "health.json")
@@ -644,17 +663,30 @@ def snapshot(root, config):
     heads_in_sample = {x["head"] for x in batch["items"]} if batch else set()
     holds = []
     blocked = []
+    deliveries = []
+    past_deliveries = []
     heads = health.get("heads", {})
     latest = set()
     active = 0
     for path in jobs:
         job = project_retry(root, path, read(path), config)
         status = job["status"]
+        slug = config["slugs"].get(job["repo"])
+        archived_delivery = (
+            slug and status in ("superseded", "incomplete")
+            and job.get("kind") == "review"
+            and job.get("post_attempts") and not job.get("url")
+            and job.get("review_result") in ("clear", "findings")
+            and re.fullmatch("[0-9a-f]{40}", job.get("head", ""))
+            and heads.get(job["repo"], {}).get(str(job["number"])) != job["head"]
+        )
+        if archived_delivery:
+            bucket = deliveries if now - job["updated"] < 86400 else past_deliveries
+            bucket.append(delivery_row(job, slug, now))
         if status in ("baseline", "superseded"):
             continue
         active += status in ("queued", "running", "pending-post", "waiting")
         ack = None
-        slug = config["slugs"].get(job["repo"])
         if slug:
             if job.get("head") in heads_in_sample:
                 selected.append(job)
@@ -666,6 +698,8 @@ def snapshot(root, config):
                 "incomplete",
             ):
                 sample.append(job)
+            if archived_delivery:
+                continue
             key = (job["repo"], job["number"])
             live = phase(job) is not None
             known = heads.get(job["repo"])
@@ -806,6 +840,8 @@ def snapshot(root, config):
         jobs=work,
         holds=holds,
         blocked=blocked,
+        deliveries=deliveries,
+        past_deliveries=past_deliveries,
         history=history,
         overrides=overrides,
         **insights(root, sample, config, batch, selected),
@@ -842,6 +878,10 @@ def render(data):
     if attention:
         lines.append(f"Needs attention · {len(attention)}")
         lines.extend(f"{j['label']}  {j['head']}  {j['stage']}" for j in attention)
+        lines.append("")
+    if deliveries := data.get("deliveries"):
+        lines.append(f"Delivery unconfirmed in the last day · {len(deliveries)}")
+        lines.extend(f"{j['label']}  {j['head']}  {j['detail']}" for j in deliveries)
         lines.append("")
     lines.extend(f"{j['label']}  {j['status']}  {j['detail']}" for j in data["recent"])
     if stats := data.get("performance"):

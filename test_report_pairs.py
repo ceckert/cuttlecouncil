@@ -349,7 +349,9 @@ class ReportPairs(unittest.TestCase):
         receipt = dict(state="COMMENTED", commit_id=job["head"], html_url="posted")
         with patch.object(
             publish, "api", side_effect=[account, [[]], pr, receipt]
-        ) as api, patch.object(review, "scan") as scan:
+        ) as api, patch.object(review, "scan") as scan, patch.object(
+            publish, "github_anchors", return_value={(f["path"], f["line"]) for f in job["findings"]}
+        ):
             self.assertEqual(publish.post(job, "owner/toy"), "posted")
             for row in job["findings"]:
                 self.assertIn(row["detail"], scan.call_args.args[0])
@@ -361,7 +363,7 @@ class ReportPairs(unittest.TestCase):
             publish, "api", side_effect=[account, [[]]]
         ) as api, patch.object(
             review, "scan", side_effect=review.SecurityHold("blocked")
-        ):
+        ), patch.object(publish, "github_anchors", return_value=set()):
             with self.assertRaises(review.SecurityHold):
                 publish.post(job, "owner/toy")
             self.assertEqual(api.call_count, 2)

@@ -97,7 +97,10 @@ struct Snapshot: Decodable, Sendable {
     let rows: [Row]
     let recent: [Job]
     let jobs, holds, blocked, history, overrides: [Job]?
-    var needsAttention: Bool { !(holds ?? []).isEmpty || !(blocked ?? []).isEmpty }
+    let deliveries, past_deliveries: [Job]?
+    var needsAttention: Bool {
+        !(holds ?? []).isEmpty || !(blocked ?? []).isEmpty || !(deliveries ?? []).isEmpty
+    }
 }
 
 actor Supervisor {
@@ -261,6 +264,7 @@ private struct JobCard: View {
 
     var tint: Color {
         if job.acknowledgment != nil { return .blue }
+        if job.status == "delivery_failed" { return .orange }
         if job.isHeld || job.status == "incomplete" || job.status == "interrupted" { return .orange }
         if job.isRunning { return .teal }
         if job.status == "clear" { return .green }
@@ -1121,9 +1125,10 @@ struct Panel: View {
                 let running = (data.jobs ?? []).filter(\.isRunning)
                 let waiting = (data.jobs ?? []).filter { !$0.isRunning }
                 let attention = (data.holds ?? []) + (data.blocked ?? [])
+                let deliveries = data.deliveries ?? []
                 Picker("View", selection: $tab) {
                     Text("Overview").tag("overview")
-                    Text("Jobs (\(data.active + attention.count))").tag("jobs")
+                    Text("Jobs (\(data.active + attention.count + deliveries.count))").tag("jobs")
                     Text("Performance").tag("performance")
                     Text("Routing").tag("learning")
                 }.pickerStyle(.segmented).labelsHidden()
@@ -1154,13 +1159,19 @@ struct Panel: View {
                                 Text("Routing unavailable. Check the local runtime and grade history.")
                             }
                         } else if tab == "jobs" {
-                            if data.active == 0 && attention.isEmpty {
+                            if data.active == 0 && attention.isEmpty && deliveries.isEmpty {
                                 Label("Queue empty", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                             }
                             OverridePanel(jobs: attention)
                             JobGroup(title: "Needs attention", jobs: attention)
                             JobGroup(title: "Running", jobs: running)
                             JobGroup(title: "Pending", jobs: waiting)
+                            JobGroup(title: "Unconfirmed deliveries · Last 24 hours", jobs: deliveries)
+                            if let past = data.past_deliveries, !past.isEmpty {
+                                DisclosureGroup("Older unconfirmed deliveries (\(past.count))") {
+                                    JobGroup(title: "Delivery history", jobs: past)
+                                }
+                            }
                             if let overrides = data.overrides, !overrides.isEmpty {
                                 DisclosureGroup("Local overrides (\(overrides.count))") {
                                     JobGroup(title: "Closed locally", jobs: overrides)
@@ -1172,6 +1183,13 @@ struct Panel: View {
                             })
                         } else {
                             JobGroup(title: "Running", jobs: running, compact: true)
+                            if !deliveries.isEmpty {
+                                Button { tab = "jobs" } label: {
+                                    Label("Unconfirmed deliveries · \(deliveries.count) in the last day",
+                                          systemImage: "exclamationmark.triangle")
+                                        .foregroundStyle(.orange)
+                                }.buttonStyle(.plain)
+                            }
                             if !waiting.isEmpty || !attention.isEmpty {
                                 Button { tab = "jobs" } label: {
                                     HStack {
