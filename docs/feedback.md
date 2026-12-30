@@ -1,8 +1,19 @@
 # Grading locally
 
+## Automatic pass audits
+
+Open **Routing → Sample** or run `cuttlecouncil evaluate automatic` for the latest seven days and the preceding seven days. The supervisor recalculates these counts locally after polling. No grading step, additional model call, network fetch or repository checkout is required. Windows use the review record’s update time. Counts may change when evidence arrives or is corrected. A missing denominator yields a dash.
+
+* A verified repair must identify the exact finding, reviewed head, failing test and successful fix. CC checks the original answer, prompt context and observation identity. A pass with a linked verified finding counts once as caught. A different role with an intact silent answer on the identical fragment and context counts once as missed. Other alerts may be paraphrases, so unresolved cases stay unscored.
+* CC checks the final report against the observation ID, evidence digest and original claim. A report entry counts once across reviewers. An explicitly empty clear report establishes absence. Ambiguous mappings do not establish a match.
+* A clean control checks one contract on a full single-fragment change to a root gitlink and one JSON file. Both committed JSON pins must match their respective gitlinks and all other fields must agree. A silent pass counts as clean for this contract alone. Only an explicit, isolated assertion that these values differ counts as a false alert. Other claims remain unscored. Merges, green CI and silence alone never validate code.
+* Automatic metrics cover eligible complete reviews outside the independent holdout. They are selected by available evidence and cannot estimate overall recall or false-positive rates. The private derived cache is separate from owner judgments, held-out grades, training seeds and routing. An explicit grade, including unknown, takes precedence.
+
+CC archives a resolved batch and draws the next cross-chunk sample. After 48 hours it also archives incomplete batches with missing grades and pending matches intact. Unanswered questions earn no credit. Automatic draws skip previously archived cross-chunk IDs. The local archive keeps the selection and scores at close. A manual draw can still overlap earlier ones.
+
 ## Random accuracy audits
 
-Open **Learning → Sample** and start an audit, or use the CLI in a private terminal. Copied commands contain private IDs and may sync through the clipboard.
+For a separate manual audit, archive any active batch under **Routing → Sample** and start an audit there or use the CLI in a private terminal. Copied commands contain private IDs and may sync through the clipboard.
 
 ~~~sh
 cuttlecouncil evaluate sample start 12
@@ -14,7 +25,7 @@ Use `cuttlecouncil evaluate sample members` to retrieve local IDs for cost attri
 
 Start once. The supervisor draws up to 12 individual findings and 12 reviewer passes independently and uniformly without replacement from the last 100 terminal jobs in registered repositories. Choose 1 to 100 per group in the CLI. Only attributable, delivered original passes qualify. A silent pass can come from a PR where another reviewer raised findings. Silence alone never means clean. Prior grades and verified repairs remain eligible. Selecting only ungraded observations would exclude many known successes.
 
-The active batch stays fixed across restarts, new jobs and corrections. The menu shows up to 12 unresolved items at a time. Use the CLI queue for the rest. A missing job remains in the denominator. Archive the batch in the menu or with `cuttlecouncil evaluate sample close BATCH_ID` using the ID from the report. This preserves the private selection and the judgment history. Future batches may overlap.
+Until rotation, membership stays fixed across restarts, new jobs and corrections. The menu shows up to 12 unresolved items at a time. Use the CLI queue for the rest. A missing job remains in the denominator. Archive the batch in the menu or with `cuttlecouncil evaluate sample close BATCH_ID` using the ID from the report. This preserves the private selection and the judgment history. Future batches may overlap.
 
 1. Run `cuttlecouncil feedback context ID` to identify the exact head, merge base, role and chunk without seeing the answer. Check the original scope independently. An incremental review covered only selected files. If you cannot establish exposure, leave the item unknown.
 2. For a pass, establish a defect or clean control first. Then use `cuttlecouncil feedback reveal PASS_ID` to compare the original observations. For a finding use `cuttlecouncil feedback inspect ID`. Both check the cached answer locally. Missing evidence is never proof of a miss or clean review.
@@ -38,7 +49,7 @@ These checks add at most 512 bytes of instructions per affected prompt. They nev
 
 ## Audit a split helper
 
-Choose **Learning → Sample → Sample cross-chunk reviews**, or run the following commands after archiving any previous sample.
+Choose **Routing → Sample → Sample cross-chunk reviews**, or run the following commands after archiving any previous sample.
 
 ~~~sh
 cuttlecouncil evaluate sample available cross-chunk
@@ -48,7 +59,7 @@ cuttlecouncil evaluate sample
 
 This draws from the last 100 terminal jobs using the current review instructions, including follow-ups. A pass qualifies only when its fragment received a nonempty hint after the size check, its prompt digest matches that fragment and its original answer passed evidence validation. The job stores the fragment number and existing context digest locally. Other fragments, cached passes and older records without exposure metadata cannot qualify. Both directions of context sharing count. A hint can be unrelated to a particular finding.
 
-When no passes qualify, the report shows `waiting`. The first successful supervisor poll with eligible reviews automatically freezes a new batch under a new ID. Archive to cancel or finish. Each draw is independent and may overlap an earlier one. No review is requested and no grade is inferred. This measures exposed passes only. Check the relevant contract independently before attributing a catch to a hint.
+When no passes qualify, the report shows `waiting`. The first successful supervisor poll with eligible reviews automatically freezes a new batch under a new ID. No extra review is requested. Automatic pass grades require the evidence described above. This measures exposed passes only. Check the relevant contract independently before attributing a catch to a hint.
 
 A Go predicate reviewer can receive a short caller from another fragment when the selected patch includes a matching import, explicit local variable type, call and unambiguous one-line boolean method. Only contiguous added functions with attached line comments qualify. Oversized or partial callers are omitted. For a named boolean function, a simple added test assertion in the same directory may also supply a case. External test packages and duplicate definitions are excluded. All hints share a 512-byte allowance per fragment. Treat these matches as possible contracts and verify applicability before reporting. No additional reviewer runs.
 

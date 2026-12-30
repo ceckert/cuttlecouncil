@@ -18,6 +18,7 @@ REPO = "ceckert/cuttlecouncil"
 APP = "CuttleCouncil.app"
 RUNTIME = (
     "audits.py",
+    "autogrades.py",
     "families.py",
     "comparison.py",
     "LICENSE",

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import tempfile
+import time
 
 import evaluation as ev
 import judgments as j
@@ -280,6 +281,13 @@ def council(batch, items, missing):
     for item in items:
         if item["kind"] != "audit" or item["label"] in ("clean", "false-alert"):
             continue
+        if item.get("targets"):
+            for index in item["targets"]:
+                targets[item["report"], str(index)] = isinstance(index, int)
+            retained = any(isinstance(i, int) for i in item["targets"])
+            rescued += int(retained and item["label"] == "missed")
+            dropped += int(not retained and item["label"] == "caught")
+            continue
         m = batch.get("matches", {}).get(item["id"])
         if (
             not m
@@ -294,7 +302,7 @@ def council(batch, items, missing):
         if found and int(m["result"]) > item["claim_count"]:
             pending += 1
             continue
-        targets[m["control"]] = found
+        targets[(m["report"], m["result"]) if found else m["control"]] = found
         rescued += int(found and item["label"] == "missed")
         dropped += int(not found and item["label"] == "caught")
     caught = sum(targets.values())
@@ -326,9 +334,21 @@ def change(root, action, arg):
         return batch
 
 
-def draw(root, action, limit):
+def draw(root, action, limit, *, rotating=False):
     cross_chunk = action == "cross-chunk"
     pools, _ = pools_for(root, action == "fresh", cross_chunk)
+    if rotating:
+        used = set()
+        for path in root.glob("audit-sample-*.json"):
+            if not path.is_symlink() and re.fullmatch(
+                r"audit-sample-[0-9a-f]{32}\.json", path.name
+            ):
+                archive = json.loads(path.read_text())
+                if archive.get("cross_chunk"):
+                    used.update(row["id"] for row in archive["items"])
+        pools = {
+            k: [r for r in pool if r["id"] not in used] for k, pool in pools.items()
+        }
     # Separate simple random samples. Include previously judged items and
     # both silent and alerting passes, giving each pass equal probability.
     rng = secrets.SystemRandom()
@@ -339,6 +359,7 @@ def draw(root, action, limit):
     batch = dict(
         version=1,
         batch=secrets.token_hex(16),
+        started=int(time.time()),
         items=items,
         population={k: len(v) for k, v in pools.items()},
         fresh=action == "fresh",
@@ -349,7 +370,7 @@ def draw(root, action, limit):
 
 
 def collect(root):
-    """Freeze a waiting cross-chunk draw on the first eligible poll."""
+    """Refresh observations and rotate closed cross-chunk batches under one lock."""
     import families
 
     try:
@@ -357,14 +378,18 @@ def collect(root):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         # A busy or unavailable family ledger cannot stall the specialist lane.
         pass
-    if not (root / ACTIVE).exists():
+    if not (root / ACTIVE).exists() and not (root / "settings.json").exists():
         return
     with (root / "audit-sample.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        batch = load(root)
-        if batch and not batch["items"]:
-            frozen = draw(root, "cross-chunk", batch["limit"])
-            if frozen["items"]:
+        import autogrades
+
+        prior = load(root)
+        batch = autogrades.refresh(root, prior)
+        if not batch or not batch["items"]:
+            limit = (prior or {}).get("limit", 12)
+            frozen = draw(root, "cross-chunk", limit, rotating=True)
+            if not batch or frozen["items"]:
                 store(root, frozen)
 
 
@@ -416,8 +441,8 @@ def metrics(items, costs, missing=()):
     )
 
 
-def resolve(batch, jobs, events):
-    accepted = j.latest(events)
+def resolve(batch, jobs, events, automatic=None):
+    accepted = (automatic or {}) | j.latest(events)
     want = {x["id"] for x in batch["items"]}
     index = {
         key: (kind, job, run)
@@ -453,6 +478,11 @@ def resolve(batch, jobs, events):
                 family=(job["repo"], job["number"]),
                 report=report_id(job) if kind == "audit" else None,
                 claim_count=len(job.get("findings") or []),
+                targets=(
+                    (automatic or {}).get(key, {}).get("targets", [])
+                    if not accepted.get(key, {}).get("revision")
+                    else []
+                ),
             )
         )
     return items, missing
@@ -504,7 +534,14 @@ def command(root, args):
         raise ValueError(
             "evaluate sample [start COUNT | available [cross-chunk] | cross-chunk COUNT | fresh COUNT | queue | members | final ID | match ID REV REPORT TARGET INDEX confirm | close BATCH]"
         )
-    items, missing = resolve(batch, records(root), j.history(root))
+    import autogrades
+
+    heads = {item["head"] for item in batch["items"]}
+    jobs = [job for job in records(root) if job.get("head") in heads]
+    events = j.history(root)
+    items, missing = resolve(
+        batch, jobs, events, autogrades.project(root, jobs, events)
+    )
     if args in (["queue"], ["members"]):
         rows = queue(items, include_resolved=args == ["members"])
         if args == ["members"]:

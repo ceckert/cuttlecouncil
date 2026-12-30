@@ -1,6 +1,6 @@
 # Evaluate reviewers locally
 
-Run `cuttlecouncil evaluate report 100` for the 100 most recently updated delivered, incomplete or interrupted jobs. Omit the count for all history. The report reads local job records, owner decisions and [verified reproductions](feedback.md). It makes no provider calls, posts nothing and leaves routing unchanged.
+Run `cuttlecouncil evaluate report 100` for the 100 most recently updated delivered, incomplete or interrupted jobs. Omit the count for all history. The report reads local job records, owner decisions, [derived pass audits](feedback.md#automatic-pass-audits) and verified reproductions. It makes no provider calls, posts nothing and leaves routing unchanged.
 
 ## Compare review runs
 

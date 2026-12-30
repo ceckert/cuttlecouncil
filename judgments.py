@@ -311,9 +311,9 @@ def save(root, key, label, *, revision=None, assessment=None):
         return event
 
 
-def inbox(jobs, events, limit=40):
+def inbox(jobs, events, limit=40, *, automatic=None):
     """Never expose raw finding text. Later activity is only an invitation to inspect."""
-    accepted = latest(events)
+    accepted = (automatic or {}) | latest(events)
     hints = {e["id"]: e for e in events if e["source"] == "suggestion"}
     rows, seen, revisions = [], set(), {}
     # Per-PR timeline for candidate follow-up evidence. No inference of causality.
@@ -340,6 +340,7 @@ def inbox(jobs, events, limit=40):
                     evidence=row.get("evidence"),
                     label=outcome(accepted, key, head),
                     revision=grade.get("revision", 0),
+                    automatic=grade.get("source") == "automatic",
                     suggestion=hints.get(key, {}).get("label"),
                     review_reason=hints.get(key, {}).get("review_reason"),
                     followup=revisions[family] != head,
@@ -451,20 +452,27 @@ def original_answer(root, run):
     ]
 
 
+def projected_inbox(root, jobs):
+    import autogrades
+
+    jobs, events = list(jobs), history(root)
+    return inbox(jobs, events, limit=None, automatic=autogrades.project(root, jobs, events))
+
+
 def command(root, args):
     if len(args) == 2 and args[0] in ("context", "reveal"):
         return pass_evidence(root, args[1], args[0] == "reveal")
     if len(args) == 2 and args[0] == "inspect":
         return inspect(root, args[1])
     if not args or args == ["list"]:
-        return inbox(records(root), history(root), limit=None)
+        return projected_inbox(root, records(root))
     if len(args) == 4 and args[0] == "list" and args[2].isdigit() and SHA.fullmatch(args[3]):
         repo, number, head = args[1], int(args[2]), args[3]
         family = (
             job for job in records(root)
             if job.get("repo") == repo and job.get("number") == number
         )
-        return [row for row in inbox(family, history(root), limit=None) if row["head"] == head]
+        return [row for row in projected_inbox(root, family) if row["head"] == head]
     if len(args) == 2 and args[0] == "history" and HEX.fullmatch(args[1]):
         return [e for e in history(root) if e["id"] == args[1]]
     if len(args) == 3 and args[0] == "suggest":

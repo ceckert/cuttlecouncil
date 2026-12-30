@@ -21,6 +21,7 @@ struct Snapshot: Decodable, Sendable {
             let revision, number, chunk: Int
             let followup: Bool
             let suggestion: String?
+            let automatic: Bool?
             var choices: [String] {
                 kind == "finding" ? ["confirmed", "incorrect", "duplicate", "deferred", "unknown"]
                     : ["caught", "missed", "clean", "false-alert", "unknown"]
@@ -55,6 +56,18 @@ struct Snapshot: Decodable, Sendable {
             let items: [Item]
             let scores: Scores
         }
+        struct Automatic: Decodable, Sendable {
+            struct Period: Decodable, Sendable {
+                let caught, missed, clean, false_alerts, retained, unscored: Int
+                let recall, false_alert_rate: Double?
+            }
+            struct Last: Decodable, Sendable {
+                let resolved, unresolved, retained, caught, missed: Int
+            }
+            let current, previous: Period
+            let last: Last?
+        }
+        let automatic: Automatic?
         let sample: Sample?
         let jev: Jev?
         let totals: [String: Int]
@@ -835,7 +848,7 @@ private struct PerformanceView: View {
             Text("New reviews record each model and role. Older receipts have no individual grades.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text("These scores include verified fixes, which favor positive results. See Learning → Sample for random audits. Ranges show 95% intervals.")
+            Text("Verified repairs favor positive results. Automatic audits cover verified repairs and pin consistency. See Routing → Sample for counts. Ranges show 95% intervals.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(Array(data.scores.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 5) {
@@ -898,7 +911,9 @@ private struct GradeCard: View {
             }
             Text("\(item.role.capitalized) · chunk \(item.chunk)" + (item.followup ? " · later revision reviewed" : ""))
                 .foregroundStyle(.secondary)
-            if item.revision > 0 {
+            if item.automatic == true {
+                Text("Automatic · \(title(item.label))")
+            } else if item.revision > 0 {
                 Text("Saved · \(title(item.label))")
             } else if let suggestion = item.suggestion {
                 Text("Unverified suggestion · \(title(suggestion))").foregroundStyle(.orange)
@@ -922,7 +937,7 @@ private struct GradeCard: View {
                         copyCommand("Copy reveal", "reveal")
                     }
                     Spacer()
-                    Menu(item.revision > 0 ? "Revise…" : "Grade…") {
+                    Menu(item.revision > 0 || item.automatic == true ? "Revise…" : "Grade…") {
                         ForEach(item.choices, id: \.self) { value in
                             Button(title(value)) { proposal = value }
                         }
@@ -951,12 +966,37 @@ private struct LearningView: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func period(_ title: String, _ row: Snapshot.Learning.Automatic.Period) -> some View {
+        let positives = row.caught + row.missed
+        let controls = row.clean + row.false_alerts
+        return HStack {
+            Text(title).fontWeight(.medium).frame(width: 75, alignment: .leading)
+            rate("Caught \(row.caught)/\(positives)", row.recall)
+            rate("False alerts \(row.false_alerts)/\(controls)", row.false_alert_rate)
+        }
+    }
+
     @ViewBuilder private var samplePanel: some View {
+        if let trend = data.automatic {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Automatic pass audits", systemImage: "chart.line.uptrend.xyaxis")
+                    .fontWeight(.semibold)
+                period("Last 7 days", trend.current)
+                period("Prior 7 days", trend.previous)
+                Text("Catches use verified repairs. False alerts cover pin consistency only. \(trend.current.unscored) passes unscored this week.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let last = trend.last {
+                    Text("Last sample · \(last.resolved) resolved · \(last.unresolved) open at close")
+                    Text("\(last.caught) caught · \(last.missed) missed · \(last.retained) defects in final reports")
+                }
+            }.monospacedDigit().padding(9)
+                .background(.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        }
         if let sample = data.sample {
             if sample.waiting == true {
                 Label("Waiting for cross-chunk reviews", systemImage: "clock")
                     .fontWeight(.semibold)
-                Text("The next poll with eligible passes will save a sample automatically. Archive to cancel.")
+                Text("CC will draw a new sample when eligible passes arrive.")
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 let done = sample.total - sample.pending - sample.missing
@@ -986,14 +1026,14 @@ private struct LearningView: View {
                         Text("\(council.rescued_passes) pass misses recovered · \(council.dropped_passes) catches lost")
                             .foregroundStyle(.secondary)
                         if council.pending > 0 {
-                            Text("\(council.pending) passes await grades or final matching. See evaluate sample members.")
+                            Text("\(council.pending) passes await evidence or final matching.")
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }.monospacedDigit().padding(9)
                         .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 }
                 if sample.pending > 0 {
-                    Text("Run copied commands in a private terminal. Check the scope independently before revealing a pass. Rates need complete grades and relevant controls.")
+                    Text("CC checks automatically and rotates after 48 hours. Unverified items stay unscored.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
