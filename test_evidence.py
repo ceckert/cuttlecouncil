@@ -486,6 +486,126 @@ class Evidence(unittest.TestCase):
         self.assertEqual(self.invoke.call_count, 2)
         post.assert_not_called()
 
+    def test_later_optional_mismatches_withhold_whole_pass_and_finish(self):
+        self.config["pass_capacity"] = lambda: 1
+        roles = ("correctness", "regression", "resilience")
+        # A primary abstention, then two more disputed optional passes.
+        job, post = self.run_review(
+            [self.bad_quote(), [], [self.finding], [],
+             [], self.bad_quote() + [self.finding], [],
+             [], [], self.bad_quote(), [], [], []],
+            parts=4, roles=roles,
+        )
+        self.assertEqual(job["status"], "posted")
+        self.assertFalse(job["complete"])
+        self.assertEqual(job["calls"]["reviewer"], 13)
+        self.assertEqual(len(job["passes"]), 9)
+        self.assertEqual(len(job["findings"]), 1)
+        self.assertEqual(len(job["evidence_failures"]), 3)
+        self.assertEqual([(x["chunk"], x["role"]) for x in job["skipped"]],
+                         [(1, "correctness"), (2, "regression"), (3, "resilience")])
+        self.assertIn("9/12", s.publish.pass_summary(job))
+        self.assertNotIn("made-up evidence", json.dumps(job))
+        post.assert_called_once()
+
+    def test_verified_retry_then_optional_mismatch_cannot_be_complete(self):
+        self.config["pass_capacity"] = lambda: 1
+        job, post = self.run_review(
+            [self.bad_quote(), [self.finding], [], [], self.bad_quote()],
+            parts=2, roles=("correctness", "regression"),
+        )
+        self.assertEqual(job["status"], "posted")
+        self.assertFalse(job["complete"])
+        self.assertEqual(self.invoke.call_count, 5)
+        self.assertEqual(job["evidence_retry"], "verified")
+        self.assertIn("unconfirmed citations", s.publish.pass_summary(job))
+        post.assert_called_once()
+
+    def test_later_quote_gap_cannot_clear_or_excuse_invalid_location(self):
+        self.config["pass_capacity"] = lambda: 1
+        roles = ("correctness", "regression")
+        for i, replies in enumerate((
+            [[], self.bad_quote(), [], [], self.bad_quote()],
+            [[self.finding], self.bad_quote(), [], [], [self.finding | dict(line=77)]],
+        )):
+            with self.subTest(i=i):
+                job, post = self.run_review(replies, parts=2, roles=roles, prefix=f"case{i}")
+                self.assertEqual(job["status"], "incomplete")
+                post.assert_not_called()
+
+    def test_concurrent_optional_mismatches_need_verified_primary(self):
+        roles = ("correctness", "regression", "resilience")
+        barrier = threading.Barrier(3, timeout=5)
+
+        def answer(provider, model, prompt, *args):
+            if prompt.endswith("patch 0"):
+                return self.bad_quote() if prompt.startswith("regression") else [self.finding]
+            if prompt.endswith("patch 1"):
+                barrier.wait()
+                return [] if prompt.startswith("correctness") else self.bad_quote()
+            return []
+
+        job, post = self.run_review(answer, parts=2, roles=roles)
+        self.assertEqual(job["status"], "posted")
+        self.assertEqual(len(job["withheld_citations"]), 2)
+        self.assertEqual(self.invoke.call_count, 7)
+        self.assertEqual(len(job["passes"]), 3)
+        self.assertFalse(job["complete"])
+        post.assert_called_once()
+
+    def test_later_mismatch_without_verified_correctness_stops(self):
+        self.config["pass_capacity"] = lambda: 1
+        original = s.pass_record
+
+        def unverified(*args):
+            run = original(*args)
+            if run["chunk"] == 2 and run["role"] == "correctness":
+                run["verified"] = False
+            return run
+
+        with patch.object(s, "pass_record", side_effect=unverified):
+            job, post = self.run_review(
+                [[self.finding], self.bad_quote(), [], [], [], self.bad_quote(), []],
+                parts=2, roles=("correctness", "regression", "resilience"),
+            )
+        self.assertEqual(job["status"], "incomplete")
+        self.assertEqual(len(job["findings"]), 1)
+        post.assert_not_called()
+
+    def test_later_withheld_pass_binds_on_resume(self):
+        self.config["pass_capacity"] = lambda: 1
+        roles = ("correctness", "regression")
+        dispatch = s.routing.dispatch
+
+        def delayed(config, root, prompt, *args, **kwargs):
+            if prompt == "correctnesspatch 2":
+                raise s.PollUnavailable
+            return dispatch(config, root, prompt, *args, **kwargs)
+
+        with patch.object(s.routing, "dispatch", side_effect=delayed):
+            job, post = self.run_review(
+                [[self.finding], self.bad_quote(), [], [], self.bad_quote()],
+                parts=3, roles=roles,
+            )
+        post.assert_not_called()
+        self.assertEqual(job["status"], "queued")
+        self.assertEqual(self.invoke.call_count, 5)
+        path = self.root / "job.json"
+        changed = s.load(path)
+        changed["withheld_citations"][0]["digest"] = "0" * 64
+        s.save(path, changed)
+        stale, post = self.run_review([], parts=3, roles=roles, resume=True)
+        self.assertEqual(stale["status"], "incomplete")
+        self.assertEqual(self.invoke.call_count, 5)
+        post.assert_not_called()
+        s.save(path, job)
+        resumed, post = self.run_review([[], []], parts=3, roles=roles, resume=True)
+        self.assertEqual(resumed["status"], "posted")
+        self.assertEqual(self.invoke.call_count, 7)
+        self.assertEqual(resumed["skipped"], job["skipped"])
+        self.assertEqual(len(resumed["evidence_failures"]), 2)
+        post.assert_called_once()
+
     def test_only_one_evidence_retry_across_chunks(self):
         job, post = self.run_review(
             [self.bad_quote(), [self.finding], self.bad_quote(), [self.finding]],

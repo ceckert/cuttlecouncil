@@ -309,6 +309,37 @@ def abstention_key(slug, job, instructions, parts, index, seat):
     )
 
 
+def citation_gaps(job, slug, plan, instructions, parts):
+    """Revalidate withheld passes against this exact revision before any reuse."""
+    gaps = {}
+    retry = job.get("evidence_retry")
+    extra = job.get("withheld_citations", [])
+    if not isinstance(extra, list):
+        raise publish.UnverifiedEvidence("invalid citation gaps")
+    prior = job.get("citation_abstention")
+    if "citation_abstention" in job and (not isinstance(prior, dict) or retry != "unconfirmed"):
+        raise publish.UnverifiedEvidence("invalid citation abstention")
+    if extra and not (prior or retry == "verified"):
+        raise publish.UnverifiedEvidence("missing completed citation attempt")
+    seats = plan["seats"]
+    for gap in ([prior] if prior is not None else []) + extra:
+        if not isinstance(gap, dict):
+            raise publish.UnverifiedEvidence("invalid citation gap")
+        index, role = gap.get("chunk"), gap.get("role")
+        seat = next((s for s in seats if s["role"] == role), None)
+        if (
+            type(index) is not int
+            or not 1 <= index <= len(parts)
+            or seat is None
+            or role in gaps.get(index, ())
+            or (gap is not prior and (seat is seats[0] or role == "correctness"))
+            or gap != abstention_key(slug, job, instructions, parts, index, seat)
+        ):
+            raise publish.UnverifiedEvidence("citation abstention no longer matches")
+        gaps.setdefault(index, set()).add(role)
+    return gaps
+
+
 class RepeatChecks:
     """Refresh only otherwise eligible repeat work. Never sleep or run Jev again."""
 
@@ -370,14 +401,13 @@ def handle_pr(repo, job, config, guard=None, report=None):
     job.pop("findings", None)
     job.pop("reuse", None)
     job.pop("repair_shadow", None)
-    if "citation_abstention" not in job:
+    if not job.get("evidence_retry"):
         job.pop("citation_repair", None)
     job.pop("replan_shadow", None)
     job.update(policy=followup.policy(config, repo), complete=False)
 
     lock = threading.Lock()
     retry_owner = None
-    prior_gap = job.get("citation_abstention")
 
     def claim_evidence_retry(step):
         nonlocal retry_owner
@@ -425,23 +455,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
         multi = config.get("incremental") and len(parts) > 1
         scope = chunk_scope(slug, job) if multi else slug
         instructions = followup.chunk_plan(plan) if multi else plan
-        # An independent answer already declined to confirm this exact pass.
-        # Recheck its identity after scanning, before any panel reuse or calls.
-        if "citation_abstention" in job:
-            if not isinstance(prior_gap, dict):
-                raise publish.UnverifiedEvidence("invalid citation abstention")
-            index = prior_gap.get("chunk")
-            seat = next(
-                (s for s in plan["seats"] if s["role"] == prior_gap.get("role")), None
-            )
-            if (
-                job.get("evidence_retry") != "unconfirmed"
-                or type(index) is not int
-                or not 1 <= index <= len(parts)
-                or seat is None
-                or prior_gap != abstention_key(slug, job, instructions, parts, index, seat)
-            ):
-                raise publish.UnverifiedEvidence("citation abstention no longer matches")
+        gaps = citation_gaps(job, slug, plan, instructions, parts)
         baseline = None
         allow_reuse = multi and b"Subproject commit " not in prepared[1]
         for index, (prompt, anchors) in enumerate(parts, 1):
@@ -456,7 +470,12 @@ def handle_pr(repo, job, config, guard=None, report=None):
             ).hexdigest()
             if index in hinted:
                 job["hint_contexts"][str(index)] = context
-            replay_gap = prior_gap is not None and prior_gap["chunk"] == index
+            replay_gap = gaps.get(index, set())
+            # Snapshot before dispatch. A sibling still attempting repair cannot
+            # authorize an omission, regardless of thread completion order.
+            repaired = job.get("evidence_retry") == "verified" or (
+                "citation_abstention" in job and job["citation_abstention"]["chunk"] < index
+            )
             panels = (
                 [] if replay_gap else followup.unchanged_panels(baseline, index, prompt, anchors)
             )
@@ -508,7 +527,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
 
                 if guard:
                     guard()
-                if replay_gap and prior_gap["role"] == seat["role"]:
+                if seat["role"] in replay_gap:
                     raise publish.UnconfirmedCitation("previously withheld citations")
                 with tempfile.TemporaryDirectory() as private:
                     try:
@@ -556,6 +575,18 @@ def handle_pr(repo, job, config, guard=None, report=None):
                             if locs:
                                 detail["count"] = len(locs)
                             job.setdefault("evidence_failures", []).append(detail)
+                            if (
+                                repaired and position > 1 and seat["role"] != "correctness"
+                                and isinstance(exc, publish.QuoteMismatch)
+                            ):
+                                # No new call. Discard the entire disputed answer,
+                                # including any other claims that did verify.
+                                job.setdefault("withheld_citations", []).append(
+                                    abstention_key(slug, job, instructions, parts, index, seat)
+                                )
+                                raise publish.UnconfirmedCitation(
+                                    "optional citations withheld"
+                                ) from exc
                         raise
                 with lock:
                     if retry_owner == step:
@@ -653,9 +684,15 @@ def handle_pr(repo, job, config, guard=None, report=None):
     job["complete"] = not job["skipped"] and len(job["reviewers"]) == len(parts) * len(
         plan["seats"]
     )
-    if "citation_abstention" in job:
-        covered = {p["chunk"] for p in job["passes"] if p["verified"]}
-        if not claims or len(covered) != len(parts) or not all(ok for _, _, ok in claims):
+    if "citation_abstention" in job or job.get("withheld_citations"):
+        verified = [p for p in job["passes"] if p["verified"] is True]
+        covered = {p["chunk"] for p in verified}
+        primary = {p["chunk"] for p in verified if p["role"] == "correctness"}
+        disputed = {gap["chunk"] for gap in job.get("withheld_citations", [])}
+        if (
+            not claims or len(covered) != len(parts) or not disputed <= primary
+            or not all(ok for _, _, ok in claims)
+        ):
             raise publish.UnverifiedEvidence("retry did not confirm all cited lines")
     return "findings" if claims else "clear"
 

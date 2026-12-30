@@ -409,6 +409,10 @@ class UnverifiedEvidence(r.Failure):
             )
 
 
+class QuoteMismatch(UnverifiedEvidence):
+    """Every location is visible, but at least one quote failed verification."""
+
+
 class UnconfirmedCitation(UnverifiedEvidence):
     """A well-formed independent answer omitted at least one target."""
 
@@ -439,7 +443,7 @@ def verify_evidence(findings, lines):
         ):
             mismatch = True
     if mismatch:
-        raise UnverifiedEvidence(
+        raise QuoteMismatch(
             "finding evidence does not match the reviewed line", locations
         )
 

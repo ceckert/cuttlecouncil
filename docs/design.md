@@ -91,6 +91,8 @@ If evidence is missing or mismatched on valid added lines, the supervisor can sp
 
 If a well-formed independent response omits a target, the entire disputed pass is withheld. CC continues the remaining work. A partial report requires a verified pass on every chunk and at least one verified finding from other passes. The receipt explicitly marks the missing role and unconfirmed citations. It cannot be a clean result or a complete reuse baseline. If coverage is missing, verified findings from successful passes stay local. Invalid locations, scanner failures and unavailable verification still stop the review.
 
+After that independent attempt finishes with a verified replacement or a valid abstention, a later chunk can have another optional pass with a bad quote on a visible added line. CC withholds that entire pass and continues without spending a second repair call. Publication also requires a verified correctness pass on each such chunk. A later mandatory mismatch still stops the review. On resumption CC checks every withheld role against its revision, fragment and prompt digest before reuse or dispatch. A changed binding stops the review.
+
 An interruption during verification stops the review. After an independent abstention, a later provider delay or poll outage can defer the job normally. On resumption CC scans the patch again and checks the saved chunk, role and prompt digest against the same repository, revision, merge base and review policy. A mismatch stops publication. The disputed pass stays withheld, the extra call stays spent and every other pass must still satisfy the usual cache and coverage checks.
 
 ## Limits and recovery
