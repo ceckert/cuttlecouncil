@@ -80,9 +80,14 @@ def timing_summary(done):
     }
 
 
-def report(root, jobs=None, events=None):
+def report(root, jobs=None, events=None, *, automatic=None):
     jobs = list(judgments.records(root) if jobs is None else jobs)
-    decisions = judgments.latest(judgments.history(root) if events is None else events)
+    events = judgments.history(root) if events is None else events
+    if automatic is None:
+        import autogrades
+
+        automatic = autogrades.project(root, jobs, events)
+    decisions = automatic | judgments.latest(events)
     groups = defaultdict(list)
     jev = defaultdict(Counter)
     verified_fixes = 0
@@ -435,6 +440,10 @@ def replay(cases, cutoff):
 
 
 def command(root, args):
+    if args == ["automatic"]:
+        import autogrades
+
+        return autogrades.summary(root)
     if args[:1] == ["families"]:
         import families
 

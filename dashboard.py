@@ -461,8 +461,11 @@ def insights(root, jobs, config, batch=None, selected=()):
         import evaluation
         import judgments
 
+        import autogrades
+
         events = judgments.history(root)
-        report = evaluation.report(root, jobs, events)
+        automatic = autogrades.project(root, jobs, events)
+        report = evaluation.report(root, jobs, events, automatic=automatic)
         scores = sorted(report["rows"], key=lambda x: -x["passes"])
         performance = dict(
             jobs=len(jobs),
@@ -480,7 +483,7 @@ def insights(root, jobs, config, batch=None, selected=()):
         # heavy finding volume. Never forward provider identity or claim text.
         sections = {"finding": [], "audit": [], "graded": []}
         totals = dict.fromkeys(sections, 0)
-        for item in judgments.inbox(jobs, events, limit=None):
+        for item in judgments.inbox(jobs, events, limit=None, automatic=automatic):
             kind = item["kind"]
             labels = judgments.LABELS[kind]
             if (
@@ -493,7 +496,7 @@ def insights(root, jobs, config, batch=None, selected=()):
                 )
             ):
                 continue
-            section = "graded" if item["revision"] else kind
+            section = "graded" if item["revision"] or item["automatic"] else kind
             totals[section] += 1
             if len(sections[section]) < 12:
                 sections[section].append(
@@ -506,6 +509,7 @@ def insights(root, jobs, config, batch=None, selected=()):
                         role=item["role"],
                         label=item["label"],
                         revision=item["revision"],
+                        automatic=item["automatic"],
                         followup=bool(item["followup"]),
                         suggestion=(
                             item["suggestion"] if item["suggestion"] in labels else None
@@ -519,12 +523,13 @@ def insights(root, jobs, config, batch=None, selected=()):
             planner=config.get("planner", "heuristic"),
             jev=jev,
             totals=totals,
+            automatic=autogrades.summary(root) or None,
             **sections,
         )
         if batch:
             import audits
 
-            items, missing = audits.resolve(batch, selected, events)
+            items, missing = audits.resolve(batch, selected, events, autogrades.project(root, selected, events))
             pending = audits.queue(items)
             learning["sample"] = dict(
                 batch=batch["batch"],

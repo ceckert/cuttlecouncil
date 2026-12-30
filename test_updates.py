@@ -204,6 +204,11 @@ class Releases(unittest.TestCase):
         with patch.object(u, "RUNTIME", previous):
             self.assertIn("replanning.py", u.target_runtime(source))
 
+    def test_upgrade_from_runtime_without_automatic_audits(self):
+        previous = tuple(name for name in u.RUNTIME if name != "autogrades.py")
+        with patch.object(u, "RUNTIME", previous):
+            self.assertIn("autogrades.py", u.target_runtime(Path(u.__file__).parent))
+
     def test_upgrade_from_runtime_without_family_audits(self):
         source = Path(u.__file__).parent
         previous = tuple(name for name in u.RUNTIME if name != "families.py")
