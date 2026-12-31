@@ -9,6 +9,7 @@ struct Snapshot: Decodable, Sendable {
                 let caught, missed, clean, false_alerts, passes: Int
                 let median, p90, yield_rate, queue_p90, review_p90, ci_p90: Double?
                 let queue_n, review_n, ci_n: Int
+                let targeted, zero_hit, refocused: Int?
                 let interval: [Double]?
 
                 var fixes: String {
@@ -28,11 +29,32 @@ struct Snapshot: Decodable, Sendable {
                     return String(format: "%.1f", Double(calls) / Double(metered))
                 }
             }
+            struct Trial: Decodable, Sendable {
+                let reviews, full, proposed, groups, lost, verified, lost_verified: Int
+                let specialist_only, specialist_verified, paired, all_groups, all_verified: Int
+
+                var summary: String {
+                    if reviews == 0 { return "Waiting for the first new paired review." }
+                    if lost_verified > 0 { return "Would lose verified fixes. Keep full reviews." }
+                    if lost > 0 { return "Would lose findings. Keep full reviews." }
+                    if proposed == full { return "No reductions proposed yet." }
+                    return "Projection only. Full reviews continue."
+                }
+            }
+            struct Rollout: Decodable, Sendable {
+                let start, through: Int
+                let repositories: [Repository]
+            }
+            let rollout: Rollout?
             struct Repository: Decodable, Sendable {
+                let trial: Trial?
                 let repo, direction: String
                 let current, previous: Period
                 var verdict: String {
                     switch direction {
+                    case "collecting": return current.reviews == 0
+                        ? "Waiting for the first eligible review"
+                        : "After deployment · collecting results"
                     case "higher": return "Higher verified fix rate"
                     case "lower": return "Lower verified fix rate"
                     case "inconclusive": return "No clear change in verified fix rate"
@@ -842,6 +864,25 @@ private struct EvidenceView: View {
     typealias Evidence = Snapshot.Performance.Evidence
     let evidence: Evidence
     @State private var selection = ""
+    @State private var rolling = false
+
+    private var rollout: Evidence.Rollout? { rolling ? nil : evidence.rollout }
+    private var rows: [Evidence.Repository] { rollout?.repositories ?? evidence.repositories }
+
+    private func trialView(_ t: Evidence.Trial) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Held-out repeats · 14 days", systemImage: "scale.3d").fontWeight(.semibold)
+            Text(t.summary).foregroundStyle(t.lost > 0 ? Color.orange : Color.secondary)
+            if t.reviews > 0 {
+                Text("\(t.reviews) reviews · \(t.full) actual passes → \(t.proposed) proposed")
+                Text("Would lose \(count(t.lost, t.groups)) findings · \(count(t.lost_verified, t.verified)) verified fixes")
+            }
+            if t.paired > 0 {
+                Text("Across \(t.paired) full repeats, specialists alone caught \(count(t.specialist_only, t.all_groups)) findings and \(count(t.specialist_verified, t.all_verified)) verified fixes.")
+            }
+        }
+    }
+
 
     private func count(_ n: Int, _ d: Int) -> String {
         d == 0 ? "—" : "\(n)/\(d)"
@@ -861,7 +902,7 @@ private struct EvidenceView: View {
     }
 
     var body: some View {
-        if let repo = evidence.repositories.first(where: { $0.repo == selection }) ?? evidence.repositories.first {
+        if let repo = rows.first(where: { $0.repo == selection }) ?? rows.first {
             let a = repo.previous
             let b = repo.current
             let end = Date(timeIntervalSince1970: TimeInterval(evidence.end))
@@ -872,19 +913,34 @@ private struct EvidenceView: View {
                     Picker("Repository", selection: Binding(
                         get: { repo.repo }, set: { selection = $0 }
                     )) {
-                        ForEach(evidence.repositories, id: \.repo) { item in
+                        ForEach(rows, id: \.repo) { item in
                             Text(item.repo).tag(item.repo)
                         }
                     }.labelsHidden().frame(maxWidth: 174)
                 }
+                if evidence.rollout != nil {
+                    Picker("Comparison", selection: $rolling) {
+                        Text("Before / After").tag(false)
+                        Text("Rolling trend").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden()
+                }
                 Text(repo.verdict).fontWeight(.semibold)
-                Text("Two 72h periods ending \(end.formatted(date: .abbreviated, time: .shortened)). Allows 24h for verified repairs.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let rollout {
+                    let start = Date(timeIntervalSince1970: TimeInterval(rollout.start))
+                    let hours = min(72, (rollout.through - rollout.start) / 3600)
+                    Text("Deployment \(start.formatted(date: .abbreviated, time: .shortened)) · 72h before, \(hours)/72h after. Allow 24h for fixes.")
+                        .foregroundStyle(.secondary)
+                    if let trial = repo.trial { trialView(trial) }
+                } else {
+                    Text("Two 72h periods ending \(end.formatted(date: .abbreviated, time: .shortened)). Allows 24h for verified repairs.")
+                        .foregroundStyle(.secondary)
+                }
+                Divider()
                 Grid(alignment: .trailing, horizontalSpacing: 9, verticalSpacing: 5) {
                     GridRow {
                         Text("First review per PR").gridColumnAlignment(.leading)
-                        Text("Prior")
-                        Text("Recent")
+                        Text(rollout == nil ? "Prior" : "Before")
+                        Text(rollout == nil ? "Recent" : "After")
                     }.fontWeight(.semibold)
                     row("PRs with verified fixes", a.fixes, b.fixes)
                     row("95% interval", a.bounds, b.bounds)
@@ -901,6 +957,11 @@ private struct EvidenceView: View {
                     row("Repeats with fixes", count(a.repeat_repairs, a.repeats), count(b.repeat_repairs, b.repeats))
                     row("High depth / planned", count(a.high, a.planned), count(b.high, b.planned))
                     row("Coverage known¹", count(a.covered, a.code), count(b.covered, b.code))
+                    if rollout != nil {
+                        row("Test probes · reviews", "—", count(b.targeted ?? 0, b.reviews))
+                        row("Zero-hit probes", "—", count(b.zero_hit ?? 0, b.targeted ?? 0))
+                        row("Jev repeat focus", "—", count(b.refocused ?? 0, b.reviews))
+                    }
                     Divider()
                     row("Caught / scored²", count(a.caught, a.caught + a.missed), count(b.caught, b.caught + b.missed))
                     row("False alerts / controls", count(a.false_alerts, a.false_alerts + a.clean), count(b.false_alerts, b.false_alerts + b.clean))

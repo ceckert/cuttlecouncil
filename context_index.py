@@ -405,7 +405,89 @@ def groups(files, sources, reports):
     return result
 
 
-def build(directory, slug, head, prepared, cwd, trust=None):
+SCENARIOS = {
+    "retry": (
+        re.compile(r"retry|retries|backoff|timeout|requeue|attempt", re.I),
+        "fail then retry and assert one durable effect",
+    ),
+    "concurrency": (
+        re.compile(
+            r"mutex|lock\(|atomic|async|await|goroutine|go\s+func|Promise\.all", re.I
+        ),
+        "reverse completion order and check for a stale write",
+    ),
+    "state": (
+        re.compile(
+            r"state|status|transition|persist|restore|cancel|resume|restart", re.I
+        ),
+        "restore prior state and verify the next transition",
+    ),
+    "branch": (BRANCH, "exercise both outcomes and assert the observable effect"),
+}
+
+
+def target_tests(lines, hits, plan, delta):
+    """Rank exact added anchors, preferring trusted zero-hit lines. No source output."""
+    if not isinstance(lines, dict) or not lines:
+        return "", {}
+    scores = plan.get("classifier") or {}
+    repeat = scores.get("backend") == "jev" and bool(delta)
+    preferred = (
+        "concurrency"
+        if repeat
+        and (
+            (scores.get("concurrency_failure_risk") or 0)
+            > (scores.get("test_gap_risk") or 0)
+        )
+        else "retry"
+    )
+    candidates = {}
+    positions = {}
+    for (path, n), text in lines.items():
+        position = positions.setdefault(path, len(positions) + 1)
+        if is_test(path) or planner.DOC.search(path) or not text.strip():
+            continue
+        hit = hits.get((path, n))
+        if hit is True or text.lstrip().startswith(("//", "#", "/*", "*")):
+            continue
+        for tag, (pattern, _) in SCENARIOS.items():
+            if tag == "branch" and hit is not False:
+                continue
+            if pattern.search(text):
+                rank = (
+                    hit is not False,
+                    (path, n) not in delta,
+                    tag != preferred,
+                    position,
+                    n,
+                )
+                if tag not in candidates or rank < candidates[tag]:
+                    candidates[tag] = rank
+    selected = sorted(candidates, key=candidates.get)[:2]
+    if not selected:
+        return "", {}
+    details = []
+    for tag in selected:
+        unknown, stable, _, position, n = candidates[tag]
+        label = "coverage unknown" if unknown else "zero recorded hits"
+        if repeat and not stable:
+            label += ", changed since prior head"
+        details.append(
+            f"file with additions #{position}, +{n} ({label}): {SCENARIOS[tag][1]}"
+        )
+    return (
+        "Test probes if applicable: "
+        + " / ".join(details)
+        + ". Require a demonstrated failure or concrete test gap. Coverage alone is no defect.\n",
+        dict(
+            scenarios=selected,
+            measured=sum(not candidates[t][0] for t in selected),
+            repeat=repeat and any(not candidates[t][1] for t in selected),
+        ),
+    )
+
+
+def build(directory, slug, head, prepared, cwd, trust=None, *, hits=None):
     """Keep failures independent of production scope, provider calls and posting."""
     result = dict(version=1, status="unknown", groups=[], coverage=coverage({}, {}))
     try:
@@ -419,6 +501,15 @@ def build(directory, slug, head, prepared, cwd, trust=None):
                 # No trusted report. Do not substitute a PR-controlled CI summary.
                 pass
         result["coverage"] = coverage(files, reports)
+        if hits is not None:
+            hits.update(
+                {
+                    (path, n): reports[path][n]
+                    for path, info in files.items()
+                    for n in info["added"]
+                    if n in reports.get(path, {})
+                }
+            )
         try:
             sources, partial = neighbors(directory, head, files, cwd)
         except (r.Failure, OSError, ValueError):

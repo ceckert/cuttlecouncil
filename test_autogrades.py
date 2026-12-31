@@ -327,6 +327,78 @@ class Automatic(unittest.TestCase):
         self.job["passes"][1]["verified"] = False
         self.assertFalse(self.refresh())
 
+    def test_held_repeat_measures_only_unique_losses_and_no_grades(self):
+        self.first["role"], self.second["role"] = "resilience", "correctness"
+        self.job.update(
+            plan=dict(
+                classifier=dict(backend="jev"),
+                seats=[dict(role="correctness"), dict(role="resilience")],
+            ),
+            replan_shadow=dict(baseline="d" * 40),
+            specialist_trial=dict(version=1, omit="resilience"),
+            passes=[self.second, self.first],
+        )
+        with patch.object(families, "held", return_value={families.family(self.job)}):
+            self.assertFalse(self.refresh())
+            row = auto.evidence(self.root)["rollout"]["repositories"][0]
+            self.assertEqual(row["current"]["reviews"], 0)
+            t = row["trial"]
+            self.assertEqual(
+                (t["full"], t["proposed"], t["lost"], t["lost_verified"]), (2, 1, 1, 1)
+            )
+            history = dict(self.job)
+            history.pop("specialist_trial")
+            pair = auto.benchmark(history, {self.event["id"]: self.event})
+            self.assertEqual(pair["specialist_verified"], 1)
+            self.assertEqual(pair["reviews"], 0)
+            for change in (
+                dict(verified=False),
+                dict(cached=True),
+                dict(context="f" * 64),
+            ):
+                with patch.dict(self.first, change):
+                    self.assertIsNone(auto.benchmark(self.job, {}))
+            self.second = self.run_for("c", "correctness", [self.claim])
+            self.job["passes"][0] = self.second
+            self.report()
+            self.refresh()
+            t = auto.evidence(self.root)["rollout"]["repositories"][0]["trial"]
+            self.assertEqual((t["groups"], t["lost"], t["verified"]), (1, 0, 1))
+            self.assertNotIn("private detail", json.dumps(auto.evidence(self.root)))
+        self.refresh()
+        self.assertEqual(
+            auto.evidence(self.root)["rollout"]["repositories"][0]["trial"]["full"], 0
+        )
+
+    def test_fixed_rollout_windows_and_delayed_rates(self):
+        now = int(time.time())
+        start = now - 100
+        audits.store(self.root, start, auto.START)
+        self.job.update(updated=start - 1)
+        after = dict(
+            self.job,
+            number=2,
+            updated=start,
+            head="a" * 40,
+            passes=[dict(self.second, id="c" * 64)],
+            review_version="review-adaptive-v6",
+            test_probes=[dict(measured=1, repeat=True)],
+        )
+        audits.store(self.root / "jobs", after, "after.json")
+        self.refresh()
+        row = auto.evidence(self.root)["rollout"]["repositories"][0]
+        self.assertEqual(row["previous"]["reviews"], 1)
+        self.assertEqual(row["current"]["zero_hit"], 1)
+        self.assertEqual(row["current"]["refocused"], 1)
+        self.assertIsNone(row["current"]["yield_rate"])
+        self.assertEqual(row["direction"], "collecting")
+        for age in (4, 24):
+            with patch.object(time, "time", return_value=now + age * auto.DAY):
+                self.refresh()
+                row = auto.evidence(self.root)["rollout"]["repositories"][0]
+                self.assertEqual(row["current"]["yield_rate"], 0)
+                self.assertEqual(row["previous"]["reviews"], 1)
+
     def test_pin_contract_is_independent_and_narrow(self):
         repo = self.root / "repo"
         repo.mkdir()

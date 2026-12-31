@@ -17,6 +17,29 @@ import supervisor as s
 
 
 class Context(unittest.TestCase):
+
+    def test_only_exact_trusted_misses_outrank_unknown_behavior(self):
+        lines = {
+            ("x.go", 1): "retry()",
+            ("x.go", 2): "state = ready",
+            ("x.go", 3): "mutex.Lock()",
+            ("x.go", 4): "if bad {",
+            ("x_test.go", 5): "retry()",
+        }
+        hits = {("x.go", 1): True, ("x.go", 2): False, ("x_test.go", 5): False}
+        plan = dict(classifier=dict(backend="jev", concurrency_failure_risk=0.9))
+        text, result = ctx.target_tests(lines, hits, plan, {("x.go", 3)})
+        self.assertEqual(
+            result, dict(scenarios=["state", "concurrency"], measured=1, repeat=True)
+        )
+        self.assertNotIn("x.go", text)
+        self.assertIn("+2 (zero recorded hits", text)
+        self.assertIn("+3 (coverage unknown", text)
+        self.assertNotIn("zero recorded", ctx.target_tests(lines, {}, plan, set())[0])
+        self.assertEqual(
+            ctx.target_tests({("x.go", 1): "retry()"}, hits, plan, set()), ("", {})
+        )
+
     def git(self, *args):
         return subprocess.check_output(
             [

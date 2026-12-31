@@ -55,6 +55,17 @@ class Backlog(unittest.TestCase):
         s.record(paths[1], s.load(paths[1]), "pending-post")
         self.assertEqual(order()[0], 2)
 
+    def test_reserve_a_large_job_even_across_poll_refills(self):
+        small, big = self.prs.return_value[2], self.prs.return_value[1]
+        self.prs.return_value = [dict(small, number=n) for n in range(5, 10)] + [big]
+        snapshot = s.discover(self.config)
+        paths = s.ready(snapshot, set())
+        large = s.jobfile("toy", big)
+        self.assertEqual(paths[2], large)
+        self.assertEqual(s.ready(snapshot, set(paths[:2]))[0], large)
+        self.assertEqual(len(set(paths)), 6)
+        self.assertEqual(s.load(paths[0])["number"], 5)
+
     def test_busy_poll_retires_only_unowned_stale_jobs(self):
         latest = s.LatestPoll(s.discover(self.config))
         paths = s.ready(latest.snapshot, set())

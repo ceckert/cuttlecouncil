@@ -98,6 +98,18 @@ class Evidence(unittest.TestCase):
         self.assertFalse(s.routing._running)
         return s.load(path), post
 
+    def test_test_probe_is_scanned_and_bound_to_the_cached_prompt(self):
+        self.lines = {("a.py", 1): "retry()"}
+        job, _ = self.run_review([[]])
+        self.assertEqual(job["test_probes"][0]["scenarios"], ["retry"])
+        prompt = self.invoke.call_args.args[2]
+        self.assertIn("coverage unknown", prompt)
+        self.assertTrue(
+            any("Test probes" in call.args[0] for call in self.scan.call_args_list)
+        )
+        self.assertEqual(job["passes"][0]["digest"],
+                         s.routing.prompt_digest("org/toy", "low", prompt))
+
     def test_independent_roles_overlap_and_post_once_in_plan_order(self):
         together = threading.Barrier(3, timeout=5)
         roles = ("correctness", "regression", "resilience")
