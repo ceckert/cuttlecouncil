@@ -198,6 +198,11 @@ class Releases(unittest.TestCase):
         with patch.object(u, "RUNTIME", previous):
             self.assertIn("outcomes.py", u.target_runtime(source))
 
+    def test_upgrade_from_runtime_without_forecasts(self):
+        previous = tuple(name for name in u.RUNTIME if name != "forecasts.py")
+        with patch.object(u, "RUNTIME", previous):
+            self.assertIn("forecasts.py", u.target_runtime(Path(u.__file__).parent))
+
     def test_upgrade_from_runtime_without_replanning(self):
         source = Path(u.__file__).parent
         previous = tuple(name for name in u.RUNTIME if name != "replanning.py")

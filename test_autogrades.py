@@ -336,6 +336,8 @@ class Automatic(unittest.TestCase):
             ),
             replan_shadow=dict(baseline="d" * 40),
             specialist_trial=dict(version=1, omit="resilience"),
+            calls=dict(reviewer=4),
+            seconds=dict(review=120),
             passes=[self.second, self.first],
         )
         with patch.object(families, "held", return_value={families.family(self.job)}):
@@ -346,11 +348,20 @@ class Automatic(unittest.TestCase):
             self.assertEqual(
                 (t["full"], t["proposed"], t["lost"], t["lost_verified"]), (2, 1, 1, 1)
             )
+            measured = evaluation.command(self.root, ["forecasts"])["repositories"][0]
+            self.assertEqual(measured["routing"], "regressed")
+            self.assertEqual(measured["reviews"], 0)
+            self.assertEqual(measured["costed"], 1)
+            self.assertEqual(measured["per_100_calls"], 25)
+            self.assertEqual(measured["per_minute"], 0.5)
             history = dict(self.job)
             history.pop("specialist_trial")
             pair = auto.benchmark(history, {self.event["id"]: self.event})
             self.assertEqual(pair["specialist_verified"], 1)
             self.assertEqual(pair["reviews"], 0)
+            self.assertEqual(pair["costed_verified"], 1)
+            history.pop("calls")
+            self.assertEqual(auto.benchmark(history, {})["costed"], 0)
             for change in (
                 dict(verified=False),
                 dict(cached=True),

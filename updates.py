@@ -28,6 +28,7 @@ RUNTIME = (
     "supervisor.py",
     "publish.py",
     "evaluation.py",
+    "forecasts.py",
     "routing.py",
     "planner.py",
     "replanning.py",
