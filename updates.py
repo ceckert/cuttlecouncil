@@ -36,6 +36,7 @@ RUNTIME = (
     "services.py",
     "system_one.py",
     "dashboard.py",
+    "history_index.py",
     "judgments.py",
     "outcomes.py",
     "updates.py",

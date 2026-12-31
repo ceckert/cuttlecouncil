@@ -272,17 +272,25 @@ def classify(
     )
 
 
-def configured_report(root, config):
+def configured_report(root, config, *, jobs=None):
     limits = config.get("jev_thresholds") or {}
     return calibration_report(
-        root,
+        root, jobs=jobs,
         regression_threshold=float(limits.get("regression", DEFAULT_THRESHOLDS["regression"])),
         resilience_threshold=float(limits.get("resilience", DEFAULT_THRESHOLDS["resilience"])),
     )
 
 
+def _records(directory):
+    for path in directory.glob("*.json"):
+        try:
+            yield json.loads(path.read_text())
+        except (OSError, ValueError, RecursionError):
+            continue
+
+
 def calibration_report(
-    root, *,
+    root, *, jobs=None,
     regression_threshold=DEFAULT_THRESHOLDS["regression"],
     resilience_threshold=DEFAULT_THRESHOLDS["resilience"],
 ):
@@ -294,42 +302,37 @@ def calibration_report(
     scores = []
     reg_high = {"total": 0, "findings": 0}
     res_high = {"total": 0, "findings": 0}
-    if jobs_dir.is_dir():
-        for path in jobs_dir.glob("*.json"):
-            try:
-                job = json.loads(path.read_text())
-            except Exception:
-                continue
-            plan = job.get("plan") or {}
-            meta = plan.get("classifier") or {}
-            backend = meta.get("backend")
-            if not backend:
-                continue
-            if backend != "jev":
-                fb = meta.get("fallback") or "other"
-                fallbacks[fb] = fallbacks.get(fb, 0) + 1
-                continue
-            total += 1
-            depth = plan.get("depth")
-            result = job.get("review_result")
-            if depth in by_depth:
-                by_depth[depth]["total"] += 1
+    for job in _records(jobs_dir) if jobs is None else jobs:
+        plan = job.get("plan") or {}
+        meta = plan.get("classifier") or {}
+        backend = meta.get("backend")
+        if not backend:
+            continue
+        if backend != "jev":
+            fb = meta.get("fallback") or "other"
+            fallbacks[fb] = fallbacks.get(fb, 0) + 1
+            continue
+        total += 1
+        depth = plan.get("depth")
+        result = job.get("review_result")
+        if depth in by_depth:
+            by_depth[depth]["total"] += 1
+            if result == "findings":
+                by_depth[depth]["findings"] += 1
+            elif result == "clear":
+                by_depth[depth]["clear"] += 1
+        if isinstance(meta.get("risk_score"), (int, float)):
+            scores.append(float(meta["risk_score"]))
+        if isinstance(meta.get("needs_regression"), (int, float)):
+            if meta["needs_regression"] >= regression_threshold:
+                reg_high["total"] += 1
                 if result == "findings":
-                    by_depth[depth]["findings"] += 1
-                elif result == "clear":
-                    by_depth[depth]["clear"] += 1
-            if isinstance(meta.get("risk_score"), (int, float)):
-                scores.append(float(meta["risk_score"]))
-            if isinstance(meta.get("needs_regression"), (int, float)):
-                if meta["needs_regression"] >= regression_threshold:
-                    reg_high["total"] += 1
-                    if result == "findings":
-                        reg_high["findings"] += 1
-            if isinstance(meta.get("needs_resilience"), (int, float)):
-                if meta["needs_resilience"] >= resilience_threshold:
-                    res_high["total"] += 1
-                    if result == "findings":
-                        res_high["findings"] += 1
+                    reg_high["findings"] += 1
+        if isinstance(meta.get("needs_resilience"), (int, float)):
+            if meta["needs_resilience"] >= resilience_threshold:
+                res_high["total"] += 1
+                if result == "findings":
+                    res_high["findings"] += 1
     return {
         "decisions": total,
         "fallbacks": fallbacks,
