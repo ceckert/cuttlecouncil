@@ -91,6 +91,105 @@ class Automatic(unittest.TestCase):
         auto.refresh(self.root, None)
         return auto.project(self.root, [self.job], self.events)
 
+    def test_legacy_record_does_not_hide_other_pass_evidence(self):
+        expected = self.refresh()
+        legacy = dict(self.job, number=2)
+        del legacy["passes"]
+        self.assertTrue(expected)
+        self.assertEqual(
+            auto.project(self.root, [legacy, self.job], self.events), expected
+        )
+
+    def test_repository_comparison_shares_only_aggregate_evidence(self):
+        now = int(time.time())
+        self.job.update(
+            updated=now - 2 * 86400,
+            calls=dict(reviewer=2),
+            seconds=dict(review=30, model=50, queue=5),
+            plan=dict(depth="high", code_files=1),
+            context=dict(coverage=dict(percent=0)),
+        )
+        self.event["time"] = self.job["updated"] + 300
+        self.refresh()
+        report = evaluation.command(self.root, ["evidence"])
+        self.assertEqual(
+            dashboard.insights(self.root, [self.job], self.settings)["performance"][
+                "evidence"
+            ],
+            report,
+        )
+        self.assertNotIn("private detail", json.dumps(report))
+        self.assertNotIn(self.job["head"], json.dumps(report))
+        (row,) = report["repositories"]
+        self.assertEqual(row["repo"], "demo")
+        self.assertEqual(row["direction"], "insufficient")
+        self.assertIsNone(row["previous"]["yield_rate"])
+        self.assertEqual(row["current"]["repaired"], 1)
+        self.assertEqual(row["current"]["median"], 35)
+        self.assertEqual(row["current"]["queue_p90"], 5)
+        self.assertEqual(row["current"]["review_p90"], 30)
+        self.assertIsNone(row["current"]["ci_p90"])
+        self.assertEqual(row["current"]["covered"], 1)
+        self.assertEqual(row["current"]["calls"], 2)
+        self.assertEqual(row["current"]["caught"], 1)
+        self.assertEqual(row["current"]["missed"], 1)
+        self.event["time"] = self.job["updated"] + 86400
+        self.refresh()
+        current = evaluation.command(self.root, ["evidence"])["repositories"][0][
+            "current"
+        ]
+        self.assertEqual(current["repaired"], 0)
+        self.assertEqual(current["yield_rate"], 0)
+
+    def test_repeated_pr_counts_once_and_holdouts_stay_private(self):
+        now = int(time.time())
+        self.job.update(updated=now - 5 * 86400, calls=dict(reviewer=3))
+        self.event["time"] = self.job["updated"] + 1
+        later = dict(
+            self.job,
+            updated=now - 2 * 86400,
+            head="7" * 40,
+            passes=[dict(self.second, id="8" * 64)],
+            calls=dict(reviewer=2),
+        )
+        audits.store(self.root / "jobs", later, "later.json")
+        self.refresh()
+        (row,) = evaluation.command(self.root, ["evidence"])["repositories"]
+        self.assertEqual(row["previous"]["repaired"], 1)
+        self.assertEqual(row["current"]["prs"], 0)
+        self.assertEqual(row["current"]["repeat_calls"], 2)
+        self.assertEqual(row["current"]["repeat_repairs"], 0)
+        with patch.object(families, "held", return_value={families.family(self.job)}):
+            self.refresh()
+            (row,) = evaluation.command(self.root, ["evidence"])["repositories"]
+            self.assertEqual(row["previous"]["reviews"] + row["current"]["reviews"], 0)
+
+    def test_evidence_windows_and_direction_require_distinct_prs(self):
+        now = int(time.time()) // 3600 * 3600
+        trend = auto.Evidence(now)
+        for i in range(40):
+            age = 4 * 86400 if i < 20 else 7 * 86400
+            job = dict(self.job, number=i, updated=now - age)
+            decision = dict(self.event, time=job["updated"] + 20)
+            trend.observe(
+                job, job["passes"], {decision["id"]: decision} if i < 20 else {}
+            )
+        trend.observe(
+            dict(self.job, number=41, updated=now - 86400), self.job["passes"], {}
+        )
+        state = dict(version=1, evidence=trend.snapshot())
+        audits.store(self.root, state, auto.FILE)
+        (row,) = evaluation.command(self.root, ["evidence"])["repositories"]
+        self.assertEqual(row["direction"], "higher")
+        self.assertEqual(row["current"]["reviews"], 20)
+        self.assertEqual(row["previous"]["prs"], 20)
+        self.assertGreater(
+            row["current"]["interval"][0], row["previous"]["interval"][1]
+        )
+        state["evidence"]["repositories"]["demo"]["current"]["calls"] = "sensitive"
+        audits.store(self.root, state, auto.FILE)
+        self.assertIsNone(evaluation.command(self.root, ["evidence"]))
+
     def test_verified_silent_peer_and_exact_report_match(self):
         self.refresh()
         rows = self.refresh()
