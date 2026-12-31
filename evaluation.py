@@ -440,6 +440,10 @@ def replay(cases, cutoff):
 
 
 def command(root, args):
+    if args == ["forecasts"]:
+        import forecasts
+
+        return forecasts.report(root)
     if args == ["evidence"]:
         import autogrades
 
@@ -478,4 +482,4 @@ def command(root, args):
             and path.stat().st_size <= 8_000_000
         )
         return replay(json.loads(path.read_text()), int(args[2]))
-    raise ValueError("evaluate report [COUNT] | sample [start COUNT | queue | members | close BATCH] | seeds | replay FILE CUTOFF_UNIX_SECONDS")
+    raise ValueError("evaluate report [COUNT] | forecasts | evidence | sample [start COUNT | queue | members | close BATCH] | seeds | replay FILE CUTOFF_UNIX_SECONDS")

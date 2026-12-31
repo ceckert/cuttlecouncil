@@ -9,6 +9,7 @@ import time
 import audits
 import evaluation
 import families
+import forecasts
 import judgments as j
 import late_coverage
 
@@ -531,7 +532,14 @@ def benchmark(job, decisions):
         specialist_only=c["specialist_only"],
         specialist_verified=c["specialist_verified"],
     )
-    c.update(paired=1, all_groups=c["groups"], all_verified=c["verified"])
+    calls = job["calls"].get("reviewer") if isinstance(job.get("calls"), dict) else None
+    seconds = job["seconds"].get("review") if isinstance(job.get("seconds"), dict) else None
+    if (
+        type(calls) is int and len(runs) <= calls < 2**31
+        and type(seconds) is int and 0 < seconds <= DAY
+    ):
+        history.update(costed=1, calls=calls, seconds=seconds, costed_verified=c["verified"])
+    c.update({key: value for key, value in history.items() if key not in c})
     return c if trial else history
 
 
@@ -655,6 +663,7 @@ def refresh(root, batch):
         ci_rollout.get("start") == ci_start
         and ci_rollout.get("through", 0) >= ci_start + 4 * DAY
     )
+    study = forecasts.Study(now)
     trials = defaultdict(Counter)
     scored = set()
     rows, pins, selected, automatic = {}, {}, [], {}
@@ -667,10 +676,12 @@ def refresh(root, batch):
             age = now - job.get("updated", 0)
             sampled = job.get("head") in heads
             if sampled:
+                study.exclude(job)
                 selected.append(job)
             if not sampled and not 0 <= age < 2 * WEEK:
                 continue
             if families.family(job) in held:
+                study.exclude(job)
                 key = job["repo"], job["number"], job["head"]
                 if key not in scored and 0 <= age < 2 * WEEK:
                     sample = benchmark(job, decisions)
@@ -687,6 +698,7 @@ def refresh(root, batch):
             if ids & seen_runs:
                 continue
             seen_runs.update(ids)
+            study.observe(job, runs)
             bucket = current if age < WEEK else previous
             if 0 <= age < 2 * WEEK:
                 bucket["passes"] += len(runs)
@@ -787,6 +799,7 @@ def refresh(root, batch):
         rollout=rollout,
         ci_rollout=ci_rollout,
         trials=trials,
+        forecasts=study.snapshot(settings, trials, heads),
         pins=pins,
         evidence=trend.snapshot(),
         current=counts(current),
