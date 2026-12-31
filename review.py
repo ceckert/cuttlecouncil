@@ -1246,9 +1246,9 @@ def scoped_checks(lines):
     ):
         # Keep all other checks when a fragment exercises several topics.
         detailed = (
-            "Never assume opaque calls such as acquire or release can throw. "
-            "For an exception finding, show a reachable trigger from code, a contract "
-            "or known API semantics and trace its impact."
+            "Never assume opaque calls such as acquire or release block or fail. "
+            "Prove pool limits and reachable exceptions via code, contract or known "
+            "API semantics. Trace the concrete impact."
         )
         prompt = " ".join([*checks, detailed, _CHECK_GUARD]) + "\n"
         if len(prompt.encode()) <= 512:
@@ -1256,9 +1256,9 @@ def scoped_checks(lines):
         # A generic reminder about reachability loses the no-throw rule.
         # Shorten every selected topic instead of dropping that distinction.
         compact.append(
-            "Never assume opaque calls throw. Respect no-throw guarantees unless code "
-            "contradicts them. For exception claims show a reachable trigger from "
-            "code, contract or known API semantics."
+            "Never assume opaque calls block or fail. Prove pool limits and reachable "
+            "exceptions via code, contract or known API. "
+            "Respect no-throw guarantees unless code contradicts them."
         )
         return (
             " ".join([*compact, "Check guards. Separate coverage gaps from bugs."])

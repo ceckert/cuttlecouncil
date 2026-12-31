@@ -142,6 +142,31 @@ class ScopedChecks(unittest.TestCase):
                 self.assertIn("API", check)
                 self.assertNotIn("Busy", check)
 
+    def test_acquisition_claims_need_independent_evidence_in_both_prompt_forms(self):
+        body = "\na := pool.acquire()\nb := pool.acquire()\na.release()\nb.release()"
+        contracts = (
+            "// Hold both leases concurrently.",
+            "// A single slot pool blocks on the second acquire.",
+            "// Acquisition may throw Busy.",
+            "// The pool is unbounded and both operations always succeed.",
+        )
+        for prefix in (
+            "",
+            "// Concurrent workers retry a legacy snapshot.\n",
+            "// Concurrent workers parse rows.\n",
+        ):
+            with self.subTest(prefix=prefix):
+                checks = self.prompts(*(prefix + c + body for c in contracts))
+                for check in checks:
+                    self.assertIn("block or fail", check)
+                    self.assertIn("pool limits", check)
+                    self.assertIn("reachable exceptions", check)
+                    self.assertIn("code, contract or known API", check)
+                    self.assertNotIn("Busy", check)
+                    if prefix:
+                        self.assertIn("no-throw guarantees", check)
+                        self.assertIn("serial completion", check)
+
     def test_exception_check_is_local_and_not_a_global_filter(self):
         for source in (
             "handle.close()",
