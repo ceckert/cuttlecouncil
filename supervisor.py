@@ -2056,7 +2056,12 @@ def main():
 
         p.error("invalid reviewer configuration")
     if action in ("dashboard", "snapshot", "waybar"):
-        data = dashboard.snapshot(ROOT, config)
+        data = dashboard.snapshot(ROOT, config, priority=queue_priority, scheduler=schedule)
+        if action == "dashboard" and args.values == ["html"]:
+            import workstation
+
+            print(workstation.html(data))
+            return
         print(
             dashboard.render(data)
             if action == "dashboard"

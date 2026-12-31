@@ -8,7 +8,7 @@ final class OverrideTests: XCTestCase {
             handoff: "", retry: false, acknowledge: ack, waive: waive, number: 1)
         return Snapshot.Job(updated: updated, action: action, label: "reef #1", status: status,
             detail: "", url: URL(string: "https://example.org")!, head: String(sha.prefix(8)),
-            stage: nil, provider: nil, decision: nil, acknowledgment: closed, age: nil,
+            stage: nil, provider: nil, decision: nil, acknowledgment: closed, position: nil, forecast: nil, age: nil,
             step: nil, total: nil, started: nil)
     }
 

@@ -12,6 +12,14 @@ struct Snapshot: Decodable, Sendable {
                 let targeted, zero_hit, refocused: Int?
                 let ci_fast, ci_seconds, partial, late_full, late_partial, line_hits, line_total: Int?
 
+                var measuredShare: Double? {
+                    code == 0 ? nil : Double(available) * 100 / Double(code)
+                }
+                var initial: String {
+                    code == 0 ? "—" : "\(covered + (partial ?? 0))/\(code)"
+                }
+                var lateCount: String { code == 0 ? "—" : String(recovered) }
+                var reviewTail: String { review_p90.map { String(format: "%.0fs", $0) } ?? "—" }
                 var meanGrace: String {
                     guard let ci_seconds, timed > 0 else { return "—" }
                     return String(format: "%.1fs", Double(ci_seconds) / Double(timed))
@@ -146,6 +154,20 @@ struct Snapshot: Decodable, Sendable {
         let totals: [String: Int]
         let finding, audit, graded: [Item]
     }
+    struct Forecasts: Decodable, Sendable {
+        struct Result: Decodable, Sendable {
+            let repo, status: String
+            let routing: String?
+            let reviews, folds, paired, specialist_verified, verified: Int
+            let full, proposed, lost_verified, trials: Int
+            let baseline, mae, baseline_p90, p90: Double?
+            let per_100_calls, per_minute: Double?
+            let costed: Int?
+        }
+        let updated: Int
+        let repositories: [Result]
+    }
+    let forecasts: Forecasts?
     let performance: Performance?
     let learning: Learning?
     struct Health: Decodable, Sendable {
@@ -170,6 +192,8 @@ struct Snapshot: Decodable, Sendable {
         let label, status, detail: String
         let url: URL
         let head, stage, provider, decision, acknowledgment: String?
+        let position: Int?
+        let forecast: String?
         let age, step, total: Int?
         let started: Double?
         var identity: String { label + (head ?? "") }
@@ -397,6 +421,13 @@ private struct JobCard: View {
                         Text("Pass \(step)/\(total)").monospacedDigit().foregroundStyle(.secondary)
                     }
                 }.font(.caption)
+                if let position = job.position {
+                    Text("Projected queue position · \(position)").font(.caption).foregroundStyle(.secondary)
+                }
+                if let forecast = job.forecast {
+                    Label(forecast, systemImage: "timer").font(.caption)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
                 if !compact && !job.detail.isEmpty {
                     Text(job.detail).font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -866,6 +897,117 @@ private struct AboutPanel: View {
                 }
             }
         }.font(.caption).controlSize(.small).padding(.vertical, 4)
+    }
+}
+
+/// A compact cross-repository view before the full per-repository ledger.
+struct WorkstationView: View {
+    let data: Snapshot
+    @State private var metric = "speed"
+
+    private func comparison(_ label: String, _ left: Double?, _ right: Double?, unit: String = "s") -> some View {
+        let maximum = unit == "%" ? 100 : max(1, left ?? 0, right ?? 0)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(label).foregroundStyle(.secondary)
+            ForEach(0..<2, id: \.self) { i in
+                let value = i == 0 ? left : right
+                let caption = metric == "estimate" ? (i == 0 ? "Baseline" : "Candidate") : (i == 0 ? "Before" : "After")
+                HStack {
+                    Text(caption).frame(width: 62, alignment: .leading)
+                    GeometryReader { geo in
+                        Capsule().fill(.secondary.opacity(0.12))
+                        if let value {
+                            Capsule().fill(i == 0 ? Color.secondary : Color.teal)
+                                .frame(width: geo.size.width * (value / maximum))
+                        }
+                    }.frame(height: 7).accessibilityHidden(true)
+                    Text(value.map { String(format: "%.1f", $0) + unit } ?? "—")
+                        .frame(minWidth: 52, alignment: .trailing)
+                }.accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder private func forecast(_ row: Snapshot.Forecasts.Result) -> some View {
+        HStack {
+            Text(row.repo).fontWeight(.semibold)
+            Spacer()
+            Text(row.status.capitalized).foregroundStyle(.secondary)
+        }
+        comparison("Mean absolute error · \(row.reviews) reviews · \(row.folds) days", row.baseline, row.mae)
+        if let old = row.baseline_p90, let new = row.p90 {
+            Text("P90 error  \(Int(old.rounded()))s → \(Int(new.rounded()))s")
+        }
+        if row.verified > 0 {
+            Text("Specialists alone found \(row.specialist_verified)/\(row.verified) verified findings across \(row.paired) paired repeats.")
+        }
+        if let calls = row.per_100_calls, let minute = row.per_minute, let n = row.costed {
+            Text(String(format: "%.1f verified per 100 calls · %.2f per review minute · %d paired reviews", calls, minute, n))
+        }
+        if let routing = row.routing {
+            Text("Specialist reduction · " + (routing == "insufficient" ? "insufficient evidence" : routing))
+                .foregroundStyle(.secondary)
+        }
+        if row.trials > 0 {
+            Text("Shadow · \(row.trials) trials · \(row.full) → \(row.proposed) passes · \(row.lost_verified) verified findings at risk")
+                .foregroundStyle(row.lost_verified > 0 ? Color.orange : .secondary)
+        }
+    }
+
+    @ViewBuilder private func timing(_ repo: Snapshot.Performance.Evidence.Repository) -> some View {
+        let a = repo.previous
+        let b = repo.current
+        HStack {
+            Text(repo.repo).fontWeight(.semibold)
+            Spacer()
+            Text("\(a.reviews) → \(b.reviews) reviews").foregroundStyle(.secondary)
+        }
+        if metric == "speed" {
+            comparison("Median turnaround", a.median, b.median)
+            Text("CI mean  \(a.meanGrace) → \(b.meanGrace)   ·   Review p90  \(a.reviewTail) → \(b.reviewTail)")
+        } else {
+            comparison("Code reviews with line data", a.measuredShare, b.measuredShare, unit: "%")
+            Text("At review  \(a.initial) → \(b.initial)   ·   Late  \(a.lateCount) → \(b.lateCount)")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Across repositories", systemImage: "rectangle.3.group").font(.headline)
+            Picker("Metric", selection: $metric) {
+                Text("Speed").tag("speed")
+                Text("Coverage").tag("coverage")
+                Text("Validation").tag("estimate")
+            }.pickerStyle(.segmented).labelsHidden()
+            if metric == "estimate" {
+                if let study = data.forecasts {
+                    Text("Review duration · offline replay · lower error is better. Routing stays unchanged.")
+                        .foregroundStyle(.secondary)
+                    ForEach(study.repositories, id: \.repo) { result in
+                        Divider()
+                        forecast(result)
+                    }
+                    Text("Updated \(Date(timeIntervalSince1970: Double(study.updated)).formatted(date: .abbreviated, time: .shortened))")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Waiting for fresh validation results.")
+                }
+            } else if let change = data.performance?.evidence?.ci_rollout {
+                Text("CI rollout · 72h before · \(min(72, (change.through - change.start) / 3600)) of 72h after")
+                    .foregroundStyle(.secondary)
+                ForEach(change.repositories, id: \.repo) { repo in
+                    Divider()
+                    timing(repo)
+                }
+                Text(metric == "speed" ? "Scales vary by repository. Review mix can change." :
+                        "Includes partial line data. Late reports arrived after review.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Waiting for CI rollout evidence.")
+            }
+        }
+        .font(.caption).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        .padding(12).background(.teal.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -1410,6 +1552,7 @@ struct Panel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if tab == "performance" {
+                            WorkstationView(data: data)
                             if let stats = data.performance {
                                 if let evidence = stats.evidence {
                                     EvidenceView(evidence: evidence)
