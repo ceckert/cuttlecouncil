@@ -34,6 +34,7 @@ RUNTIME = (
     "context_index.py",
     "late_coverage.py",
     "services.py",
+    "workstation.py",
     "system_one.py",
     "dashboard.py",
     "judgments.py",

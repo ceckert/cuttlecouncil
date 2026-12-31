@@ -9,6 +9,7 @@ import time
 
 from publish import pass_summary
 from review import WORKER_BYTE_ERROR, WORKER_FRAGMENT_ERROR, sensitive_document
+import workstation
 
 
 def read(path):
@@ -646,7 +647,7 @@ def delivery_row(job, slug, now):
     )
 
 
-def snapshot(root, config):
+def snapshot(root, config, *, priority=None, scheduler=None):
     now = time.time()
     health = read(root / "health.json")
     signals = read(root / "quota.json")
@@ -656,6 +657,8 @@ def snapshot(root, config):
     )
     recent = []
     work = []
+    candidates = {}
+    validation = workstation.forecasts_for(root, config)
     history = []
     overrides = []
     sample = []
@@ -691,7 +694,6 @@ def snapshot(root, config):
             bucket.append(delivery_row(job, slug, now))
         if status in ("baseline", "superseded"):
             continue
-        active += status in ("queued", "running", "pending-post", "waiting")
         ack = None
         if slug:
             if job.get("head") in heads_in_sample:
@@ -708,6 +710,7 @@ def snapshot(root, config):
                 continue
             key = (job["repo"], job["number"])
             live = phase(job) is not None
+            active += live
             known = heads.get(job["repo"])
             # Old snapshots lack head IDs. Preserve existing hold visibility
             # until discovery runs, without resurfacing every historical error.
@@ -752,6 +755,20 @@ def snapshot(root, config):
                 if ack in ("local", "waived"):
                     overrides.append(row)
                 if live:
+                    workstation.attach_estimate(row, job, validation)
+                    if (
+                        priority
+                        and status != "running"
+                        and job.get("kind") == "review"
+                        and job.get("retry_after", 0) <= now
+                        and not job.get("retry_pending")
+                        and not job.get("restart_pending")
+                        and known
+                        and current
+                        and type(health.get("eligible", {}).get(job["repo"])) is int
+                    ):
+                        hint = health.get("priorities", {}).get(path.name, {})
+                        candidates[path] = (priority(job, hint, now), row)
                     work.append(row)
                 elif failed_job and not ack:
                     blocked.append(row)
@@ -797,9 +814,7 @@ def snapshot(root, config):
                     url=f"https://github.com/{slug}/pull/{job['number']}",
                 )
             )
-    work.sort(
-        key=lambda row: (row["status"] != "running", row["updated"], row["label"])
-    )
+    workstation.rank(work, candidates, scheduler)
     paused = (root / "paused").exists()
     poll = health.get("time", 0)
     failed = sum(type(v) is not int for v in health.get("eligible", {}).values())
@@ -844,6 +859,7 @@ def snapshot(root, config):
         rows=rows,
         recent=recent,
         jobs=work,
+        forecasts=validation,
         holds=holds,
         blocked=blocked,
         deliveries=deliveries,
@@ -856,9 +872,10 @@ def snapshot(root, config):
 
 def render(data):
     lines = [
-        f"CuttleCouncil · {data['status']} · {data['active']} pending",
+        f"CuttleCouncil · {data['status']} · {workstation.count(data)}",
         data["subtitle"],
         data["poll"],
+        *workstation.queue_lines(data),
         "",
         data["quota_age"],
     ]
@@ -889,7 +906,8 @@ def render(data):
         lines.append(f"Delivery unconfirmed in the last day · {len(deliveries)}")
         lines.extend(f"{j['label']}  {j['head']}  {j['detail']}" for j in deliveries)
         lines.append("")
-    lines.extend(f"{j['label']}  {j['status']}  {j['detail']}" for j in data["recent"])
+    lines.extend(f"{j['label']}  {j['status']}  {j['detail']}" for j in data["recent"]
+                 if j["status"] not in ("queued", "running", "pending-post", "waiting"))
     if stats := data.get("performance"):
         lines.extend(
             [
@@ -923,6 +941,7 @@ def render(data):
             f"Grades · {counts['finding']} findings · {counts['audit']} audits pending · "
             f"{counts['graded']} decisions"
         )
+    lines.extend(workstation.text(data))
     return "\n".join(lines).strip()
 
 

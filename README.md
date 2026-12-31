@@ -103,6 +103,8 @@ If an extra reviewer was unavailable, GitHub reviews and desktop summaries show 
 
 ## At a glance
 
+[Compare speed, coverage and offline forecasts](docs/workstation.md) across repositories in the Mac app, terminal, Waybar or a private HTML snapshot.
+
 The [field guide](docs/field-guide.md) walks through slow, partial and blocked reviews.
 
 The optional **macOS menu bar app** and **Omarchy Waybar module** share the same local snapshot as the terminal. See quota windows, reset times, cooldowns, active jobs and recent PRs. Each provider shows its last successful review, latest call duration, failure streak and earliest recheck when known. The Mac app links to PRs and offers pause, resume and quota refresh. [Install a companion](docs/setup.md#desktop-companions).
