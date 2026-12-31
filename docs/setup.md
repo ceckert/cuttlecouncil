@@ -37,6 +37,12 @@ gh auth status
 
 For HTTPS clones, `gh auth setup-git` can configure Git’s credential helper. For SSH clones, make sure your login session’s SSH agent can read the repository without prompting. When commits are missing, CC passes the timer’s current `SSH_AUTH_SOCK` to Git for a matching GitHub SSH origin. It never stores the socket path. A working terminal and a background timer can have different environments. If the timer has no agent, Git can still use its normal noninteractive configuration or already-fetched commits.
 
+### Windows and WSL2
+
+The offline demo runs in a Windows terminal with `python -IB demo.py`. The supervisor uses POSIX file locking, process groups and a shell launcher. Run it inside a WSL2 Linux distribution. Use its Linux Python, CLIs and logins, with the project and CC state in the Linux home directory. The setup steps below run in the Linux shell. Do not register a second copy of the same repository on another active workstation.
+
+To check timer support, run `systemctl --user show --property=Version` inside the distribution. If there is no user manager, skip `service` and use the manual or scheduled tick below. WSL must be running for reviews to progress.
+
 ## 2. Sign in to the providers you want
 
 Use each vendor’s official install and subscription login. Check the plan, model availability, code-sharing policy and overage controls first. See [privacy and billing](../SECURITY.md).
@@ -55,17 +61,31 @@ Run sign-in yourself. Keep tokens and provider configuration out of Git and issu
 git clone https://github.com/ceckert/cuttlecouncil.git
 cd cuttlecouncil
 python3 -IB -m unittest discover
+python3 -I supervisor.py preflight codex claude agy
 python3 -I supervisor.py setup ~/src/my-app ~/src/my-api
 export PATH="$HOME/.local/bin:$PATH"
 cuttlecouncil providers codex claude agy
-cuttlecouncil doctor
+cuttlecouncil doctor --strict
 cuttlecouncil quota
 cuttlecouncil status
 ~~~
 
 Replace the two example paths with your clones. One path is enough. Add `~/.local/bin` to your shell PATH for future terminals. The installer reads each `origin`, copies the runtime to `~/.local/share/pr-supervisor` and captures the login shell’s CLI directories. Existing settings and job records survive setup. Use canonical owner and repo casing. HTTPS, SSH and `git@github.com:owner/name.git` are supported. Each short repository name must be unique.
 
+Choose only installed providers for both `preflight` and `providers`. Before setup, `python3 -I supervisor.py preflight claude` checks Git, GitHub CLI, Gitleaks and Claude against the launcher's absolute search path. It exits 1 for missing tools without executing them, writing settings or contacting a service. With no names it uses your selected providers, defaulting to Codex. The check covers executable discovery only. Verify tool versions and GitHub authentication separately.
+
 Fresh installs select Codex only and keep posting off. `providers` replaces the pool. Use `cuttlecouncil providers claude` for Opus only. `doctor` reports all adapters, including unselected ones. `quota` checks only selected providers. Neither submits a review.
+
+`doctor --strict` runs login status checks only for selected providers. It exits 1 for missing required tools or an unconfirmed selected login. Plain `doctor` remains advisory. Neither command establishes quota availability.
+
+If a new tool works in your shell but CC reports it missing, the launcher may still have the PATH saved at setup. Run the following in your normal login shell after your tools are on an absolute PATH. Using the installed supervisor preserves the current runtime, registered clones and provider selection.
+
+~~~sh
+python3 -I ~/.local/share/pr-supervisor/supervisor.py preflight
+python3 -I ~/.local/share/pr-supervisor/supervisor.py setup
+~/.local/bin/cuttlecouncil preflight
+~/.local/bin/cuttlecouncil doctor --strict
+~~~
 
 ## 4. Test with a PR
 
@@ -100,6 +120,10 @@ Expect `clear` or `findings`. A second `tick` on the same revision should leave 
 cuttlecouncil service
 cuttlecouncil status
 ~~~
+
+On non-systemd Linux, or WSL2 without a running systemd user manager, skip `service`. Once ready to start reviews, run `~/.local/bin/cuttlecouncil tick` manually or schedule it with a single user-level scheduler while the session is available. A tick can use provider quota and publish if configured. Avoid running another timer in parallel.
+
+The Linux installer probes the user manager and checks both unit files for naming conflicts before writing. If installation fails, it attempts to restore previous unit contents and timer state. Check `systemctl --user status cuttlecouncil.timer` before retrying.
 
 On macOS this registers a per-login LaunchAgent. On Linux it enables a systemd user timer. The first run can start immediately. Sleep and logout can delay work. When upgrading from the two-minute timer, wait for active reviews to finish before running `cuttlecouncil service` again. On Linux also run `systemctl --user restart cuttlecouncil.timer` to apply the new schedule. Polling needs no inbound webhook or Git hook.
 
