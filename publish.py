@@ -610,6 +610,49 @@ def _omitted_subject(detail, fields, receiver):
     return None
 
 
+def _structured_omission(detail, fields, receiver):
+    """Match the same explicit input, missing check and dropped receiver."""
+    parts = semantics(detail)
+    if not parts["trigger"]:
+        return None
+    trigger, expected, cause, effect = map(_words, parts.values())
+    flag = _single_flag(_words(detail), fields)
+    if not flag:
+        return None
+    name = re.escape(_words(flag))
+    assignment = r"(?:\s+(?:is |set to |is set to )?|\s*={1,2}\s*)"
+    raw_trigger = parts["trigger"].replace(chr(96), "").lower()
+    # Keep identifier boundaries here, so two compound fields with the
+    # same suffix cannot masquerade as the same false input.
+    negative = re.search(r"\b(\w+)" + assignment + r"false\b", raw_trigger)
+    if (
+        not negative
+        or sorted(re.findall(r"\b(?:true|false)\b", trigger)) != ["false", "true"]
+        or "!" in raw_trigger
+        or not re.search(
+            r"\b" + re.escape(flag.lower()) + assignment + r"true\b", raw_trigger
+        )
+        or not re.search(r"\breturn true\b", expected)
+        or not re.search(r"\bignores? (?:\w+ )?" + name + r"\b", cause)
+        or re.search(
+            r"\b(?:not|never|without|no|or|panic|crash|race|nil|doesn t)\b",
+            trigger + " " + cause,
+        )
+        or re.search(r"\b(?:not|never|false)\b", expected)
+        or re.search(r"\btrue\b", cause)
+    ):
+        return None
+    subject = name + " " + re.escape(_words(receiver)) + r"s?"
+    condition = r"(?: that (?:are|is) not " + re.escape(negative[1]) + r")?"
+    if re.match(
+        rf"(?:an? |the )?{subject}{condition} (?:is|are) "
+        r"(?:treated as open and |silently )?(?:excluded|omitted|skipped|hidden)\b",
+        effect,
+    ):
+        return flag, negative[1]
+    return None
+
+
 def consolidate(findings, links, verified):
     """Group one-to-one caller/definition matches without touching pass evidence."""
     targets = {}
@@ -618,10 +661,14 @@ def consolidate(findings, links, verified):
             continue
         flag = _missed_flag(findings[anchor]["detail"], fields)
         caller = findings[site]["detail"]
-        if flag and (
-            flag == _missed_flag(caller, fields)
-            or flag == _omitted_subject(caller, fields, receiver)
-        ):
+        omission = _structured_omission(findings[anchor]["detail"], fields, receiver)
+        if (
+            flag
+            and (
+                flag == _missed_flag(caller, fields)
+                or flag == _omitted_subject(caller, fields, receiver)
+            )
+        ) or (omission and omission == _structured_omission(caller, fields, receiver)):
             targets.setdefault(anchor, []).append(site)
     result = findings.copy()
     for anchor, sites in targets.items():
@@ -1230,6 +1277,91 @@ def _overlap(left, right, distance):
     )
 
 
+def _corroborated_pair(item, left, peer, right, distance, fixes):
+    """Presentation only. Confirm a shared remedy and independently shared harm."""
+    triggers, duties, causes, effects = [
+        a & b for a, b in zip(left.fields, right.fields)
+    ]
+    advice = [
+        {w for w in _words(fix).split() if len(w) >= 3} - _COMMON for fix in fixes
+    ]
+    if len(advice[0] & advice[1]) < 3 or not effects:
+        return None
+    if (
+        left.directions
+        and right.directions
+        and left.directions.isdisjoint(right.directions)
+    ):
+        return None
+    if any(
+        re.search(r"\b(?:not|never) (?:only|before|after)\b", c.mechanism)
+        for c in (left, right)
+    ):
+        return None
+    if left.qualifiers != right.qualifiers:
+        # A missing two-word condition can be stated with "without" or "no".
+        if distance or {frozenset(c.qualifiers) for c in (left, right)} != {
+            frozenset({"without"}),
+            frozenset({"no"}),
+        }:
+            return None
+        absent = [
+            re.findall(r"\b(?:without|no) (?:an? )?(\w+ \w+)\b", _words(c.trigger))
+            for c in (left, right)
+        ]
+        if (
+            len(absent[0]) == 1
+            and absent[0] == absent[1]
+            and len(triggers) >= 4
+            and len(duties) >= 2
+            and len(causes) >= 2
+            and all(
+                not re.search(r"\b(?:not|never)\b", c.mechanism) for c in (left, right)
+            )
+        ):
+            return "Possible overlap"
+        return None
+    if distance:
+        # A reviewer explicitly connects two operations on different lines.
+        # Require agreement on which side of the operation tracking occurs.
+        if (
+            len(triggers) >= 3
+            and len(duties) >= 3
+            and len(effects) >= 3
+            and all(re.search(r"\bbefore\b", fix.lower()) for fix in fixes)
+            and any(
+                re.search(rf"\bline {other['line']}\b", c.mechanism)
+                for c, other in ((left, peer), (right, item))
+            )
+        ):
+            steps = [
+                re.findall(
+                    r"\bonly after (?:the )?(\w+ call returns without error)\b",
+                    c.mechanism,
+                )
+                for c in (left, right)
+            ]
+            if len(steps[0]) == 1 and steps[0] == steps[1]:
+                return "Linked findings"
+        return None
+    # One reviewer leads with the omitted test input, the other with the
+    # surrounding test. Require the same boundary and regression in both.
+    if (
+        {"partial", "regression"} <= effects
+        and {"below", "above"} & left.words & right.words
+        and triggers & effects & causes
+        and "test" in causes
+        and len(causes) >= 4
+        and all(
+            re.search(r"\bonly\b", c.mechanism)
+            and not re.search(r"\b(?:not|never)\b", c.mechanism)
+            for c in (left, right)
+        )
+    ):
+        return "Possible overlap"
+    return None
+
+
 def _relationship(item, left, peer, right, distance):
     """Shared remedies never imply equivalent defects."""
     fixes = [row["detail"].split(". Fix ")[1] for row in (item, peer)]
@@ -1264,6 +1396,8 @@ def _relationship(item, left, peer, right, distance):
             ):
                 return None
         return "Shared remedy"
+    if label := _corroborated_pair(item, left, peer, right, distance, fixes):
+        return label
     if _overlap(left, right, distance):
         return "Possible overlap"
     # Otherwise require identical, substantive advice naming a shared

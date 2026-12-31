@@ -172,6 +172,46 @@ class Consolidation(unittest.TestCase):
                     [dict(self.helper, related=self.caller)],
                 )
 
+    def test_structured_omitted_input_with_no_explicit_return_value(self):
+        self.caller.update(
+            severity="P1",
+            detail=(
+                "When Show runs with completed set to false and handedOff set to true. "
+                "Expected Show to return true. Instead Done only checks Completed and ignores t.HandedOff. "
+                "Impact handed-off tasks are silently excluded from the list. Fix include HandedOff."
+            ),
+        )
+        self.helper["detail"] = (
+            "When a task has Completed false and HandedOff true. "
+            "Expected Done to return true for delegated work. "
+            "Instead it only evaluates Completed and ignores HandedOff. "
+            "Impact handed-off tasks are omitted. Fix update the predicate."
+        )
+        for reverse in (False, True):
+            job = self.review(reverse=reverse)[1]
+            self.assertEqual(job["findings"], [dict(self.caller, related=self.helper)])
+            self.assertEqual(len(job["defects"][0]["observations"]), 2)
+        original = self.caller["detail"]
+        for phrase, replacement in (
+            ("handedOff set to true", "handedOff set to false"),
+            ("handedOff set to true", "handedOff != true"),
+            ("handedOff set to true", "notHandedOff set to true"),
+            ("handedOff set to true", "handedOff set to true and Archived true"),
+            ("completed set to false", "completed set to true"),
+            ("completed set to false", "published set to false"),
+            ("completed set to false", "notCompleted set to false"),
+            ("return true", "return false"),
+            ("return true", "never return true"),
+            ("ignores t.HandedOff", "checks t.HandedOff"),
+            ("ignores t.HandedOff", "never ignores t.HandedOff"),
+            ("ignores t.HandedOff", "returns true and ignores t.HandedOff"),
+            ("silently excluded", "not excluded"),
+            ("excluded", "included"),
+        ):
+            with self.subTest(replacement=replacement):
+                self.caller["detail"] = original.replace(phrase, replacement)
+                self.assertEqual(len(self.review()[1]["findings"]), 2)
+
     def test_no_guess_from_ambiguous_effects(self):
         for text in (
             "A handed-off task is not incorrectly left out of the work queue.",
