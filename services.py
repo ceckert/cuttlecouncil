@@ -5,6 +5,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import tempfile
 
 import review as r
 
@@ -70,16 +71,92 @@ def install(root):
         ).returncode:
             subprocess.run(["launchctl", "bootstrap", domain, str(path)], check=True)
     elif sys.platform.startswith("linux"):
-        directory = Path.home() / ".config/systemd/user"
-        directory.mkdir(parents=True, exist_ok=True)
-        for ext, text in units(LAUNCHER).items():
-            path = directory / f"{UNIT}.{ext}"
-            if path.exists() and "CuttleCouncil" not in path.read_text():
-                raise r.Failure("systemd unit name conflict")
-            path.write_text(text)
-        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(
-            ["systemctl", "--user", "enable", "--now", UNIT + ".timer"], check=True
-        )
+        install_linux()
     else:
         raise r.Failure("schedule 'cuttlecouncil tick' with a user timer on this OS")
+
+
+def write_unit(path, data):
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def install_linux():
+    command = ["systemctl", "--user"]
+    timer = UNIT + ".timer"
+    try:
+        subprocess.run(
+            [*command, "show", "--property=Version"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        enabled, active = (
+            subprocess.run(
+                [*command, status, "--quiet", timer], capture_output=True, timeout=10
+            ).returncode
+            == 0
+            for status in ("is-enabled", "is-active")
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise r.Failure(
+            "systemd user manager unavailable. Check systemctl --user status "
+            "or schedule 'cuttlecouncil tick' yourself."
+        ) from error
+
+    directory = Path.home() / ".config/systemd/user"
+    files = {
+        directory / f"{UNIT}.{ext}": text.encode()
+        for ext, text in units(LAUNCHER).items()
+    }
+    original = {}
+    for path in files:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise r.Failure("systemd unit name conflict")
+        original[path] = path.read_bytes() if path.exists() else None
+        if original[path] is not None and b"CuttleCouncil" not in original[path]:
+            raise r.Failure("systemd unit name conflict")
+
+    directory.mkdir(parents=True, exist_ok=True)
+    written = []
+    activating = False
+    try:
+        for path, content in files.items():
+            write_unit(path, content)
+            written.append(path)
+        subprocess.run([*command, "daemon-reload"], check=True)
+        activating = True
+        subprocess.run([*command, "enable", "--now", timer], check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        # Undo only transitions requested here. An existing timer may be running.
+        rollback = []
+        if activating:
+            if not active:
+                rollback.append(["stop", timer])
+            if not enabled:
+                rollback.append(["disable", timer])
+        failed = False
+        for args in rollback:
+            try:
+                subprocess.run(command + args, check=True)
+            except (OSError, subprocess.SubprocessError):
+                failed = True
+        for path in written:
+            try:
+                if original[path] is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    write_unit(path, original[path])
+            except OSError:
+                failed = True
+        try:
+            subprocess.run([*command, "daemon-reload"], check=True)
+        except (OSError, subprocess.SubprocessError):
+            failed = True
+        detail = " Verify unit files and timer state before retrying." if failed else ""
+        raise r.Failure("systemd user timer installation failed." + detail) from error

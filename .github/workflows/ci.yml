@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest]
-        python: ['3.12', '3.14']
+        python: ['3.12', '3.14', '3.15']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -63,3 +63,16 @@ jobs:
               Path('cuttlecouncil.' + suffix).write_text(data)
           PY
           systemd-analyze verify cuttlecouncil.service cuttlecouncil.timer
+
+  windows-demo:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+      - name: Exercise the offline planner without a supervisor
+        run: python -IB -m unittest discover -p test_demo.py -v

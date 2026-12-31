@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Single-user PR supervisor. Invoked by a timer, never listens on a socket."""
 
+import sys
+
+if __name__ == "__main__" and sys.platform == "win32":
+    sys.exit("Run the supervisor inside WSL2 with Linux tools. For a local demo use python -IB demo.py.")
+
 import argparse
 import contextlib
 import concurrent.futures as futures
@@ -14,7 +19,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -1462,6 +1466,65 @@ def run_batch(paths, config, latest):
                     accepting = False
 
 
+TOOLS = ("git", "gh", "gitleaks")
+
+
+def launcher_path():
+    """Keep absolute tool directories, preserving login shell precedence."""
+    dirs = list(
+        dict.fromkeys(
+            d.rstrip("/") or "/" for d in os.get_exec_path() if os.path.isabs(d)
+        )
+    )
+    search = os.pathsep.join(dirs)
+    tools = (*TOOLS, *r.PROVIDERS, "node", "systemctl")
+    keep = {
+        os.path.dirname(path)
+        for name in tools
+        if (path := shutil.which(name, path=search))
+    }
+    return os.pathsep.join(
+        dict.fromkeys(
+            [d for d in dirs if d in keep] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        )
+    )
+
+
+def dependencies(providers, path):
+    selected = dict.fromkeys(p.partition(":")[0] for p in providers)
+    return {name: shutil.which(name, path=path) for name in (*TOOLS, *selected)}
+
+
+def diagnostics(providers, *, offline=False, strict=False):
+    tools = dependencies(
+        providers, launcher_path() if offline else os.environ.get("PATH", "")
+    )
+    ready = all(tools.values())
+    for name, path in tools.items():
+        print(name, path or "missing")
+    if not ready:
+        print(
+            "Install missing tools in an absolute directory on PATH. To refresh an existing"
+            " launcher from the login shell, run python3 -I ~/.local/share/pr-supervisor/supervisor.py setup."
+        )
+    if not offline:
+        with tempfile.TemporaryDirectory() as tmp:
+            for provider in r.PROVIDERS:
+                if strict and provider not in tools:
+                    continue
+                detected = (not strict or bool(tools[provider])) and r.auth(
+                    provider, tmp
+                )
+                print(provider, "login detected" if detected else "unconfirmed")
+                if provider in tools and not detected:
+                    print(
+                        "Verify the selected subscription login with the provider CLI."
+                    )
+                    ready = False
+    if not ready and (offline or strict):
+        raise SystemExit(1)
+
+
 def setup(paths):
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     (ROOT / "jobs").mkdir(mode=0o700, exist_ok=True)
@@ -1498,36 +1561,17 @@ def setup(paths):
             shutil.copyfile(src, staging)
             staging.replace(ROOT / file)
     save(CONFIG, config)
-    dirs = [
-        str(Path(p).parent)
-        for name in (
-            "git",
-            "node",
-            "gh",
-            "codex",
-            "claude",
-            "agy",
-            "gitleaks",
-        )
-        if (p := shutil.which(name))
-    ]
-    # Preserve the login shell's precedence when more than one CLI is installed.
-    search = os.pathsep.join(
-        dict.fromkeys(
-            [
-                d
-                for d in os.environ["PATH"].split(os.pathsep)
-                if d in dirs and os.path.isabs(d)
-            ]
-            + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        )
-    )
+    search = launcher_path()
     args = [sys.executable, "-I", str(ROOT / "supervisor.py")]
     launcher.write_text(
         f'#!/bin/sh\n# CuttleCouncil\nexport PATH={shlex.quote(search)}\nexec {shlex.join(args)} "$@"\n'
     )
     launcher.chmod(0o700)
     print(launcher, CONFIG)
+    missing = [k for k, v in dependencies(config["providers"], search).items() if not v]
+    if missing:
+        print("Setup saved. Missing:", ", ".join(missing))
+        print("Select your providers, install missing tools, then check cuttlecouncil preflight.")
 
 
 def matches_revision(pr, slug, author, number, sha):
@@ -1900,11 +1944,12 @@ def verify_retry(config, path, job, *, large=False):
 
 def main():
     os.umask(0o077)
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument(
         "action",
         choices=[
             "setup",
+            "preflight",
             "version",
             "policy",
             "update-check",
@@ -1948,8 +1993,17 @@ def main():
         ],
     )
     p.add_argument("values", nargs="*")
+    p.add_argument("--strict", action="store_true", help="fail doctor for missing selected tools or unconfirmed provider logins")
     args = p.parse_args()
     action = args.action
+    if args.strict and action != "doctor":
+        p.error("--strict applies only to doctor")
+    if action == "preflight":
+        providers = args.values or (load(CONFIG)["providers"] if CONFIG.exists() else ["codex"])
+        if not providers or not all(r.valid_provider(x) for x in providers):
+            p.error("preflight [codex] [claude] [agy]")
+        diagnostics(providers, offline=True)
+        return
     if action == "evaluate":
         import evaluation
 
@@ -1980,7 +2034,7 @@ def main():
             setup(args.values)
         return
     if not CONFIG.exists():
-        p.error("first run python3 -I supervisor.py setup PATH_TO_CLONE")
+        p.error("check python3 -I supervisor.py preflight then run python3 -I supervisor.py setup PATH_TO_CLONE")
     config = load(CONFIG)
     if not all(
         SLUG.fullmatch(config.get("slugs", {}).get(name, ""))
@@ -2151,14 +2205,9 @@ def main():
                     time.ctime(sig["until"]) if "until" in sig else "",
                 )
     elif action == "doctor":
-        with tempfile.TemporaryDirectory() as tmp:
-            for provider in r.PROVIDERS:
-                print(
-                    provider,
-                    "login detected" if r.auth(provider, tmp) else "unconfirmed",
-                )
-        for tool in ("gh", "git", "gitleaks"):
-            print(tool, shutil.which(tool) or "missing")
+        if args.values:
+            p.error("doctor [--strict]")
+        diagnostics(config["providers"], strict=args.strict)
     elif action == "providers":
         if not args.values or not all(r.valid_provider(x) for x in args.values):
             p.error("choose codex, claude, agy or a list of those providers")

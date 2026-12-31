@@ -21,7 +21,7 @@ A typo might get one pass. A refund change with thin test coverage might get thr
 
 ## Offline demo
 
-Try the real planner with synthetic PRs. All you need after cloning is Python 3.12+. The demo runs without a GitHub login, model CLI or background service.
+Try the real planner with synthetic PRs. All you need after cloning is Python 3.12+. The demo runs without a GitHub login, model CLI or background service. Windows users can run `python -IB demo.py` in PowerShell. For the supervisor use [Linux inside WSL2](docs/setup.md#windows-and-wsl2).
 
 ~~~sh
 git clone https://github.com/ceckert/cuttlecouncil.git
@@ -71,10 +71,11 @@ From the demo checkout, install GitHub CLI, Gitleaks and a supported model CLI. 
 Replace the path and PR number with your own trusted clone and open PR. The preview reads GitHub metadata and local commits without invoking a model.
 
 ~~~sh
+python3 -I supervisor.py preflight codex  # offline, select the CLIs you plan to use
 python3 -I supervisor.py setup ~/src/my-app
 export PATH="$HOME/.local/bin:$PATH"
 cuttlecouncil providers codex       # or claude, agy, or a space-separated mix
-cuttlecouncil doctor
+cuttlecouncil doctor --strict
 cuttlecouncil quota
 cuttlecouncil plan my-app 42       # use your open PR number, no model call
 ~~~

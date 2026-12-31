@@ -1,5 +1,6 @@
 """Exercise the public first-run commands in an empty, isolated home."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,11 +12,14 @@ class OfflineDemo(unittest.TestCase):
     def run_demo(self, *args):
         script = Path(__file__).resolve().with_name("demo.py")
         with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PATH": ""}
+            if sys.platform == "win32":
+                env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
             result = subprocess.run(
-                [sys.executable, "-IB", str(script), *args],
-                env={"HOME": home, "PATH": ""},
+                [sys.executable, "-IB", "-X", "utf8", str(script), *args],
+                env=env,
                 cwd=home,
-                text=True,
+                encoding="utf-8",
                 capture_output=True,
                 timeout=15,
             )
