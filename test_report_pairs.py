@@ -768,6 +768,91 @@ class ReportPairs(unittest.TestCase):
                 len(publish.receipt_groups(job, [], job["findings"])[1]), 3
             )
 
+    def test_same_line_missing_condition_and_partial_test_paraphrases(self):
+        missing = (
+            "When a room without a booking calendar reaches the reservation limit. "
+            "Expected no further reservation date. Instead the early return preserves the booking time. "
+            "Impact guests see an impossible future reservation. Fix clear the reservation date at the limit.",
+            "When a room has no booking calendar and reaches its reservation limit. "
+            "Expected a nil reservation date. Instead the early return forwards the room time unchanged. "
+            "Impact a stale reservation is displayed. Fix clear the reservation date once at the limit.",
+        )
+        gap = (
+            "When a renewal remains below the ceiling after a partial increase. "
+            "Expected the next credit step. Instead the renewal test exercises only the full ceiling. "
+            "Impact regressions in partial renewal can pass. Fix add an intermediate renewal test for the next credit step.",
+            "When testing renewal with scheduled credits. "
+            "Expected a case below the ceiling. Instead the renewal test only covers the full ceiling and leaves the partial step untested. "
+            "Impact partial renewal regressions escape. Fix add a test for intermediate renewal with the next credit step.",
+        )
+        for pair, bad in (
+            (
+                missing,
+                (
+                    ("no booking calendar", "no booking request"),
+                    ("no booking", "a booking"),
+                ),
+            ),
+            (
+                gap,
+                (
+                    ("partial renewal regressions", "unrelated failures"),
+                    ("only covers", "never covers"),
+                ),
+            ),
+        ):
+            a, b = dict(self.first, detail=pair[0]), dict(self.other, detail=pair[1])
+            for order in ((a, b), (b, a)):
+                job = self.make(*order)
+                _, rows = publish.receipt_groups(job, [], job["findings"])
+                self.assertEqual(rows, [dict(a, overlap=b)])
+            for source, edit in bad:
+                with self.subTest(edit=edit):
+                    job = self.make(
+                        a, dict(b, detail=b["detail"].replace(source, edit))
+                    )
+                    self.assertEqual(
+                        len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                    )
+
+    def test_distant_insert_and_cleanup_need_explicit_cross_reference(self):
+        a = dict(
+            self.first,
+            detail=(
+                "When a temporary clone insert request hits a network timeout after allocation succeeds. "
+                "Expected deferred cleanup to delete each newly created clone using its label. "
+                "Instead tracking begins only after the insert call returns without error as on line 31. "
+                "Impact unused copies remain billable until manually removed. Fix record clone name before issuing the insert."
+            ),
+        )
+        b = dict(
+            self.other,
+            line=31,
+            detail=(
+                "When storage accepts a temporary clone insert but loses the response through a dropped connection. "
+                "Expected deferred cleanup to inspect every requested clone before returning. "
+                "Instead the name is kept only after the insert call returns without error. "
+                "Impact billable copies remain and accumulate on retries. Fix record the clone name before requesting insert."
+            ),
+        )
+        for order in ((a, b), (b, a)):
+            job = self.make(*order)
+            rows, _ = publish.receipt_groups(job, job["findings"], [])
+            self.assertEqual(rows, [dict(a, overlap=b, linked=True)])
+            text = publish.review_detail(rows[0])
+            self.assertIn("cart.py:31", text)
+            self.assertIn("P2", text)
+        for source, edit in (
+            ("line 31", "line 32"),
+            ("only after", "before"),
+            ("billable", "free"),
+        ):
+            with self.subTest(edit=edit):
+                job = self.make(dict(a, detail=a["detail"].replace(source, edit)), b)
+                self.assertEqual(
+                    len(publish.receipt_groups(job, [], job["findings"])[1]), 2
+                )
+
     def test_adjacent_lost_reset_on_retry(self):
         left = dict(
             self.first,
