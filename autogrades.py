@@ -320,6 +320,9 @@ FIELDS = (
     "clean",
     "false_alerts",
     "passes",
+    "targeted",
+    "zero_hit",
+    "refocused",
 )
 
 
@@ -361,6 +364,10 @@ class Evidence:
             self.first[family] = order, key, proof, calls if metered else None
         c["reviews"] += 1
         c["with_repair"] += int(proof)
+        probes = job.get("test_probes") or []
+        c["targeted"] += bool(probes)
+        c["zero_hit"] += any(x["measured"] for x in probes)
+        c["refocused"] += any(x["repeat"] for x in probes)
         c["passes"] += len(runs)
         if "total" in timing:
             self.times[key].append(timing["total"]["median"])
@@ -408,48 +415,188 @@ class Evidence:
         return dict(end=self.end, repositories=result)
 
 
+TRIAL_FIELDS = (
+    "reviews",
+    "full",
+    "proposed",
+    "groups",
+    "lost",
+    "verified",
+    "lost_verified",
+    "specialist_only",
+    "specialist_verified",
+    "paired",
+    "all_groups",
+    "all_verified",
+)
+
+
+def benchmark(job, decisions):
+    """Pair an advance decision with a full uncached repeat on a held family."""
+    trial = job.get("specialist_trial") or {}
+    if (
+        (trial and trial.get("version") != 1)
+        or job.get("reuse")
+        or job.get("evidence_retry")
+        or job["scope"]["mode"] != "full"
+        or not eligible(job, set())
+        or job["plan"]["classifier"]["backend"] != "jev"
+        or not j.SHA.fullmatch(job["replan_shadow"]["baseline"])
+        or job["replan_shadow"]["baseline"] == job["head"]
+    ):
+        return None
+    roles = [s["role"] for s in job["plan"]["seats"]]
+    omit = trial["omit"] if trial else None
+    if (
+        len(roles) < 2
+        or roles[0] != "correctness"
+        or len(set(roles)) != len(roles)
+        or (omit is not None and (omit not in roles[1:] or job["chunks"] != 1))
+        or type(job["chunks"]) is not int
+        or not 1 <= job["chunks"] <= 36
+    ):
+        return None
+    expected = [(n, role) for n in range(1, job["chunks"] + 1) for role in roles]
+    runs = [r for _, k, _, r in audits.eligible([job]) if k == "audit"]
+    if (
+        len(runs) != len(job["passes"])
+        or [(r["chunk"], r["role"]) for r in runs] != expected
+        or len(job["findings"]) != len(job["defects"])
+    ):
+        return None
+    sources, repaired, contexts = {}, set(), {}
+    for run in runs:
+        if (
+            run["cached"] is not False
+            or run["verified"] is not True
+            or not j.HEX.fullmatch(run["digest"])
+            or not j.HEX.fullmatch(run["context"])
+            or contexts.setdefault(run["chunk"], run["context"]) != run["context"]
+        ):
+            return None
+        for row in run["observations"]:
+            key = row["id"]
+            if key in sources or not j.HEX.fullmatch(key):
+                return None
+            sources[key] = run["role"], row["evidence"]
+            if repair(row, decisions, job["head"]):
+                repaired.add(key)
+    c = Counter(reviews=1, full=len(runs), proposed=len(runs) - int(omit is not None))
+    for group in job["defects"]:
+        members = group["observations"]
+        if not members:
+            return None
+        votes = set()
+        for key, token in zip(members, group["evidence"], strict=True):
+            role, evidence = sources.pop(key)
+            if token != evidence:
+                return None
+            votes.add(role)
+        proof = bool(repaired.intersection(members))
+        c["groups"] += 1
+        c["verified"] += proof
+        if "correctness" not in votes:
+            c["specialist_only"] += 1
+            c["specialist_verified"] += proof
+        if votes == {omit}:
+            c["lost"] += 1
+            c["lost_verified"] += proof
+    if sources:
+        return None
+    # Historical full repeats can measure specialist-only contribution, never
+    # the proposed policy. Only prospective decisions count for that comparison.
+    history = Counter(
+        paired=1,
+        all_groups=c["groups"],
+        all_verified=c["verified"],
+        specialist_only=c["specialist_only"],
+        specialist_verified=c["specialist_verified"],
+    )
+    c.update(paired=1, all_groups=c["groups"], all_verified=c["verified"])
+    return c if trial else history
+
+
+START = "adaptive-v6-start.json"
+
+
+def activation(root):
+    """Persist once, independently of the disposable automatic grades cache."""
+    path = root / START
+    if not path.exists():
+        audits.store(root, int(time.time()), START)
+    if path.is_symlink():
+        raise ValueError("unexpected rollout symlink")
+    stamp = json.loads(path.read_text())
+    if type(stamp) is not int or not 0 < stamp <= time.time():
+        raise ValueError("invalid rollout time")
+    return stamp
+
+
+def comparison(data, config):
+    result = []
+    for name in sorted(config["slugs"]):
+        if not evaluation.TOKEN.fullmatch(name):
+            continue
+        periods = data["repositories"].get(name, {})
+        pair = {}
+        for key in ("previous", "current"):
+            raw = periods.get(key, {})
+            c = {k: raw.get(k, None if k in DURATIONS else 0) for k in FIELDS}
+            for field, value in c.items():
+                if field in DURATIONS and (value is None or evaluation.duration(value)):
+                    continue
+                if type(value) is not int or not 0 <= value < 2**53:
+                    raise ValueError(field)
+            if not c["repaired"] <= c["prs"] <= c["reviews"]:
+                raise ValueError("invalid denominator")
+            c["yield_rate"] = evaluation.ratio(c["repaired"], c["prs"])
+            c["interval"] = evaluation.interval(c["repaired"], c["prs"])
+            pair[key] = c
+        before, after = pair["previous"], pair["current"]
+        direction = "insufficient"
+        if min(before["prs"], after["prs"]) >= 20:
+            lo, hi = before["interval"]
+            lower, upper = after["interval"]
+            direction = (
+                "higher" if lower > hi else "lower" if upper < lo else "inconclusive"
+            )
+        result.append(dict(repo=name, direction=direction, **pair))
+    return result
+
+
 def evidence(root, config=None):
     """Expose only known numeric fields and registered local repository names."""
     try:
         if config is None:
             config = json.loads((root / "settings.json").read_text())
-        data = load(root)["evidence"]
+        cache = load(root)
+        data = cache["evidence"]
         end = data["end"]
         if type(end) is not int or not 0 < end <= time.time():
             return None
-        result = []
-        for name in sorted(config["slugs"]):
-            if not evaluation.TOKEN.fullmatch(name):
-                continue
-            periods = data["repositories"].get(name, {})
-            pair = {}
-            for key in ("previous", "current"):
-                raw = periods.get(key, {})
-                c = {k: raw.get(k, None if k in DURATIONS else 0) for k in FIELDS}
-                for field, value in c.items():
-                    if field in DURATIONS and (
-                        value is None or evaluation.duration(value)
-                    ):
-                        continue
-                    if type(value) is not int or not 0 <= value < 2**53:
-                        return None
-                if not c["repaired"] <= c["prs"] <= c["reviews"]:
+        result = dict(end=end, repositories=comparison(data, config))
+        rollout = cache.get("rollout")
+        if rollout:
+            start, through = rollout["start"], rollout["through"]
+            if not (
+                type(start) is type(through) is int
+                and 0 < start <= through <= time.time()
+            ):
+                return None
+            rows = comparison(rollout, config)
+            for row in rows:
+                if through < start + 4 * DAY:
+                    row["direction"] = "collecting"
+                    row["current"].update(yield_rate=None, interval=None)
+                raw = cache["trials"].get(row["repo"], {})
+                counts = {k: raw.get(k, 0) for k in TRIAL_FIELDS}
+                if any(
+                    type(x) is not int or not 0 <= x < 2**53 for x in counts.values()
+                ):
                     return None
-                c["yield_rate"] = evaluation.ratio(c["repaired"], c["prs"])
-                c["interval"] = evaluation.interval(c["repaired"], c["prs"])
-                pair[key] = c
-            before, after = pair["previous"], pair["current"]
-            direction = "insufficient"
-            if min(before["prs"], after["prs"]) >= 20:
-                lo, hi = before["interval"]
-                lower, upper = after["interval"]
-                direction = (
-                    "higher"
-                    if lower > hi
-                    else "lower" if upper < lo else "inconclusive"
-                )
-            result.append(dict(repo=name, direction=direction, **pair))
-        return dict(end=end, repositories=result)
+                row["trial"] = counts
+            result["rollout"] = dict(start=start, through=through, repositories=rows)
+        return result
     except ERRORS:
         return None
 
@@ -465,6 +612,15 @@ def refresh(root, batch):
     heads = {item["head"] for item in batch["items"]} if batch else set()
     current, previous = Counter(), Counter()
     trend = Evidence(now)
+    start = activation(root)
+    rollout = old.get("rollout") or {}
+    fixed = Evidence(now)
+    fixed.end = start + 3 * DAY
+    frozen = (
+        rollout.get("start") == start and rollout.get("through", 0) >= start + 4 * DAY
+    )
+    trials = defaultdict(Counter)
+    scored = set()
     rows, pins, selected, automatic = {}, {}, [], {}
     remaining = 8
     deadline = time.monotonic() + 2
@@ -477,6 +633,14 @@ def refresh(root, batch):
             if sampled:
                 selected.append(job)
             if not sampled and not 0 <= age < 2 * WEEK:
+                continue
+            if families.family(job) in held:
+                key = job["repo"], job["number"], job["head"]
+                if key not in scored and 0 <= age < 2 * WEEK:
+                    sample = benchmark(job, decisions)
+                    if sample:
+                        trials[job["repo"]].update(sample)
+                        scored.add(key)
                 continue
             report = eligible(job, held)
             if not report or report in seen:
@@ -492,8 +656,13 @@ def refresh(root, batch):
                 bucket["passes"] += len(runs)
             try:
                 evidence_counts = trend.observe(job, runs, decisions)
+                rollout_counts = None
+                if not frozen and 0 <= age and (
+                    (job["updated"] >= start) == (job.get("review_version") == "review-adaptive-v6")
+                ):
+                    rollout_counts = fixed.observe(job, runs, decisions)
             except ERRORS:
-                evidence_counts = None
+                evidence_counts = rollout_counts = None
             positive = any(
                 repair(row, decisions, job["head"])
                 for r in runs
@@ -540,10 +709,11 @@ def refresh(root, batch):
             grades = derive(root, job, decisions, contract)
             if grades:
                 rows[binding(job, decisions)] = grades
-                if evidence_counts is not None:
-                    evidence_counts.update(
-                        x["label"].replace("-", "_") for x in grades.values()
-                    )
+                for bucket_counts in (evidence_counts, rollout_counts):
+                    if bucket_counts is not None:
+                        bucket_counts.update(
+                            x["label"].replace("-", "_") for x in grades.values()
+                        )
                 if sampled:
                     automatic.update(grades)
                 if 0 <= age < 2 * WEEK:
@@ -558,9 +728,13 @@ def refresh(root, batch):
                     )
         except ERRORS:
             continue
+    if not frozen:
+        rollout = dict(start=start, through=int(now), repositories=fixed.snapshot()["repositories"])
     state = dict(
         version=1,
         rows=rows,
+        rollout=rollout,
+        trials=trials,
         pins=pins,
         evidence=trend.snapshot(),
         current=counts(current),

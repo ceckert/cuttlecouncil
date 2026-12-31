@@ -443,6 +443,7 @@ def handle_pr(repo, job, config, guard=None, report=None):
         job["chunks"] = len(parts)
         slug = config["slugs"][repo]
         trust = config.get("coverage")
+        hits = {}
         job["context"] = context_index.build(
             directory,
             slug,
@@ -450,8 +451,28 @@ def handle_pr(repo, job, config, guard=None, report=None):
             prepared,
             cwd,
             trust.get(slug) if isinstance(trust, dict) else None,
+            hits=hits,
         )
-        replanning.observe(ROOT, config, job, parts, prepared, verified_panel)
+        delta_anchors = set()
+        prior = replanning.observe(
+            ROOT, config, job, parts, prepared, verified_panel, delta_anchors
+        )
+        probes = []
+        for index, (prompt, anchors) in enumerate(parts, 1):
+            prefix, targets = context_index.target_tests(
+                anchors, hits, plan, delta_anchors
+            )
+            if not prefix:
+                continue
+            # Bind the probe to every prompt digest, citation and reuse check.
+            r.scan(prefix + prompt, cwd, paths=prepared[0] if prepared else ())
+            parts[index - 1] = (prefix + prompt, anchors)
+            probes.append(dict(chunk=index, **targets))
+            shadow = job.get("replan_shadow", {}).get("chunks", [])
+            if index in shadow:
+                shadow.remove(index)
+        job["test_probes"] = probes
+        replanning.freeze(job, prior, probes)
         multi = config.get("incremental") and len(parts) > 1
         scope = chunk_scope(slug, job) if multi else slug
         instructions = followup.chunk_plan(plan) if multi else plan
@@ -1224,7 +1245,47 @@ def ready(snapshot, seen, *, recover=False):
             record(path, job, "superseded")
         elif job.get("retry_after", 0) <= now:
             todo.append((queue_priority(job, priorities.get(path.name, {}), now), path))
-    return [path for _, path in sorted(todo)]
+    return schedule(todo, len(seen))
+
+
+def schedule(todo, admitted):
+    """Two short-first admissions, then protect the oldest substantial job.
+
+    Delivery, explicit retries and the ten-minute FIFO escape stay first.
+    Carry the phase over poll refills without changing the worker budget.
+    """
+    ranked = sorted(todo)
+
+    # Use file count to break the line-only preference for tiny, broad edits.
+    def lane(item):
+        key, _ = item
+        if key[0] < 2:
+            return 0
+        if key[0] == 2 and key[1] <= 80 and key[2] <= 4:
+            return 1
+        return 2
+
+    protected = iter(
+        sorted(
+            (key[-1], path)
+            for key, path in ranked
+            if key[0] in (2, 3) and (300 <= key[1] < 10**9 or 10 <= key[2] < 10**9)
+        )
+    )
+    result, chosen = [], set()
+    for item in sorted(ranked, key=lane):
+        key, path = item
+        if path in chosen:
+            continue
+        if key[0] >= 2 and (admitted + len(result)) % 3 == 2:
+            large = next((p for _, p in protected if p not in chosen), None)
+            if large is not None:
+                result.append(large)
+                chosen.add(large)
+        if path not in chosen:
+            result.append(path)
+            chosen.add(path)
+    return result
 
 
 def tick(config, seed=False):
@@ -1235,6 +1296,13 @@ def tick(config, seed=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        if not seed:
+            try:
+                import autogrades
+
+                autogrades.activation(ROOT)
+            except (OSError, ValueError, ImportError):
+                pass
         latest = LatestPoll(discover(config, seed))
         if seed:
             return

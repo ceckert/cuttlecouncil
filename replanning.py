@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 import re
 import tempfile
 
+import context_index
 import evaluation
 import families
 import followup
@@ -84,7 +85,7 @@ def low_risk(plan):
     )
 
 
-def propose(config, job, prior, parts, paths, verify):
+def propose(config, job, prior, parts, paths, verify, delta_anchors=None):
     """Combine the existing Jev assessment with structural signals since last head."""
     result = dict(chunks=[], reason="no_baseline")
     if not prior:
@@ -101,6 +102,13 @@ def propose(config, job, prior, parts, paths, verify):
     old, new = prior["head"], job["head"]
     local_git("merge-base", "--is-ancestor", old, new, cwd=directory)
     stats, patch = planner.read_patch(old, new, repo=directory, git=local_git)
+    if delta_anchors is not None:
+        names = [row.split("\t", 2)[2] for row in stats.rstrip("\0").split("\0") if row]
+        try:
+            files = context_index.changes(names, patch.encode())
+            delta_anchors.update((p, n) for p, data in files.items() for n in data["added"])
+        except (ValueError, r.Failure):
+            pass
     ci = job["plan"]["ci"]
     delta = planner.assess(stats, patch, ci)
     # Dry-run the same allowlisted Jev input pipeline as a full PR. No second
@@ -214,7 +222,78 @@ def reconstruct(job, directory):
     return parts, paths
 
 
-def observe(root, config, job, parts, prepared, verify):
+def specialist(job, prior, proposal, focused):
+    """Shadow only. Test deferring one marginal role on a small quiet repeat."""
+    if (
+        not prior
+        or proposal.get("reason")
+        not in (
+            "jev_risk",
+            "incompatible",
+            "no_subset",
+            "no_verified_panel",
+            "selective",
+        )
+        or proposal["delta_files"] > 4
+        or proposal["delta_lines"] > 80
+        or focused
+        or prior.get("status") != "clear"
+        or prior.get("findings") != []
+        or prior.get("complete") is not True
+        or prior.get("skipped")
+        or prior.get("reuse")
+        or any(prior[k] != job[k] for k in ("base", "policy", "focus"))
+    ):
+        return None
+    plan = job["plan"]
+    roles = [s["role"] for s in plan["seats"]]
+    if len(roles) < 2 or roles[0] != "correctness":
+        return None
+    for item in (prior, job):
+        p = item["plan"]
+        ci, scores = p["ci"], p["classifier"]
+        coverage = item["context"]["coverage"]
+        if (
+            item["scope"]["mode"] != "full"
+            or p["assertions_removed"]
+            or not ci["checks"]
+            or ci["pending"]
+            or ci["failed"]
+            or (ci["patch_percent"] is not None and ci["patch_percent"] < 80)
+            or coverage["covered"] < coverage["total"]
+            or set(p["reasons"]).intersection(planner.RISKS)
+            or scores["backend"] != "jev"
+            or scores["model"] != plan["classifier"]["model"]
+            or p["depth"] not in ("low", "medium")
+            or not 0 <= scores["domain_risk"] < 1.2
+            or not 0 <= scores["blast_radius"] < 1.4
+            or not 0 <= scores["test_gap_risk"] < 0.70
+            or not 0 <= scores["concurrency_failure_risk"] < 0.70
+            or [s["role"] for s in p["seats"]] != roles
+            or item["chunks"] != 1
+        ):
+            return None
+    if [r["role"] for r in prior["passes"]] != roles or any(
+        r["verified"] is not True or r["cached"] is not False or r["observations"]
+        for r in prior["passes"]
+    ):
+        return None
+    # Retain correctness and the stronger specialist if both were requested.
+    return min(roles[1:], key=lambda role: plan["classifier"]["needs_" + role])
+
+
+def freeze(job, prior, probes):
+    job.pop("specialist_trial", None)
+    if prior and job["scope"].get("mode") == "full":
+        try:
+            proposal = job["replan_shadow"]
+            role = specialist(job, prior, proposal, probes)
+            job["specialist_trial"] = dict(version=1, omit=role)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            pass
+
+
+def observe(root, config, job, parts, prepared, verify, delta_anchors=None):
     try:
         if job["plan"].get("classifier", {}).get("backend") != "jev":
             return
@@ -222,10 +301,11 @@ def observe(root, config, job, parts, prepared, verify):
         if b"Subproject commit " in raw:
             return
         prior = followup.previous(root, job)
-        proposal = propose(config, job, prior, parts, paths, verify)
+        proposal = propose(config, job, prior, parts, paths, verify, delta_anchors)
         if prior:
             proposal["baseline"] = prior["head"]
         job["replan_shadow"] = proposal
+        return prior
     except Exception:
         job["replan_shadow"] = dict(reason="unavailable", chunks=[])
 

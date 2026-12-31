@@ -126,6 +126,58 @@ class Shadow(unittest.TestCase):
         self.old["passes"][1]["digest"] = "0" * 64
         self.assertFalse(self.propose()["chunks"])
 
+    def test_shadow_uses_prior_evidence_and_preserves_risky_seats(self):
+        import copy
+
+        current = copy.deepcopy(self.job)
+        old = copy.deepcopy(self.old)
+        for item in (current, old):
+            item["chunks"] = 1
+            p = item["plan"]
+            p.update(
+                reasons=[], seats=[dict(role="correctness"), dict(role="regression")]
+            )
+            p["classifier"].update(test_gap_risk=0.57, needs_regression=0.57)
+            item["context"]["coverage"] = dict(covered=3, total=3)
+        old["passes"] = [
+            dict(r, chunk=1, role=s["role"])
+            for r, s in zip(old["passes"], old["plan"]["seats"])
+        ]
+        current["replan_shadow"] = dict(reason="jev_risk", delta_files=1, delta_lines=3)
+        original = copy.deepcopy(current["plan"])
+        shadow.freeze(current, old, [])
+        self.assertEqual(current["specialist_trial"]["omit"], "regression")
+        self.assertEqual(current["plan"], original)
+        for obj, changes in (
+            (old["passes"][1], dict(cached=True)),
+            (current["plan"]["ci"], dict(pending=1)),
+            (old["plan"], dict(depth="high")),
+            (current["context"]["coverage"], dict(covered=2)),
+            (current["replan_shadow"], dict(reason="delta_risk")),
+            (old, dict(complete=False)),
+        ):
+            with patch.dict(obj, changes):
+                shadow.freeze(current, old, [])
+                self.assertIsNone(current["specialist_trial"]["omit"])
+        shadow.freeze(current, old, [dict(chunk=1)])
+        self.assertIsNone(current["specialist_trial"]["omit"])
+
+    def test_repeat_focus_tracks_added_lines_not_whole_files(self):
+        delta = set()
+        with patch.object(shadow, "local_git", return_value=b""), patch.object(
+            s.planner, "read_patch", return_value=self.delta
+        ):
+            shadow.propose(
+                self.config,
+                self.job,
+                self.old,
+                self.parts,
+                ["x/edit.py", "y/stable.py"],
+                s.verified_panel,
+                delta,
+            )
+        self.assertEqual(delta, {("x/edit.py", 1)})
+
     def test_changed_context_and_prior_findings(self):
         self.old["findings"] = [dict(path="y/stable.py", severity="P2")]
         self.assertFalse(self.propose()["chunks"])

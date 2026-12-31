@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-REVIEW_VERSION = "review-contracts-v5"
+REVIEW_VERSION = "review-adaptive-v6"
 PROVIDERS = ("codex", "claude", "agy")
 LIMIT = 96_000
 # Keep per-call and full-source inspection budgets independent of PR size.
