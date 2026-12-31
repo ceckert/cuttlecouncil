@@ -414,7 +414,7 @@ def pass_scope(job, run):
     )
 
 
-def original_answer(root, run):
+def original_answer(root, run, *, require_verified=False):
     key = run["id"]
     digest = run.get("digest")
     if not isinstance(digest, str) or not HEX.fullmatch(digest):
@@ -425,6 +425,13 @@ def original_answer(root, run):
     answer = json.loads(path.read_text())
     if not isinstance(answer, dict):
         raise ValueError("original pass unavailable or changed")
+    if require_verified and (
+        run.get("verified") is not True
+        or run.get("cached") is not False
+        or answer.get("evidence_checked") is not True
+        or answer.get("provider") != run["provider"]
+    ):
+        raise ValueError("original evidence unavailable or changed")
     claims = answer.get("findings")
     rows = run.get("observations")
     if (

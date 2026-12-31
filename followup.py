@@ -6,8 +6,8 @@ import os
 import re
 from pathlib import Path, PurePosixPath
 
+import judgments
 import planner
-
 import review as r
 
 
@@ -30,6 +30,7 @@ def policy(config, repo):
         "review.py",
         "publish.py",
         "followup.py",
+        "judgments.py",
         "supervisor.py",
         "routing.py",
         "replanning.py",
@@ -100,14 +101,35 @@ def broad(plan, refresh=None):
     )
 
 
-def quiet_subset(config, job, prior, directory, paths, changed, full, refresh=None):
-    """The only new live exception is a small non-production push after a quiet panel."""
+def minor_findings(root, prior):
+    """Check original attempt IDs and all locations, including grouped findings."""
+    reported = set()
+    for item in prior["findings"]:
+        for claim in (item, item.get("related")):
+            if claim is not None:
+                if claim["severity"] not in ("P2", "P3"):
+                    return False
+                reported.add((claim["path"], claim["line"]))
+    original = set()
+    for run in prior["passes"]:
+        for claim in judgments.original_answer(root, run, require_verified=True):
+            if claim["severity"] not in ("P2", "P3"):
+                return False
+            original.add((claim["path"], claim["line"]))
+    return reported == original and bool(original)
+
+
+def quiet_subset(
+    config, job, prior, directory, paths, changed, full, refresh=None, *, root=None
+):
+    """Bounded non-production push after a fresh broad review."""
+    flagged = bool(prior["findings"])
     if (
         not broad(prior["plan"], refresh)
         or prior["plan"]["seats"] != job["plan"]["seats"]
         or prior["focus"] != job["focus"]
-        or prior["findings"]
-        or prior["review_result"] != "clear"
+        or prior["review_result"] != ("findings" if flagged else "clear")
+        or (flagged and prior["status"] not in ("posted", "findings"))
         or len(changed) > 3
         or not changed
         or not changed < set(paths)
@@ -140,7 +162,7 @@ def quiet_subset(config, job, prior, directory, paths, changed, full, refresh=No
             p["verified"] is not True
             or not re.fullmatch("[0-9a-f]{64}", p["id"])
             or p["cached"] is not False
-            or p["observations"]
+            or (not flagged and p["observations"])
             or p["provider"] not in config["providers"]
             for p in passes
         )
@@ -183,10 +205,13 @@ def quiet_subset(config, job, prior, directory, paths, changed, full, refresh=No
         or any(planner.DEP_FILE_RE.search(p) for p in changed)
     ):
         return None
-    if docs:
+    if flagged and (root is None or not minor_findings(root, prior)):
+        return None
+    revisit = finding_paths(prior)
+    if docs and all(planner.DOC.search(p) for p in revisit):
         full["strategy"] = "small_docs"
-        return set(changed)
-    if (
+        return changed | revisit
+    if tests and (
         any(row.split("\t", 2)[1] != "0" for row in stats.rstrip("\0").split("\0"))
         or not delta["assertions_added"]
         or planner.SKIP_TEST_RE.search(edits)
@@ -194,9 +219,9 @@ def quiet_subset(config, job, prior, directory, paths, changed, full, refresh=No
     ):
         return None
     # Keep all implementation and adjacent tests. Only omit other test directories and docs.
-    full["strategy"] = "add_tests"
-    parents = {PurePosixPath(p).parent for p in changed}
-    return changed | {
+    full["strategy"] = "small_docs" if docs else "add_tests"
+    parents = {PurePosixPath(p).parent for p in changed | revisit}
+    return changed | revisit | {
         p
         for p in paths
         if not planner.DOC.search(p)
@@ -265,7 +290,7 @@ def select(root, config, job, paths, diff, *, preview=False, refresh=None):
         keep = changed | revisit
         if wide:
             keep = quiet_subset(
-                config, job, prior, directory, paths, changed, full, refresh
+                config, job, prior, directory, paths, changed, full, refresh, root=root
             )
             if not keep:
                 return fallback("broad review requires full coverage")
@@ -304,8 +329,52 @@ def select(root, config, job, paths, diff, *, preview=False, refresh=None):
         if preview:
             result["selected_paths"] = sorted(keep)
         return result, subset
-    except (r.Failure, OSError, KeyError, ValueError, TypeError):
+    except (r.Failure, OSError, KeyError, ValueError, TypeError, AttributeError):
         return fallback("unavailable history or non-linear push")
+
+
+def repeat_focus(config, job, prior, lines, delta):
+    """Point both reviewers at recent edits without reducing a full review."""
+    if (
+        not config.get("incremental")
+        or not delta
+        or not prior
+        or job["scope"]["mode"] != "full"
+        or job["plan"]["depth"] != "high"
+        or job["chunks"] != 1
+        or prior.get("status") not in ("clear", "findings", "posted")
+        or prior.get("complete") is not True
+        or not isinstance(prior.get("scope"), dict)
+        or prior["scope"].get("mode") != "full"
+        or any(prior.get(k) != job[k] for k in ("base", "merge_base", "policy"))
+    ):
+        return ""
+    # Reuse only the numbered intersection of the local head delta and
+    # current evidence anchors. Never quote old findings, paths or source.
+    positions = {}
+    ranges = []
+    for path, n in lines:
+        index = positions.setdefault(path, len(positions) + 1)
+        if (path, n) not in delta:
+            continue
+        if ranges and ranges[-1][0] == index and ranges[-1][2] == n - 1:
+            ranges[-1] = (index, ranges[-1][1], n)
+        elif len(ranges) < 6:
+            ranges.append((index, n, n))
+        else:
+            break
+    if not ranges:
+        return ""
+    job["scope"]["repeat_ranges"] = len(ranges)
+    targets = ", ".join(
+        f"#{index} +{start}" + (f"–{end}" if end != start else "")
+        for index, start, end in ranges
+    )
+    return (
+        "Recent edits (files numbered by first added line): " + targets
+        + ". Trace their interactions first, then check the whole patch. "
+        "Do not assume earlier issues were fixed.\n"
+    )
 
 
 def chunk_plan(plan):

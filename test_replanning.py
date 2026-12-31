@@ -105,6 +105,98 @@ class Shadow(unittest.TestCase):
             "--- a/x/edit.py\n+++ b/x/edit.py\n@@ -0,0 +1 @@\n+return 42\n",
         )
 
+    def test_repeat_focus_marks_only_visible_edits_on_full_risky_patch(self):
+        self.config["incremental"] = True
+        self.job["chunks"] = 1
+        self.job["plan"].update(depth="high", reasons=["concurrency"])
+        lines = {
+            ("first.py", 1): "keep",
+            ("second.py", 11): "new",
+            ("second.py", 12): "newer",
+            ("second.py", 15): "last",
+        }
+        delta = set(list(lines)[1:]) | {("elsewhere", 42)}
+        text = s.followup.repeat_focus(self.config, self.job, self.old, lines, delta)
+        self.assertIn("#2 +11–12, #2 +15", text)
+        self.assertNotIn("42", text)
+        self.assertNotIn("second.py", text)
+        self.assertEqual(self.job["scope"], dict(mode="full", repeat_ranges=2))
+        for stale in (
+            dict(policy="different"),
+            dict(base="e" * 40),
+            dict(complete=False),
+            dict(scope=dict(mode="incremental")),
+        ):
+            self.assertEqual(
+                s.followup.repeat_focus(self.config, self.job, self.old | stale, lines, delta),
+                "",
+            )
+        self.assertEqual(s.followup.repeat_focus({}, self.job, self.old, lines, delta), "")
+
+    def test_repeat_guide_reaches_both_reviewers_after_scanning_the_full_patch(self):
+        self.job["plan"].update(
+            depth="high",
+            seats=[dict(role=r, preferred=None) for r in ("correctness", "resilience")],
+        )
+        self.config["providers"] = ["codex", "claude:opus"]
+        self.config["pass_capacity"] = lambda: 1
+        text = "added and unchanged sections"
+        lines = {("x.py", 5): "return 3", ("x.py", 6): "return 4"}
+
+        def observe(root, config, job, parts, prepared, verify, delta):
+            delta.add(("x.py", 6))
+            return dict(self.old, policy=job["policy"])
+
+        def dispatch(config, root, prompt, private, save, **kwargs):
+            return dict(provider="codex", findings=[], evidence_checked=True)
+
+        with (
+            patch.object(s, "inspect_pr", return_value=(self.job["merge_base"], self.job["plan"])),
+            patch.object(s.r, "plan", return_value=[]),
+            patch.object(s.r, "prepare", return_value=[(text, lines)]),
+            patch.object(s.context_index, "build", return_value={}),
+            patch.object(shadow, "observe", side_effect=observe),
+            patch.object(s.r, "scan") as scan,
+            patch.object(s.routing, "dispatch", side_effect=dispatch) as calls,
+        ):
+            s.handle_pr("toy", self.job, self.config)
+        self.assertEqual(calls.call_count, 2)
+        scanned = scan.call_args.args[0]
+        self.assertIn("#1 +6", scanned)
+        self.assertNotIn("#1 +5", scanned)
+        self.assertTrue(scanned.endswith(text))
+        for call in calls.call_args_list:
+            self.assertTrue(call.args[2].endswith(scanned))
+            self.assertEqual(call.kwargs["anchors"], lines)
+        self.assertEqual(self.job["test_probes"], [])
+
+    def test_broad_revisit_requires_all_original_locations_and_verified_claims(self):
+        item = dict(path="test.py", line=7, severity="P2", detail="Stale example")
+        related = dict(path="module.py", line=1, severity="P3", detail="Context")
+        self.old["findings"] = [item | dict(related=related)]
+        cache = self.root / (self.old["passes"][0]["digest"] + ".review.json")
+        answer = s.load(cache)
+        answer["findings"] = [item, related]
+        s.save(cache, answer)
+        self.old["passes"][0] = s.pass_record(
+            answer, dict(digest=cache.name.split(".")[0], cached=False),
+            1, "correctness", "medium", "a" * 64,
+        )
+        self.assertTrue(s.followup.minor_findings(self.root, self.old))
+        self.old["findings"][0].pop("related")
+        self.assertFalse(s.followup.minor_findings(self.root, self.old))
+        self.old["findings"][0]["related"] = related | dict(severity="P1")
+        self.assertFalse(s.followup.minor_findings(self.root, self.old))
+        self.old["findings"][0]["related"] = related
+        for change in (dict(evidence_checked=False), dict(provider="other")):
+            s.save(cache, answer | change)
+            with self.assertRaises(ValueError):
+                s.followup.minor_findings(self.root, self.old)
+        answer["findings"][0]["detail"] = "Changed after review"
+        s.save(cache, answer)
+        with self.assertRaises(ValueError):
+            s.followup.minor_findings(self.root, self.old)
+
     def propose(self):
         with patch.object(shadow, "local_git", return_value=b""), patch.object(
             s.planner, "read_patch", return_value=self.delta

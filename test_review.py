@@ -184,6 +184,39 @@ esac
         self.commit("change more helpful text", "README.md")
         self.assertEqual(self.run_pr()["scope"]["mode"], "full")
 
+    def test_broad_docs_followup_keeps_verified_minor_finding_files(self):
+        self.config["providers"] = ["codex", "claude:opus"]
+        self.config["incremental"] = True
+        self.fake(
+            "gh",
+            """case "$*" in
+          *check-runs*) printf 'HTTP/2.0 200 OK\\n\\n'; echo '{"check_runs":[{"conclusion":"success"}]}';;
+          *) cat "$HOME/pr.json";;
+        esac""",
+        )
+        script = self.bin / "codex"
+        script.write_text(script.read_text().replace(
+            "grep -q change",
+            """if grep -q 'change old instructions'; then
+              echo '{"findings":[{"path":"notes.md","line":1,"evidence":"change old instructions","detail":"The sample references the previous argument.","severity":"P2"}]}'
+              exit 0
+            fi""",
+        ))
+        for name in ("alpha.py", "beta.py"):
+            self.commit(("change " + "x" * 72 + "\n") * 700, name)
+        self.commit("change old instructions", "notes.md")
+        self.commit("change help", "README.md")
+        first = self.run_pr()
+        self.assertEqual(first["status"], "findings", first)
+        self.assertEqual(first["chunks"], 2)
+        self.commit("change help again", "README.md")
+        later = self.run_pr()
+        self.assertEqual(later["scope"]["mode"], "incremental", later["scope"])
+        self.assertEqual(later["scope"]["selected_files"], 2)
+        self.assertEqual(later["scope"]["previous_finding_files"], 1)
+        self.assertEqual(later["plan"]["seats"], first["plan"]["seats"])
+        self.assertEqual((first["calls"]["reviewer"], later["calls"]["reviewer"]), (4, 2))
+
     def test_repeat_refreshes_both_pending_heads_without_another_model_plan(self):
         self.config["incremental"] = True
         self.fake(
