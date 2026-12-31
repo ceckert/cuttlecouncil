@@ -7,6 +7,7 @@ import math
 import re
 import time
 
+import history_index
 from publish import pass_summary
 from review import WORKER_BYTE_ERROR, WORKER_FRAGMENT_ERROR, sensitive_document
 
@@ -455,7 +456,7 @@ def scorecard(row):
     )
 
 
-def insights(root, jobs, config, batch=None, selected=()):
+def insights(root, jobs, config, batch=None, selected=(), calibration=None):
     """Last 100 terminal jobs from the existing scan. No cache or source reads."""
     try:
         import evaluation
@@ -519,7 +520,7 @@ def insights(root, jobs, config, batch=None, selected=()):
                 )
         import system_one
 
-        jev = system_one.configured_report(root, config)
+        jev = system_one.configured_report(root, config, jobs=calibration)
         learning = dict(
             planner=config.get("planner", "heuristic"),
             jev=jev,
@@ -674,8 +675,18 @@ def snapshot(root, config):
     heads = health.get("heads", {})
     latest = set()
     active = 0
+    calibration = []
+    index = history_index.load(root)
     for path in jobs:
-        job = project_retry(root, path, read(path), config)
+        # The newest rows, current audit sample and any actionable jobs always
+        # use the full JSON. Older settled jobs only contribute to Jev and latest.
+        job = None
+        if len(sample) >= 100 and len(history) >= 12 and len(recent) >= 5:
+            job = history_index.lookup(index, path, heads_in_sample)
+        if job is None:
+            job = read(path)
+        calibration.append(history_index.decision(job))
+        job = project_retry(root, path, job, config)
         status = job["status"]
         slug = config["slugs"].get(job["repo"])
         archived_delivery = (
@@ -850,7 +861,7 @@ def snapshot(root, config):
         past_deliveries=past_deliveries,
         history=history,
         overrides=overrides,
-        **insights(root, sample, config, batch, selected),
+        **insights(root, sample, config, batch, selected, calibration),
     )
 
 

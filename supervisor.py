@@ -31,6 +31,7 @@ import planner
 import replanning
 import services
 import dashboard
+import history_index
 import followup
 import context_index
 import updates
@@ -1370,6 +1371,11 @@ def tick(config, seed=False):
 
             audits.collect(ROOT)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
+            pass
+
+        try:
+            history_index.refresh(ROOT)
+        except history_index.ERRORS:
             pass
 
         if not todo:
