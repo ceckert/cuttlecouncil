@@ -70,6 +70,14 @@ Use a private terminal. Keep the blind examiner separate from anyone who has see
 
 The primary yield is distinct independently verified targets represented in posted reports per 100 sampled PRs. Local-only findings earn no communication credit. One pass defines the audited scope, so this is a lower bound within that sample. Recall counts positive families with **all** targets found in the final report. The false-alert rate uses scoped clean families. Both show descriptive Wilson 95% bounds. Require at least 60 positive and 60 clean families plus complete adjudication before considering a change. This evidence check never promotes a policy. Seconds and optional USD costs cover sampled passes only.
 
+### Automatic controls
+
+The worker checks the frozen holdout draw on each poll. The menu's Routing → Sample view and `cuttlecouncil evaluate automatic` show the latest totals. `cuttlecouncil evaluate families` also rechecks the original answer and report against the cached contracts under `holdout.automatic`. This requires no grades, provider calls or execution of PR code.
+
+A control requires a complete, single-chunk full review of a supported change. It checks either a JSON revision pin against the Git submodule it tracked at the base, or strict JSON syntax in a single modified package.json or package-lock.json with a valid base. The worker reads immutable local Git objects, checks at most twelve new candidates per refresh with a one-second admission budget, and retries missing objects after an hour. Initial coverage accumulates over several polls. The cache stores fingerprints and results only.
+
+A clean control says nothing about other behavior. Silence counts only against the checked contract. A claim needs an exact assertion and path. Unrelated, ambiguous, unavailable and manually locked cases remain unscored here. Separate repair counts measure verified catches by the sampled pass and silent passes where a peer saw the same input and found a subsequently verified issue. These selected observations may overlap the independent checks. Neither measure changes manual commitments, population rates, training data or routing.
+
 Run `cuttlecouncil evaluate families backtest` to compare later failing-before and passing-after repairs to the original report. Counts refer to observations, which can repeat a defect. An older report can establish an exact detail and location match. Ambiguous same-line collisions and unavailable evidence stay separate. This selected set cannot establish recall.
 
 ## Defect identity

@@ -74,6 +74,7 @@ class IndexTests(unittest.TestCase):
             snap["learning"]["jev"], system_one.configured_report(self.root, self.cfg)
         )
 
+    @patch("dashboard.time.time", new=lambda: 2_000_000)  # Hold running-job age constant.
     def test_private_warm_index_reuses_only_old_history(self):
         # A fall-back, an active job, and an old unconfirmed delivery.
         self.write(
