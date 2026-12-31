@@ -24,8 +24,8 @@ def unique(pairs):
     return dict(pairs)
 
 
-def pin_contract(repo, base, head):
-    """Prove only that a two-file update keeps a JSON pin equal to its gitlink."""
+def git_reader(repo):
+    """Read committed metadata locally without checkout, hooks or lazy fetching."""
     import review
 
     def git(*args):
@@ -44,6 +44,12 @@ def pin_contract(repo, base, head):
             ),
         )
 
+    return git
+
+
+def pin_contract(repo, base, head, *, independent=False):
+    """Check only an existing JSON pin and the corresponding gitlink."""
+    git = git_reader(repo)
     raw = git(
         "diff-tree",
         "--raw",
@@ -83,16 +89,23 @@ def pin_contract(repo, base, head):
             return None
         content = git("cat-file", "blob", blob).decode()
         obj = json.loads(content, object_pairs_hook=unique)
-        if not isinstance(obj, dict) or obj.pop(key, None) != link:
+        if not isinstance(obj, dict):
+            return None
+        pin = obj.pop(key, None)
+        if not isinstance(pin, str) or not j.SHA.fullmatch(pin):
+            return None
+        mismatch = pin != link
+        if mismatch and (not independent or not rest):
             return None
         rest.append(json.dumps(obj, sort_keys=True, allow_nan=False))
     if rest[0] == rest[1]:
         # Cache only digests of the exact refuted claims, never project paths.
-        return [
+        claims = [
             audits.fingerprint([path, f"{key} {phrase} the {name} gitlink{end}"])
             for phrase in ("does not match", "differs from")
             for end in ("", ".")
         ]
+        return (mismatch, claims) if independent else claims
 
 
 def control(contract, claims):
@@ -265,6 +278,8 @@ def summary(root):
             k: {field: state[k][field] for field in counts(Counter())}
             for k in ("current", "previous")
         }
+        if state.get("holdout"):
+            result["holdout"] = {k: state["holdout"][k] for k in families.METRICS}
         if state.get("last"):
             result["last"] = {
                 k: state["last"][k]
@@ -664,6 +679,9 @@ def refresh(root, batch):
         and ci_rollout.get("through", 0) >= ci_start + 4 * DAY
     )
     study = forecasts.Study(now)
+    draws = families.holdout_items(families.load(root))
+    selected_heads = {item["head"] for item in draws.values()}
+    resolved = {}
     trials = defaultdict(Counter)
     scored = set()
     rows, pins, selected, automatic = {}, {}, [], {}
@@ -673,6 +691,9 @@ def refresh(root, batch):
     seen_runs = set()
     for job in audits.records(root):
         try:
+            if job.get("head") in selected_heads:
+                for key, record, run in families.resolve_jobs([job], draws):
+                    resolved[key] = (record, run)
             age = now - job.get("updated", 0)
             sampled = job.get("head") in heads
             if sampled:
@@ -806,6 +827,10 @@ def refresh(root, batch):
         previous=counts(previous),
         last=old.get("last"),
     )
+    if draws:
+        state["holdout"], state["controls"] = families.automatic(
+            root, draws, resolved, repos, old.get("controls", {}), decisions, refresh=True
+        )
     if batch and batch["items"]:
         items, missing = audits.resolve(batch, selected, events, automatic)
         council = audits.council(batch, items, missing)

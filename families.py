@@ -199,8 +199,12 @@ def backtest(root):
 
 
 def resolve(root, state):
-    for key, kind, job, run in audits.eligible(audits.records(root)):
-        item = state["items"].get(key)
+    yield from resolve_jobs(audits.records(root), state["items"])
+
+
+def resolve_jobs(jobs, items):
+    for key, kind, job, run in audits.eligible(jobs):
+        item = items.get(key)
         if (
             kind == "audit"
             and item
@@ -356,6 +360,14 @@ def command(root, args):
                 )
                 for name in ("discovery", "holdout")
             }
+            import autogrades
+
+            config = root / "settings.json"
+            repos = json.loads(config.read_text()).get("repos", {}) if config.is_file() else {}
+            result["holdout"]["automatic"], _ = automatic(
+                root, holdout_items(state), resolved, repos,
+                autogrades.load(root).get("controls", {}), j.latest(j.history(root)),
+            )
             result["eligible"] = sum(v != "historical" for v in state["seen"].values())
             return result
         if args == ["queue"]:
@@ -414,3 +426,149 @@ def command(root, args):
             raise ValueError("expected a blind lock followed by a single comparison")
         audits.store(root, state, FILE)
         return dict(recorded=action)
+
+
+# Derived evidence is deliberately separate from blind commitments and rates.
+METRICS = (
+    "families", "clean", "false_alerts", "caught", "missed", "unscored",
+    "pass_hits", "pass_false_alerts", "repair_catches", "peer_misses",
+)
+
+
+def holdout_items(state):
+    return {k: v for k, v in state["items"].items() if v["lane"] == "holdout"}
+
+
+def contract(repo, base, head, files):
+    """Choose one objective scope without consulting either reviewer's output."""
+    import autogrades
+    import re
+
+    if files == 2:
+        pin = autogrades.pin_contract(repo, base, head, independent=True)
+        if pin:
+            return pin
+    git = autogrades.git_reader(repo)
+    raw = git(
+        "diff-tree", "--raw", "-r", "--no-renames", "--no-ext-diff",
+        "--no-textconv", "--no-commit-id", "--no-abbrev", "-z", base, head,
+        "--", ":(glob)**/package.json", ":(glob)**/package-lock.json",
+    )
+    # A single modified strict manifest, never a symlink, new file or deletion.
+    match = re.fullmatch(
+        rb":100644 100644 ([0-9a-f]{40}) ([0-9a-f]{40}) M\x00([^\x00]+)\x00", raw
+    )
+    if not match:
+        return None
+    path = match[3].decode()
+    for i, blob in enumerate(match.groups()[:2]):
+        if int(git("cat-file", "-s", blob.decode())) > 65536:
+            return None
+        data = git("cat-file", "blob", blob.decode()).decode("utf-8-sig")
+        try:
+            parsed = json.loads(data, object_pairs_hook=autogrades.unique)
+            # Noncanonical constants, duplicate keys and non-object manifests
+            # are outside this check. Do not turn parser limits into defects.
+            json.dumps(parsed, allow_nan=False)
+            if not isinstance(parsed, dict):
+                return None
+            broken = False
+        except json.JSONDecodeError:
+            if not i:
+                return None
+            broken = True
+    return broken, [
+        audits.fingerprint([path, phrase + end])
+        for phrase in ("Invalid JSON", "Malformed JSON")
+        for end in ("", ".")
+    ]
+
+
+def contract_vote(phrases, claims):
+    """Require an exact assertion about the checked path, never a keyword hit."""
+    import publish
+
+    if not claims:
+        return False
+    if len(claims) != 1 or claims[0].get("related"):
+        return None
+    claim = claims[0]
+    detail = claim["detail"]
+    mechanism = publish.semantics(detail)["mechanism"]
+    for assertion in (detail, mechanism):
+        if assertion and audits.fingerprint([claim["path"], assertion]) in phrases:
+            return True
+    return None
+
+
+def automatic(root, draws, resolved, repos, prior, decisions, *, refresh=False):
+    """Bound the worker's Git work. CLI reads revalidate evidence without Git."""
+    import autogrades as auto
+    import subprocess
+
+    counts = dict.fromkeys(METRICS, 0)
+    counts["families"] = counts["unscored"] = len(draws)
+    cache = {}
+    deadline = time.monotonic() + 1
+    remaining = 12
+    for key, item in draws.items():
+        if key not in resolved or "truth" in item or key in decisions:
+            continue
+        job, run = resolved[key]
+        try:
+            if not auto.eligible(job, set()) or job.get("reuse") or job.get("evidence_retry"):
+                continue
+            # This separate, selected signal can never confer independent credit.
+            if any(auto.repair(row, decisions, job["head"]) for p in job["passes"]
+                   for row in p["observations"]):
+                grade = auto.derive(root, job, decisions, None).get(key, {})
+                counts["repair_catches"] += grade.get("label") == "caught"
+                counts["peer_misses"] += grade.get("label") == "missed"
+            base, repo = job.get("merge_base"), repos.get(job["repo"])
+            scope = job.get("scope") or {}
+            if (
+                not repo or not j.SHA.fullmatch(base or "") or base == job["head"]
+                or job.get("chunks") != 1 or run["chunk"] != 1
+                or scope.get("mode") != "full"
+                or not 1 <= scope.get("files", 0) <= 100
+            ):
+                continue
+            token = audits.fingerprint(["contract-v1", repo, item["binding"]])
+            entry = prior.get(token)
+            if type(entry) is int and entry > time.time():
+                cache[token] = entry
+                continue
+            if token not in prior or type(entry) is int:
+                if not refresh or remaining <= 0 or time.monotonic() >= deadline:
+                    continue
+                remaining -= 1
+                try:
+                    entry = contract(repo, base, job["head"], scope["files"])
+                except auto.ERRORS + (subprocess.SubprocessError,):
+                    cache[token] = int(time.time()) + 3600
+                    continue
+            cache[token] = entry
+            if entry is None:
+                continue
+            broken, phrases = entry
+            if (
+                type(broken) is not bool or not isinstance(phrases, list)
+                or len(phrases) != 4 or not all(j.HEX.fullmatch(t) for t in phrases)
+            ):
+                continue
+            # Silence only counts within an independently established contract.
+            # Unrelated or paraphrased claims cannot safely prove a miss.
+            original = contract_vote(phrases, j.original_answer(root, run))
+            final = contract_vote(phrases, job["findings"])
+            if original is None or final is None:
+                continue
+            counts["pass_hits" if broken else "pass_false_alerts"] += original
+            if broken:
+                label = "caught" if final else "missed"
+            else:
+                label = "false_alerts" if final else "clean"
+            counts[label] += 1
+            counts["unscored"] -= 1
+        except auto.ERRORS:
+            continue
+    return counts, cache

@@ -146,6 +146,11 @@ struct Snapshot: Decodable, Sendable {
                 let resolved, unresolved, retained, caught, missed: Int
             }
             let current, previous: Period
+            struct Holdout: Decodable, Sendable {
+                let families, clean, false_alerts, caught, missed, unscored: Int
+                let repair_catches, peer_misses: Int
+            }
+            let holdout: Holdout?
             let last: Last?
         }
         let automatic: Automatic?
@@ -1350,6 +1355,15 @@ private struct LearningView: View {
                 period("Prior 7 days", trend.previous)
                 Text("Catches use verified repairs. False alerts cover pin consistency only. \(trend.current.unscored) passes unscored this week.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let h = trend.holdout {
+                    Divider()
+                    Text("Independent controls · \(h.families - h.unscored) of \(h.families) PRs scored")
+                        .fontWeight(.semibold)
+                    Text("Pin and JSON checks · \(h.clean) clean · \(h.false_alerts) false alerts · \(h.caught) caught · \(h.missed) missed")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Separate repair evidence · \(h.repair_catches) pass catches · \(h.peer_misses) silent misses")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if let last = trend.last {
                     Text("Last sample · \(last.resolved) resolved · \(last.unresolved) open at close")
                     Text("\(last.caught) caught · \(last.missed) missed · \(last.retained) defects in final reports")
