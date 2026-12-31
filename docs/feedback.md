@@ -1,5 +1,19 @@
 # Grading locally
 
+## Compare results by repository
+
+Open **Performance → Review evidence** and pick a repository, or run `cuttlecouncil evaluate evidence`. The local service also includes the same report in `snapshot` under `performance.evidence`. The next automatic audit refresh builds it from existing records. A missing report means the cache is unavailable. No model calls, new CI runs or grading steps are needed.
+
+The two columns cover adjacent 72-hour windows by review update time. The recent window ends at the displayed hour, 24 hours behind the refresh hour. Both windows include their start and exclude their end. This gives each review a full day to collect repair proof. The CLI reports the end as Unix seconds. The weekly audit on Routing uses a different window.
+
+* **PRs with verified fixes** counts the earliest eligible review of each PR in the combined six days once. Later revisions are repeats, even across the column boundary. A hit requires a verified, uncached finding with a failing test at the reviewed head and a passing result for the same command at a different revision, recorded within 24 hours. Multiple findings still count as one hit. A missing proof is not evidence of a clean PR.
+* The service reports descriptive 95% Wilson intervals and only labels a rate higher or lower with at least 20 distinct PRs in each window and nonoverlapping intervals. Smaller samples are insufficient and overlapping intervals are inconclusive. A change in work mix or repair reporting can move this rate. It cannot establish causation or overall accuracy.
+* **Repeat calls** are reviewer calls on later reviews out of all recorded reviewer calls. **Repeats with fixes** uses the same proof deadline on those reviews. Metering excludes missing call counts. Calls measure usage, not currency. Median and p90 use available delivery times, including queueing and CI waits without adding overlapping model time. The table shows how many reviews supplied each measurement. Queue, CI wait and review p90 values use only deliveries with that phase recorded. The percentiles cannot be added.
+* **High depth** counts high plans among reviews with a recorded depth. **Coverage known** counts code reviews with measured patch coverage, including 0%. A green CI check alone does not establish coverage.
+* The comparison uses complete delivered reviews outside the independent holdout, excluding skipped passes and repeated reports or pass identities. Eligible reports without usable pass records are counted separately. Catch and control counts use current automatic pass grades from the same reviews, as described below. Unscored passes do not become clean controls. Grades may change as evidence arrives.
+
+Before changing routing, compare like-sized changes in the same repository and keep a separate, untouched evaluation set. Check for missed defects and false alerts alongside p90 and calls. These aggregates never change routing.
+
 ## Automatic pass audits
 
 Open **Routing → Sample** or run `cuttlecouncil evaluate automatic` for the latest seven days and the preceding seven days. The supervisor recalculates these counts locally after polling. No grading step, additional model call, network fetch or repository checkout is required. Windows use the review record’s update time. Counts may change when evidence arrives or is corrected. A missing denominator yields a dash.

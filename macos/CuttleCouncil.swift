@@ -2,6 +2,48 @@ import SwiftUI
 
 struct Snapshot: Decodable, Sendable {
     struct Performance: Decodable, Sendable {
+        struct Evidence: Decodable, Sendable {
+            struct Period: Decodable, Sendable {
+                let reviews, excluded, prs, repaired, calls, metered, timed, planned, high: Int
+                let code, covered, repeats, repeat_calls, repeat_metered, repeat_repairs: Int
+                let caught, missed, clean, false_alerts, passes: Int
+                let median, p90, yield_rate, queue_p90, review_p90, ci_p90: Double?
+                let queue_n, review_n, ci_n: Int
+                let interval: [Double]?
+
+                var fixes: String {
+                    guard let rate = yield_rate else { return "—" }
+                    return "\(Int((rate * 100).rounded()))%  \(repaired)/\(prs)"
+                }
+                var bounds: String {
+                    guard let interval, interval.count == 2 else { return "—" }
+                    return interval.map { "\(Int(($0 * 100).rounded()))%" }.joined(separator: "–")
+                }
+                var latency: String {
+                    guard let median, let p90 else { return "—" }
+                    return "\(Int(median.rounded()))s / \(Int(p90.rounded()))s"
+                }
+                var meanCalls: String {
+                    guard metered > 0 else { return "—" }
+                    return String(format: "%.1f", Double(calls) / Double(metered))
+                }
+            }
+            struct Repository: Decodable, Sendable {
+                let repo, direction: String
+                let current, previous: Period
+                var verdict: String {
+                    switch direction {
+                    case "higher": return "Higher verified fix rate"
+                    case "lower": return "Lower verified fix rate"
+                    case "inconclusive": return "No clear change in verified fix rate"
+                    default: return "Too few PRs to compare fix rates"
+                    }
+                }
+            }
+            let end: Int
+            let repositories: [Repository]
+        }
+        let evidence: Evidence?
         struct Timing: Decodable, Sendable {
             let median, p90: Double
             let n: Int
@@ -796,6 +838,85 @@ private struct AboutPanel: View {
     }
 }
 
+private struct EvidenceView: View {
+    typealias Evidence = Snapshot.Performance.Evidence
+    let evidence: Evidence
+    @State private var selection = ""
+
+    private func count(_ n: Int, _ d: Int) -> String {
+        d == 0 ? "—" : "\(n)/\(d)"
+    }
+
+    private func phase(_ seconds: Double?, _ n: Int) -> String {
+        guard let seconds, n > 0 else { return "—" }
+        return "\(Int(seconds.rounded()))s · \(n)"
+    }
+
+    private func row(_ name: String, _ before: String, _ after: String) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(.secondary)
+            Text(before)
+            Text(after).fontWeight(.medium)
+        }.accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        if let repo = evidence.repositories.first(where: { $0.repo == selection }) ?? evidence.repositories.first {
+            let a = repo.previous
+            let b = repo.current
+            let end = Date(timeIntervalSince1970: TimeInterval(evidence.end))
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Label("Review evidence", systemImage: "chart.bar.xaxis").font(.headline)
+                    Spacer()
+                    Picker("Repository", selection: Binding(
+                        get: { repo.repo }, set: { selection = $0 }
+                    )) {
+                        ForEach(evidence.repositories, id: \.repo) { item in
+                            Text(item.repo).tag(item.repo)
+                        }
+                    }.labelsHidden().frame(maxWidth: 174)
+                }
+                Text(repo.verdict).fontWeight(.semibold)
+                Text("Two 72h periods ending \(end.formatted(date: .abbreviated, time: .shortened)). Allows 24h for verified repairs.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Grid(alignment: .trailing, horizontalSpacing: 9, verticalSpacing: 5) {
+                    GridRow {
+                        Text("First review per PR").gridColumnAlignment(.leading)
+                        Text("Prior")
+                        Text("Recent")
+                    }.fontWeight(.semibold)
+                    row("PRs with verified fixes", a.fixes, b.fixes)
+                    row("95% interval", a.bounds, b.bounds)
+                    Divider()
+                    row("Complete reviews", "\(a.reviews)", "\(b.reviews)")
+                    row("Median / p90", a.latency, b.latency)
+                    row("Reviews timed", count(a.timed, a.reviews), count(b.timed, b.reviews))
+                    row("Queue p90 · n", phase(a.queue_p90, a.queue_n), phase(b.queue_p90, b.queue_n))
+                    row("CI wait p90 · n", phase(a.ci_p90, a.ci_n), phase(b.ci_p90, b.ci_n))
+                    row("Review p90 · n", phase(a.review_p90, a.review_n), phase(b.review_p90, b.review_n))
+                    row("Calls per review", a.meanCalls, b.meanCalls)
+                    row("Reviews metered", count(a.metered, a.reviews), count(b.metered, b.reviews))
+                    row("Repeat calls / all", count(a.repeat_calls, a.calls), count(b.repeat_calls, b.calls))
+                    row("Repeats with fixes", count(a.repeat_repairs, a.repeats), count(b.repeat_repairs, b.repeats))
+                    row("High depth / planned", count(a.high, a.planned), count(b.high, b.planned))
+                    row("Coverage known¹", count(a.covered, a.code), count(b.covered, b.code))
+                    Divider()
+                    row("Caught / scored²", count(a.caught, a.caught + a.missed), count(b.caught, b.caught + b.missed))
+                    row("False alerts / controls", count(a.false_alerts, a.false_alerts + a.clean), count(b.false_alerts, b.false_alerts + b.clean))
+                }.monospacedDigit()
+                Text("¹ Code reviews with measured patch coverage. ² Passes on known defects. Controls cover pin consistency only.")
+                Text("A verified fix needs a failing test that passed after repair. Rates depend on the changes reviewed and which fixes were recorded.")
+                if a.excluded + b.excluded > 0 {
+                    Text("\(a.excluded + b.excluded) reviews excluded without eligible passes.")
+                }
+            }
+            .font(.caption).fixedSize(horizontal: false, vertical: true)
+            .padding(10).background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
 private struct PerformanceView: View {
     let data: Snapshot.Performance
 
@@ -1188,6 +1309,9 @@ struct Panel: View {
                     VStack(alignment: .leading, spacing: 14) {
                         if tab == "performance" {
                             if let stats = data.performance {
+                                if let evidence = stats.evidence {
+                                    EvidenceView(evidence: evidence)
+                                }
                                 PerformanceView(data: stats)
                             } else {
                                 Text("Performance unavailable. Check the local runtime and grade history.")

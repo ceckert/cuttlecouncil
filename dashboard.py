@@ -468,6 +468,7 @@ def insights(root, jobs, config, batch=None, selected=()):
         report = evaluation.report(root, jobs, events, automatic=automatic)
         scores = sorted(report["rows"], key=lambda x: -x["passes"])
         performance = dict(
+            evidence=autogrades.evidence(root, config),
             jobs=len(jobs),
             verified_fixes=report["verified_fixes"],
             graded=sum(r["graded"] for r in scores),

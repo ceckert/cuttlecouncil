@@ -244,8 +244,12 @@ def project(root, jobs, events):
             return {}
         held, decisions = families.held(root), j.latest(events)
         for job in jobs:
-            if eligible(job, held):
-                rows.update(state.get(binding(job, decisions), {}))
+            try:
+                if eligible(job, held):
+                    rows.update(state.get(binding(job, decisions), {}))
+            except ERRORS:
+                # Legacy records without pass metadata cannot supply grades.
+                continue
         return rows
     except ERRORS:
         return {}
@@ -290,6 +294,166 @@ def counts(c):
     )
 
 
+DAY = 86400
+PHASES = ("queue", "ci", "review")
+DURATIONS = ("median", "p90", *(phase + "_p90" for phase in PHASES))
+FIELDS = (
+    "reviews",
+    "excluded",
+    "prs",
+    "repaired",
+    "calls",
+    "metered",
+    "timed",
+    *DURATIONS,
+    *(phase + "_n" for phase in PHASES),
+    "planned",
+    "high",
+    "code",
+    "covered",
+    "repeats",
+    "repeat_calls",
+    "repeat_metered",
+    "repeat_repairs",
+    "caught",
+    "missed",
+    "clean",
+    "false_alerts",
+    "passes",
+)
+
+
+class Evidence:
+    """Two 72-hour windows. The newest 24h are still collecting repair evidence."""
+
+    def __init__(self, now):
+        self.end = int(now // 3600) * 3600 - DAY
+        self.first = {}
+        self.counts = defaultdict(Counter)
+        self.times = defaultdict(list)
+
+    def observe(self, job, runs, decisions):
+        age = self.end - job["updated"]
+        if not 0 < age <= 6 * DAY:
+            return None
+        repo = job["repo"]
+        period = "current" if age <= 3 * DAY else "previous"
+        key = repo, period
+        c = self.counts[key]
+        if not runs:
+            c["excluded"] += 1
+            return None
+        plan = job.get("plan") or {}
+        depth = plan.get("depth")
+        timing = evaluation.timing_summary([job])
+        calls = (job.get("calls") or {}).get("reviewer")
+        metered = type(calls) is int and calls >= 0
+        proof = any(
+            repair(row, decisions, job["head"])
+            and 0 <= decisions[row["id"]].get("time", 0) - job["updated"] < DAY
+            for run in runs
+            if run.get("verified") is True
+            for row in run["observations"]
+        )
+        family = (repo, job["number"])
+        order = job["updated"], job["head"]
+        if family not in self.first or order < self.first[family][0]:
+            self.first[family] = order, key, proof, calls if metered else None
+        c["reviews"] += 1
+        c["with_repair"] += int(proof)
+        c["passes"] += len(runs)
+        if "total" in timing:
+            self.times[key].append(timing["total"]["median"])
+            for phase in PHASES:
+                if phase in timing:
+                    self.times[key, phase].append(timing[phase]["median"])
+        if metered:
+            c["metered"] += 1
+            c["calls"] += calls
+        if depth in ("high", "medium", "low"):
+            c["planned"] += 1
+            c["high"] += int(depth == "high")
+        if plan.get("code_files"):
+            c["code"] += 1
+            percent = ((job.get("context") or {}).get("coverage") or {}).get("percent")
+            c["covered"] += int(type(percent) in (float, int) and 0 <= percent <= 100)
+        return c
+
+    def snapshot(self):
+        # Each PR contributes to verified yield once across both periods.
+        buckets = {k: v.copy() for k, v in self.counts.items()}
+        for _, key, proof, calls in self.first.values():
+            c = buckets[key]
+            c["prs"] += 1
+            c["repaired"] += int(proof)
+            if calls is not None:
+                c["first_metered"] += 1
+                c["first_calls"] += calls
+        result = {}
+        for key, c in buckets.items():
+            repo, period = key
+            times = self.times[key]
+            c["timed"] = len(times)
+            c["median"] = evaluation.median(times) if times else None
+            c["p90"] = evaluation.p90(times)
+            for phase in PHASES:
+                samples = self.times[key, phase]
+                c[phase + "_p90"] = evaluation.p90(samples)
+                c[phase + "_n"] = len(samples)
+            c["repeats"] = c["reviews"] - c["prs"]
+            c["repeat_repairs"] = c["with_repair"] - c["repaired"]
+            c["repeat_metered"] = c["metered"] - c["first_metered"]
+            c["repeat_calls"] = c["calls"] - c["first_calls"]
+            result.setdefault(repo, {})[period] = {k: c[k] for k in FIELDS}
+        return dict(end=self.end, repositories=result)
+
+
+def evidence(root, config=None):
+    """Expose only known numeric fields and registered local repository names."""
+    try:
+        if config is None:
+            config = json.loads((root / "settings.json").read_text())
+        data = load(root)["evidence"]
+        end = data["end"]
+        if type(end) is not int or not 0 < end <= time.time():
+            return None
+        result = []
+        for name in sorted(config["slugs"]):
+            if not evaluation.TOKEN.fullmatch(name):
+                continue
+            periods = data["repositories"].get(name, {})
+            pair = {}
+            for key in ("previous", "current"):
+                raw = periods.get(key, {})
+                c = {k: raw.get(k, None if k in DURATIONS else 0) for k in FIELDS}
+                for field, value in c.items():
+                    if field in DURATIONS and (
+                        value is None or evaluation.duration(value)
+                    ):
+                        continue
+                    if type(value) is not int or not 0 <= value < 2**53:
+                        return None
+                if not c["repaired"] <= c["prs"] <= c["reviews"]:
+                    return None
+                c["yield_rate"] = evaluation.ratio(c["repaired"], c["prs"])
+                c["interval"] = evaluation.interval(c["repaired"], c["prs"])
+                pair[key] = c
+            before, after = pair["previous"], pair["current"]
+            direction = "insufficient"
+            if min(before["prs"], after["prs"]) >= 20:
+                lo, hi = before["interval"]
+                lower, upper = after["interval"]
+                direction = (
+                    "higher"
+                    if lower > hi
+                    else "lower" if upper < lo else "inconclusive"
+                )
+            result.append(dict(repo=name, direction=direction, **pair))
+        return dict(end=end, repositories=result)
+    except ERRORS:
+        return None
+
+
 def refresh(root, batch):
     """Rebuild disposable grades. Bound new Git work and reuse immutable pin checks."""
     now = time.time()
@@ -300,6 +464,7 @@ def refresh(root, batch):
     decisions = j.latest(events)
     heads = {item["head"] for item in batch["items"]} if batch else set()
     current, previous = Counter(), Counter()
+    trend = Evidence(now)
     rows, pins, selected, automatic = {}, {}, [], {}
     remaining = 8
     deadline = time.monotonic() + 2
@@ -325,6 +490,10 @@ def refresh(root, batch):
             bucket = current if age < WEEK else previous
             if 0 <= age < 2 * WEEK:
                 bucket["passes"] += len(runs)
+            try:
+                evidence_counts = trend.observe(job, runs, decisions)
+            except ERRORS:
+                evidence_counts = None
             positive = any(
                 repair(row, decisions, job["head"])
                 for r in runs
@@ -371,6 +540,10 @@ def refresh(root, batch):
             grades = derive(root, job, decisions, contract)
             if grades:
                 rows[binding(job, decisions)] = grades
+                if evidence_counts is not None:
+                    evidence_counts.update(
+                        x["label"].replace("-", "_") for x in grades.values()
+                    )
                 if sampled:
                     automatic.update(grades)
                 if 0 <= age < 2 * WEEK:
@@ -389,6 +562,7 @@ def refresh(root, batch):
         version=1,
         rows=rows,
         pins=pins,
+        evidence=trend.snapshot(),
         current=counts(current),
         previous=counts(previous),
         last=old.get("last"),

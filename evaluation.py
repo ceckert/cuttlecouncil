@@ -440,6 +440,10 @@ def replay(cases, cutoff):
 
 
 def command(root, args):
+    if args == ["evidence"]:
+        import autogrades
+
+        return autogrades.evidence(root)
     if args == ["automatic"]:
         import autogrades
 
