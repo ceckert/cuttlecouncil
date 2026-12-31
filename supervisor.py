@@ -42,7 +42,7 @@ FIELDS = (
 )
 MAX_PRIORITY_WAIT = 600
 DEFAULTS = ["codex", "claude:opus", "agy:gemini-helium-medium"]
-SLUG = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+")
+SLUG = r.SLUG
 
 
 def save(path, obj):
@@ -111,16 +111,7 @@ def record(path, job, status):
     save(path, job)
 
 
-def github_origin(directory):
-    url = r.git("remote", "get-url", "origin", cwd=directory).decode().strip()
-    match = re.fullmatch(
-        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)",
-        url,
-    )
-    slug = match[1].removesuffix(".git") if match else ""
-    if not SLUG.fullmatch(slug) or slug.split("/")[1] in (".", ".."):
-        raise r.Failure("expected a GitHub SSH or HTTPS origin without credentials")
-    return slug, url
+github_origin = r.github_origin
 
 
 def origin(directory):
@@ -139,39 +130,57 @@ def ensure_commits(repo, base, head, directory):
         r.rev(head, cwd=directory)
         r.rev(base, cwd=directory)
     except r.Failure:
-        # Only this fetch can use the timer's agent. Never change the shared
-        # scanner/reviewer environment or save a socket path across logins.
-        env = dict(r.environment(), GIT_TERMINAL_PROMPT="0")
-        if url.startswith(("git@github.com:", "ssh://git@github.com/")):
-            agent = os.environ.get("SSH_AUTH_SOCK")
-            if agent:
-                env["SSH_AUTH_SOCK"] = agent
-        # Fetch objects from the URL just checked. Do not change tracking refs.
+        # Only the fetch helper can use the timer's agent. Never change
+        # scanner/reviewer environments or save a socket path across logins.
         try:
-            r.run(
-                [
-                    "git",
-                    "fetch",
-                    "--no-tags",
-                    "--no-write-fetch-head",
-                    "--no-recurse-submodules",
-                    "--no-auto-maintenance",
-                    url,
-                    base,
-                    head,
-                ],
-                cwd=directory,
-                env=env,
-            )
+            r.fetch_objects(directory, url, base, head)
         except r.Failure as exc:
             raise CommitFetchFailed("Git fetch failed") from exc
     return r.git("merge-base", base, head, cwd=directory).decode().strip()
+
+
+def short_grace(job, plan, stats, diff):
+    """Skip only the extra timer turn on small, low-risk, pending edits."""
+    if (
+        plan["depth"] == "high"
+        or not 0 < plan["files"] <= 5
+        or plan["changed_lines"] > 150
+        or plan["assertions_removed"]
+        or any(
+            job.get(k) for k in ("operator_retry", "restart_retry", "evidence_retry")
+        )
+    ):
+        return False
+    signals = planner.jev_features(plan, stats=stats, diff=diff)
+    if (
+        signals["risks"]
+        or signals["skipped_tests_added"]
+        or signals["error_branches_changed"]
+        or signals["is_dependency_bump"]
+        or any(v for k, v in signals.items() if k.startswith("touches_"))
+        or re.search(
+            r"^(?:deleted file|old mode|new mode|Binary files |[-+]Subproject commit )",
+            diff,
+            re.M,
+        )
+    ):
+        return False
+    paths = [row.split("\t", 2)[2] for row in stats.rstrip("\0").split("\0") if row]
+    if any(planner.DEP_FILE_RE.search(path) for path in paths):
+        return False
+    # A test edit is not a coverage result. Allow the collector its usual
+    # opportunity to contribute even when the patch adds assertions.
+    return not any(
+        path.endswith((".go", ".ts", ".tsx")) and not context_index.is_test(path)
+        for path in paths
+    )
 
 
 def wait_for_ci(job, config, ci):
     return (
         config.get("ci_wait")
         and not job.get("ci_deferred")
+        and not job.get("ci_fast")
         and ci["pending"]
         and not ci["failed"]
         and ci["patch_percent"] is None
@@ -183,10 +192,10 @@ def large_review(job):
     if "large_review" not in job:
         return True
     # Honor the revision binding of an existing explicit retry-large request.
-    return (
-        job.get("operator_retry") is True
-        and job.get("large_review") == [job["base"], job["head"]]
-    )
+    return job.get("operator_retry") is True and job.get("large_review") == [
+        job["base"],
+        job["head"],
+    ]
 
 
 def inspect_pr(repo, job, config, *, preview=False):
@@ -195,15 +204,32 @@ def inspect_pr(repo, job, config, *, preview=False):
     base = ensure_commits(slug, job["base"], job["head"], directory)
     large = not preview and large_review(job)
     if config.get("planner") == "jev":
-        stats, diff = planner.read_patch(base, job["head"], repo=directory, large=large)
-        plan = planner.assess(stats, diff, planner.ci(slug, job["head"]))
+        with futures.ThreadPoolExecutor(max_workers=1) as executor:
+            check = executor.submit(planner.ci, slug, job["head"])
+            stats, diff = planner.read_patch(
+                base, job["head"], repo=directory, large=large
+            )
+            plan = planner.assess(stats, diff, check.result())
         # A preview is local. A deferred job gets a fresh plan on the next poll.
         if preview:
             return base, dict(plan, classifier=dict(backend="heuristic", preview=True))
+        job.pop("ci_fast", None)
         if wait_for_ci(job, config, plan["ci"]):
-            return base, plan
+            registry = config.get("coverage")
+            trust = registry.get(slug) if isinstance(registry, dict) else None
+            if (
+                not isinstance(trust, dict)
+                or trust.get("workflow") != ".github/workflows/council-coverage.yml"
+                or trust.get("suite") != "council-lines"
+                or not short_grace(job, plan, stats, diff)
+            ):
+                return base, plan
+            job["ci_fast"] = True
         return base, planner.apply_jev(
-            plan, stats=stats, diff=diff, thresholds=config.get("jev_thresholds"),
+            plan,
+            stats=stats,
+            diff=diff,
+            thresholds=config.get("jev_thresholds"),
             calls=job.get("calls"),
         )
     return base, planner.plan(base, job["head"], slug, repo=directory, large=large)
@@ -371,6 +397,8 @@ class RepeatChecks:
 def handle_pr(repo, job, config, guard=None, report=None):
     head = job["head"]
     calls = job.setdefault("calls", dict(reviewer=0, jev=0))
+    job["ci_policy"] = 1
+    job.pop("ci_fast", None)
     base, plan = inspect_pr(repo, job, config)
     # One chance per head for CI evidence to arrive. Keep the worker available
     # for other PRs and use the ordinary eligibility checks on the next poll.
@@ -419,40 +447,53 @@ def handle_pr(repo, job, config, guard=None, report=None):
             return True
 
     prepared = None
-    refresh = RepeatChecks(config["slugs"][repo], job)
+    index_task = None
+    slug = config["slugs"][repo]
+    trust = config.get("coverage")
+    hits = {}
+    refresh = RepeatChecks(slug, job)
+
+    def index_patch(inputs):
+        with tempfile.TemporaryDirectory() as private:
+            return context_index.build(
+                directory,
+                slug,
+                head,
+                inputs,
+                private,
+                trust.get(slug) if isinstance(trust, dict) else None,
+                hits=hits,
+            )
 
     def select(paths, raw):
-        nonlocal prepared
+        nonlocal prepared, index_task
         prepared = paths, raw
-        job["scope"], selected = followup.select(ROOT, config, job, paths, raw, refresh=refresh)
+        # Overlap the exact-head CI read and local source index with selection,
+        # fragment preparation and scans. Neither task can dispatch reviewers.
+        index_task = executor.submit(index_patch, prepared)
+        job["scope"], selected = followup.select(
+            ROOT, config, job, paths, raw, refresh=refresh
+        )
         return selected
 
     with tempfile.TemporaryDirectory() as cwd:
         hinted = set()
-        parts = r.prepare(
-            base,
-            head,
-            cwd,
-            focus,
-            repo=directory,
-            select=select,
-            hinted=hinted,
-            links=links,
-            large=large_review(job),
-        )
+        with futures.ThreadPoolExecutor(max_workers=1) as executor:
+            parts = r.prepare(
+                base,
+                head,
+                cwd,
+                focus,
+                repo=directory,
+                select=select,
+                hinted=hinted,
+                links=links,
+                large=large_review(job),
+            )
+            job["context"] = (
+                index_task.result() if index_task else index_patch(prepared)
+            )
         job["chunks"] = len(parts)
-        slug = config["slugs"][repo]
-        trust = config.get("coverage")
-        hits = {}
-        job["context"] = context_index.build(
-            directory,
-            slug,
-            head,
-            prepared,
-            cwd,
-            trust.get(slug) if isinstance(trust, dict) else None,
-            hits=hits,
-        )
         delta_anchors = set()
         prior = replanning.observe(
             ROOT, config, job, parts, prepared, verified_panel, delta_anchors
@@ -1301,6 +1342,7 @@ def tick(config, seed=False):
                 import autogrades
 
                 autogrades.activation(ROOT)
+                autogrades.activation(ROOT, autogrades.CI_START)
             except (OSError, ValueError, ImportError):
                 pass
         latest = LatestPoll(discover(config, seed))
@@ -1310,9 +1352,14 @@ def tick(config, seed=False):
         admit_approvals()
         admit_retries(config, latest.snapshot)
         todo = ready(latest.snapshot, set(), recover=True)
-        if todo:
-            with poll_while_busy(config, latest):
-                run_batch(todo, config, latest)
+        with futures.ThreadPoolExecutor(max_workers=1) as maintenance:
+            if config.get("coverage"):
+                import late_coverage
+
+                maintenance.submit(late_coverage.background, ROOT, config)
+            if todo:
+                with poll_while_busy(config, latest):
+                    run_batch(todo, config, latest)
         # Optional local measurement must never block delivery or polling.
         try:
             import audits

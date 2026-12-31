@@ -10,6 +10,15 @@ struct Snapshot: Decodable, Sendable {
                 let median, p90, yield_rate, queue_p90, review_p90, ci_p90: Double?
                 let queue_n, review_n, ci_n: Int
                 let targeted, zero_hit, refocused: Int?
+                let ci_fast, ci_seconds, partial, late_full, late_partial, line_hits, line_total: Int?
+
+                var meanGrace: String {
+                    guard let ci_seconds, timed > 0 else { return "—" }
+                    return String(format: "%.1fs", Double(ci_seconds) / Double(timed))
+                }
+
+                var recovered: Int { (late_full ?? 0) + (late_partial ?? 0) }
+                var available: Int { covered + (partial ?? 0) + recovered }
                 let interval: [Double]?
 
                 var fixes: String {
@@ -45,7 +54,7 @@ struct Snapshot: Decodable, Sendable {
                 let start, through: Int
                 let repositories: [Repository]
             }
-            let rollout: Rollout?
+            let rollout, ci_rollout: Rollout?
             struct Repository: Decodable, Sendable {
                 let trial: Trial?
                 let repo, direction: String
@@ -864,9 +873,14 @@ private struct EvidenceView: View {
     typealias Evidence = Snapshot.Performance.Evidence
     let evidence: Evidence
     @State private var selection = ""
-    @State private var rolling = false
+    @State private var period = "ci"
 
-    private var rollout: Evidence.Rollout? { rolling ? nil : evidence.rollout }
+    private var rollout: Evidence.Rollout? {
+        if period == "trend" { return nil }
+        return period == "ci" ? evidence.ci_rollout ?? evidence.rollout : evidence.rollout
+    }
+
+    private var showCI: Bool { period == "ci" && evidence.ci_rollout != nil }
     private var rows: [Evidence.Repository] { rollout?.repositories ?? evidence.repositories }
 
     private func trialView(_ t: Evidence.Trial) -> some View {
@@ -886,6 +900,10 @@ private struct EvidenceView: View {
 
     private func count(_ n: Int, _ d: Int) -> String {
         d == 0 ? "—" : "\(n)/\(d)"
+    }
+
+    private func late(_ p: Evidence.Period) -> String {
+        p.code == 0 ? "—" : "\(p.late_full ?? 0) / \(p.late_partial ?? 0)"
     }
 
     private func phase(_ seconds: Double?, _ n: Int) -> String {
@@ -918,10 +936,14 @@ private struct EvidenceView: View {
                         }
                     }.labelsHidden().frame(maxWidth: 174)
                 }
-                if evidence.rollout != nil {
-                    Picker("Comparison", selection: $rolling) {
-                        Text("Before / After").tag(false)
-                        Text("Rolling trend").tag(true)
+                if evidence.rollout != nil || evidence.ci_rollout != nil {
+                    Picker("Comparison", selection: Binding(
+                        get: { period == "ci" && evidence.ci_rollout == nil ? "focus" : period },
+                        set: { period = $0 }
+                    )) {
+                        if evidence.ci_rollout != nil { Text("CI & coverage").tag("ci") }
+                        if evidence.rollout != nil { Text("Review focus").tag("focus") }
+                        Text("Trend").tag("trend")
                     }.pickerStyle(.segmented).labelsHidden()
                 }
                 Text(repo.verdict).fontWeight(.semibold)
@@ -949,6 +971,11 @@ private struct EvidenceView: View {
                     row("Median / p90", a.latency, b.latency)
                     row("Reviews timed", count(a.timed, a.reviews), count(b.timed, b.reviews))
                     row("Queue p90 · n", phase(a.queue_p90, a.queue_n), phase(b.queue_p90, b.queue_n))
+                    if showCI {
+                        row("CI wait / review", a.meanGrace, b.meanGrace)
+                        row("Waited for CI", count(a.ci_n, a.timed), count(b.ci_n, b.timed))
+                        row("Skipped extra poll", "—", count(b.ci_fast ?? 0, b.reviews))
+                    }
                     row("CI wait p90 · n", phase(a.ci_p90, a.ci_n), phase(b.ci_p90, b.ci_n))
                     row("Review p90 · n", phase(a.review_p90, a.review_n), phase(b.review_p90, b.review_n))
                     row("Calls per review", a.meanCalls, b.meanCalls)
@@ -956,8 +983,18 @@ private struct EvidenceView: View {
                     row("Repeat calls / all", count(a.repeat_calls, a.calls), count(b.repeat_calls, b.calls))
                     row("Repeats with fixes", count(a.repeat_repairs, a.repeats), count(b.repeat_repairs, b.repeats))
                     row("High depth / planned", count(a.high, a.planned), count(b.high, b.planned))
-                    row("Coverage known¹", count(a.covered, a.code), count(b.covered, b.code))
-                    if rollout != nil {
+                    if showCI {
+                        Divider()
+                        row("Full at review", count(a.covered, a.code), count(b.covered, b.code))
+                        row("Partial at review", count(a.partial ?? 0, a.code), count(b.partial ?? 0, b.code))
+                        row("Late · full / partial", late(a), late(b))
+                        row("Any line data¹", count(a.available, a.code), count(b.available, b.code))
+                        row("Lines hit / measured", count(a.line_hits ?? 0, a.line_total ?? 0),
+                            count(b.line_hits ?? 0, b.line_total ?? 0))
+                    } else {
+                        row("Coverage known¹", count(a.covered, a.code), count(b.covered, b.code))
+                    }
+                    if rollout != nil && !showCI {
                         row("Test probes · reviews", "—", count(b.targeted ?? 0, b.reviews))
                         row("Zero-hit probes", "—", count(b.zero_hit ?? 0, b.targeted ?? 0))
                         row("Jev repeat focus", "—", count(b.refocused ?? 0, b.reviews))
@@ -966,7 +1003,11 @@ private struct EvidenceView: View {
                     row("Caught / scored²", count(a.caught, a.caught + a.missed), count(b.caught, b.caught + b.missed))
                     row("False alerts / controls", count(a.false_alerts, a.false_alerts + a.clean), count(b.false_alerts, b.false_alerts + b.clean))
                 }.monospacedDigit()
-                Text("¹ Code reviews with measured patch coverage. ² Passes on known defects. Controls cover pin consistency only.")
+                if showCI {
+                    Text("¹ Code reviews with any verified line data. Late reports in either column arrived after the original check. Unmeasured lines remain unknown. ² Passes on known defects.")
+                } else {
+                    Text("¹ Code reviews with measured patch coverage. ² Passes on known defects. Controls cover pin consistency only.")
+                }
                 Text("A verified fix needs a failing test that passed after repair. Rates depend on the changes reviewed and which fixes were recorded.")
                 if a.excluded + b.excluded > 0 {
                     Text("\(a.excluded + b.excluded) reviews excluded without eligible passes.")

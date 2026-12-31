@@ -232,6 +232,20 @@ def workflow_blob(directory, commit, workflow):
     return blob
 
 
+def ensure_tip(directory, slug, tip):
+    """Fetch only GitHub's exact main object. Never move shared refs."""
+    require(re.fullmatch("[0-9a-f]{40}", tip))
+    try:
+        kind = git(directory, "cat-file", "-t", tip)
+    except r.Failure:
+        origin, url = r.github_origin(directory)
+        if origin != slug:
+            raise r.Failure("unexpected origin")
+        r.fetch_objects(directory, url, tip, timeout=10)
+        kind = git(directory, "cat-file", "-t", tip)
+    require(kind.strip() == b"commit")
+
+
 def verify_workflow(directory, slug, head, trust):
     workflow = trust["workflow"]
     actual = workflow_blob(directory, head, workflow)
@@ -246,7 +260,7 @@ def verify_workflow(directory, slug, head, trust):
     ref = json.loads(github(f"{slug}/git/ref/heads/main"))
     require(ref["ref"] == "refs/heads/main" and ref["object"]["type"] == "commit")
     tip = ref["object"]["sha"]
-    require(re.fullmatch("[0-9a-f]{40}", tip))
+    ensure_tip(directory, slug, tip)
     revisions = (
         git(
             directory,
@@ -265,6 +279,10 @@ def verify_workflow(directory, slug, head, trust):
     require(any(workflow_blob(directory, rev, workflow) == actual for rev in revisions))
     require(old == new or collector_tree(old) == collector_tree(new))
     return actual
+
+
+class NoReport(ValueError):
+    """Successful collector with no line report for this patch."""
 
 
 def artifact(directory, slug, head, trust):
@@ -294,6 +312,8 @@ def artifact(directory, slug, head, trust):
     require(run["head_repository"]["full_name"] == slug)
     require(run["status"] == "completed" and run["conclusion"] == "success")
     report = json.loads(get(f"runs/{rid}/artifacts?name={suite}&per_page=2"))
+    if report["total_count"] == 0 and report["artifacts"] == []:
+        raise NoReport("no line artifact")
     require(report["total_count"] == 1)
     (item,) = report["artifacts"]
     require(item["name"] == suite and item["expired"] is False)

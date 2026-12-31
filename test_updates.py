@@ -209,6 +209,12 @@ class Releases(unittest.TestCase):
         with patch.object(u, "RUNTIME", previous):
             self.assertIn("autogrades.py", u.target_runtime(Path(u.__file__).parent))
 
+    def test_upgrade_from_runtime_without_coverage_worker(self):
+        source = Path(u.__file__).parent
+        previous = tuple(name for name in u.RUNTIME if name != "late_coverage.py")
+        with patch.object(u, "RUNTIME", previous):
+            self.assertIn("late_coverage.py", u.target_runtime(source))
+
     def test_upgrade_from_runtime_without_family_audits(self):
         source = Path(u.__file__).parent
         previous = tuple(name for name in u.RUNTIME if name != "families.py")
