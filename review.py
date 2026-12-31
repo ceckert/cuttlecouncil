@@ -227,6 +227,45 @@ def git(*args, cwd=None):
     return run(["git", *args], cwd=cwd)[0]
 
 
+SLUG = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+")
+
+
+def github_origin(directory):
+    url = git("remote", "get-url", "origin", cwd=directory).decode().strip()
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)",
+        url,
+    )
+    slug = match[1].removesuffix(".git") if match else ""
+    if not SLUG.fullmatch(slug) or slug.split("/")[1] in (".", ".."):
+        raise Failure("expected a GitHub SSH or HTTPS origin without credentials")
+    return slug, url
+
+
+def fetch_objects(directory, url, *revisions, timeout=120):
+    """Only callers with a verified GitHub origin may use the login agent."""
+    env = dict(environment(), GIT_TERMINAL_PROMPT="0")
+    if url.startswith(("git@github.com:", "ssh://git@github.com/")):
+        agent = os.environ.get("SSH_AUTH_SOCK")
+        if agent:
+            env["SSH_AUTH_SOCK"] = agent
+    run(
+        [
+            "git",
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            url,
+            *revisions,
+        ],
+        cwd=directory,
+        env=env,
+        timeout=timeout,
+    )
+
+
 def rev(name, *, cwd=None):
     return (
         git("rev-parse", "--verify", "--end-of-options", name + "^{commit}", cwd=cwd)

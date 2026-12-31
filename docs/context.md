@@ -1,6 +1,6 @@
 # Local context and test evidence
 
-After the normal path, patch and prompt checks, the supervisor annotates each new review job with a private `context` record. Inspect the record with `cuttlecouncil show JOB_ID` in a private terminal. The existing planner, CI grace, role selection, review prompts, labels and public receipt stay unchanged. A context failure leaves evidence unknown. No PR code, tests, hooks, parsers supplied by a project or dependencies run on the workstation.
+After path checks, the supervisor builds a private `context` record while preparing and scanning reviewer prompts. Inspect the record with `cuttlecouncil show JOB_ID` in a private terminal. The supervisor uses exact line hits to prioritize test probes before the final prompt scan. Late evidence never changes the original review. A context failure leaves evidence unknown. No PR code, tests, hooks, parsers supplied by a project or dependencies run on the workstation.
 
 ## Reading the record
 
@@ -32,7 +32,15 @@ For each eligible job with a matching blob, the signed-in GitHub CLI may make th
 
 `covered` and `total` count hits and instrumented executable lines among added lines outside tests and documentation. The percentage is unknown if no changed lines were measured or any changed source with additions lacks line records. Unsupported, expired, rerun, malformed, stale or unverifiable reports remain unknown. The metric does not establish branch or behavior coverage. Existing CI summaries in `plan.ci` remain separate and do not become trusted evidence.
 
+### Recover missing evidence
+
+When coverage is configured, the worker checks up to two recently delivered revisions per tick in parallel with reviews. It prefers newer work within the collector's three-day retention period and excludes partial reviews and held-out families. A missing or unfinished run can be retried after 90 seconds, five minutes, 15 minutes and an hour. Successful runs with no matching report are left unknown. Every recovery verifies the origin, merge base and original head and applies the same workflow, run and artifact checks. It uses ordinary read requests and does not start CI, rerun inference, change a receipt or create a grade.
+
+The separate private `late-coverage.json` cache retains counts and provenance for up to 14 days. The lookup binds repository, workflow settings, revisions and original context. Switching the trust configuration invalidates that lookup. Compare original and late evidence in **Performance → Review evidence → CI & coverage**.
+
 ### Follow routine updates on main
+
+For a permitted version update the verifier reads GitHub's current main SHA. If that commit is missing locally, it fetches only the pinned object and its required history from the matching registered GitHub origin without changing branches, tracking refs or the checkout. All history and collector checks still apply. An unavailable object keeps coverage unknown.
 
 Exact matching is the default. For a reviewed Council producer, add `"follow_main": true` alongside its `"blob"` in that repository's entry. Keep the audited blob as the fixed baseline. CC never rewrites it. Use this only where you trust the main branch's toolchain updates and have checked that the version lines below are actual workflow steps.
 

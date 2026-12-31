@@ -168,6 +168,10 @@ By default the supervisor reviews immediately. Run `cuttlecouncil ci-wait on` to
 
 When checks are pending and neither signal is available, the job stays queued without submitting a prompt. `result` reports `waiting_for_ci: true`. Other PRs can still run. On its next eligible tick the worker refreshes the plan and proceeds even if checks are still pending. The service aims for a 45-second grace period. This is one poll, so discovery time, a busy worker, sleep or a delayed timer can extend it. More frequent polls use more GitHub API requests. They do not submit a second review of the same head. Manual users can run `tick` again. A new head supersedes the waiting job.
 
+With Jev, CI grace enabled and the standard `council-coverage.yml` / `council-lines` collector, small low-risk revisions can bypass the extra poll. The limit is five files and 150 changed lines. Changes to production Go, TypeScript or TSX keep the usual opportunity to collect line evidence, even if tests were added. The same applies to high depth, detected risk areas, removed assertions, new skipped tests, dependency updates and retries. Existing CI failures remain visible. This optimization does not remove any reviewer or authorize reuse of a pending panel.
+
+The worker reads check status while preparing the triage diff. It overlaps local indexing and the exact-head coverage lookup with preparation and scanning of reviewer prompts. All scans and evidence checks still finish before inference.
+
 No wait applies when check data is unavailable, a check already failed, or patch coverage is reported. Later CI changes never trigger a second review of a completed head.
 
 ## Follow-up reviews
@@ -379,4 +383,4 @@ The local `plan` preview keeps its 1,000,000-byte limit. Older jobs that already
 
 ## Local review evidence
 
-See [committed context and optional trusted LCOV reports](context.md). This evidence stays local and never controls the production review plan.
+See [committed context and optional trusted LCOV reports](context.md). Line evidence can guide test probes. It does not reduce production review scope.

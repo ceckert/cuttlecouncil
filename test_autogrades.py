@@ -399,6 +399,60 @@ class Automatic(unittest.TestCase):
                 self.assertEqual(row["current"]["yield_rate"], 0)
                 self.assertEqual(row["previous"]["reviews"], 1)
 
+    def test_ci_windows_separate_late_lines_from_original_input(self):
+        import late_coverage as late
+
+        now = int(time.time())
+        self.settings["coverage"] = {"demo/app": dict(suite="probe")}
+        audits.store(self.root, self.settings, "settings.json")
+        audits.store(self.root, now - 300, auto.START)
+        audits.store(self.root, now - 100, auto.CI_START)
+        self.job.update(
+            updated=now - 150,
+            base="1" * 40,
+            merge_base="2" * 40,
+            review_version="review-adaptive-v6",
+            plan=dict(code_files=1),
+            seconds=dict(ci=49, review=40),
+            context=dict(
+                fingerprint="a" * 64, coverage=dict(covered=1, total=4, percent=None)
+            ),
+        )
+        after = dict(
+            self.job,
+            number=2,
+            updated=now - 10,
+            ci_policy=1,
+            ci_fast=True,
+            seconds=dict(review=35),
+            head="3" * 40,
+            passes=[dict(self.second, id="4" * 64)],
+            context=dict(
+                fingerprint="b" * 64, coverage=dict(covered=0, total=0, percent=None)
+            ),
+        )
+        audits.store(self.root / "jobs", after, "after.json")
+        audits.store(
+            self.root,
+            {
+                late.key(after, self.settings): dict(
+                    coverage=dict(covered=2, total=6, percent=33.33)
+                )
+            },
+            late.FILE,
+        )
+        self.refresh()
+        result = auto.evidence(self.root)
+        self.assertEqual(result["rollout"]["start"], now - 300)
+        self.assertEqual(result["rollout"]["repositories"][0]["current"]["reviews"], 2)
+        row = result["ci_rollout"]["repositories"][0]
+        a, b = row["previous"], row["current"]
+        self.assertEqual((a["ci_seconds"], a["partial"], a["covered"]), (49, 1, 0))
+        self.assertEqual((b["ci_fast"], b["ci_seconds"], b["covered"]), (1, 0, 0))
+        self.assertEqual((b["late_full"], b["line_hits"], b["line_total"]), (1, 2, 6))
+        self.assertNotIn(after["head"], json.dumps(result))
+        self.assertNotIn("fingerprint", json.dumps(result))
+
     def test_pin_contract_is_independent_and_narrow(self):
         repo = self.root / "repo"
         repo.mkdir()

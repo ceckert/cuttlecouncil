@@ -353,6 +353,62 @@ class Context(unittest.TestCase):
         with self.github(main=main), self.assertRaises(ValueError):
             ctx.artifact(self.repo, self.slug, self.head, trust)
 
+    def test_late_report_bound_to_review_and_settings_without_mutation(self):
+        import late_coverage as late
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s.r, "scan"):
+            root = Path(tmp)
+            (root / "jobs").mkdir()
+            cfg = dict(
+                repos={"toy": str(self.repo)},
+                slugs={"toy": self.slug},
+                coverage={self.slug: self.trust},
+            )
+            job = dict(
+                kind="review",
+                status="clear",
+                complete=True,
+                skipped=[],
+                repo="toy",
+                number=1,
+                base=self.base,
+                merge_base=self.base,
+                head=self.head,
+                updated=int(time.time()) - 300,
+                plan=dict(code_files=3),
+                context=self.build(),
+            )
+            path = root / "jobs/test.json"
+            s.save(path, job)
+            original = path.read_bytes()
+            with self.github(run_update=dict(status="in_progress")):
+                late.refresh(root, cfg)
+            self.assertIsNone(late.recovered(job, cfg, late.load(root)))
+            with patch.object(
+                time, "time", return_value=job["updated"] + 500
+            ), self.github():
+                late.refresh(root, cfg)
+            cache = late.load(root)
+            self.assertEqual(
+                late.recovered(job, cfg, cache), dict(covered=2, total=3, percent=66.67)
+            )
+            self.assertEqual(path.read_bytes(), original)
+            self.assertNotIn("worker.go", json.dumps(cache))
+            with patch.object(ctx, "artifact") as again:
+                late.refresh(root, cfg)
+                again.assert_not_called()
+            self.assertIsNone(late.recovered(dict(job, head="e" * 40), cfg, cache))
+            self.assertIsNone(
+                late.recovered(
+                    job,
+                    dict(cfg, coverage={self.slug: dict(self.trust, suite="other")}),
+                    cache,
+                )
+            )
+            self.assertFalse(late.candidate(dict(job, status="incomplete"), cfg))
+            self.assertFalse(late.candidate(dict(job, head="e" * 40), cfg))
+
     def test_pinned_lcov_uses_only_changed_executable_lines(self):
         with self.github(), patch.object(s.r, "scan"):
             result = self.build(self.trust)

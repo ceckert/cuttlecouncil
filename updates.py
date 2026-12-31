@@ -32,6 +32,7 @@ RUNTIME = (
     "planner.py",
     "replanning.py",
     "context_index.py",
+    "late_coverage.py",
     "services.py",
     "system_one.py",
     "dashboard.py",

@@ -23,6 +23,13 @@ final class EvidenceTests: XCTestCase {
         """
         typealias Period = Snapshot.Performance.Evidence.Period
         let missing = try JSONDecoder().decode(Period.self, from: Data(period.utf8))
+        XCTAssertEqual(missing.meanGrace, "—")
+        let partial = period.dropLast() + ",\"ci_seconds\":21,\"partial\":1,\"late_full\":1}"
+        let late = try JSONDecoder().decode(Period.self, from: Data(partial.utf8))
+        XCTAssertEqual(late.available, 2)
+        XCTAssertEqual(late.covered, 0)
+        XCTAssertEqual(late.recovered, 1)
+        XCTAssertEqual(late.meanGrace, "—")
         XCTAssertEqual(missing.bounds, "—")
         XCTAssertEqual(missing.latency, "—")
         XCTAssertEqual(missing.meanCalls, "2.0")

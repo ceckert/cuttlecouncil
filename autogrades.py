@@ -10,6 +10,7 @@ import audits
 import evaluation
 import families
 import judgments as j
+import late_coverage
 
 FILE = "automatic-audits.json"
 WEEK = 7 * 86400
@@ -323,6 +324,13 @@ FIELDS = (
     "targeted",
     "zero_hit",
     "refocused",
+    "ci_fast",
+    "ci_seconds",
+    "partial",
+    "late_full",
+    "late_partial",
+    "line_hits",
+    "line_total",
 )
 
 
@@ -335,7 +343,7 @@ class Evidence:
         self.counts = defaultdict(Counter)
         self.times = defaultdict(list)
 
-    def observe(self, job, runs, decisions):
+    def observe(self, job, runs, decisions, late=None):
         age = self.end - job["updated"]
         if not 0 < age <= 6 * DAY:
             return None
@@ -369,7 +377,9 @@ class Evidence:
         c["zero_hit"] += any(x["measured"] for x in probes)
         c["refocused"] += any(x["repeat"] for x in probes)
         c["passes"] += len(runs)
+        c["ci_fast"] += job.get("ci_fast") is True
         if "total" in timing:
+            c["ci_seconds"] += round(timing.get("ci", {}).get("median", 0))
             self.times[key].append(timing["total"]["median"])
             for phase in PHASES:
                 if phase in timing:
@@ -382,8 +392,17 @@ class Evidence:
             c["high"] += int(depth == "high")
         if plan.get("code_files"):
             c["code"] += 1
-            percent = ((job.get("context") or {}).get("coverage") or {}).get("percent")
-            c["covered"] += int(type(percent) in (float, int) and 0 <= percent <= 100)
+            coverage = (job.get("context") or {}).get("coverage") or {}
+            percent = coverage.get("percent")
+            if type(percent) in (float, int) and 0 <= percent <= 100:
+                c["covered"] += 1
+            elif coverage.get("total"):
+                c["partial"] += 1
+            elif late:
+                coverage = late
+                c["late_full" if late.get("percent") is not None else "late_partial"] += 1
+            c["line_hits"] += coverage.get("covered", 0)
+            c["line_total"] += coverage.get("total", 0)
         return c
 
     def snapshot(self):
@@ -519,11 +538,14 @@ def benchmark(job, decisions):
 START = "adaptive-v6-start.json"
 
 
-def activation(root):
+CI_START = "ci-coverage-start.json"
+
+
+def activation(root, name=START):
     """Persist once, independently of the disposable automatic grades cache."""
-    path = root / START
+    path = root / name
     if not path.exists():
-        audits.store(root, int(time.time()), START)
+        audits.store(root, int(time.time()), name)
     if path.is_symlink():
         raise ValueError("unexpected rollout symlink")
     stamp = json.loads(path.read_text())
@@ -575,8 +597,10 @@ def evidence(root, config=None):
         if type(end) is not int or not 0 < end <= time.time():
             return None
         result = dict(end=end, repositories=comparison(data, config))
-        rollout = cache.get("rollout")
-        if rollout:
+        for field in ("rollout", "ci_rollout"):
+            rollout = cache.get(field)
+            if not rollout:
+                continue
             start, through = rollout["start"], rollout["through"]
             if not (
                 type(start) is type(through) is int
@@ -588,6 +612,8 @@ def evidence(root, config=None):
                 if through < start + 4 * DAY:
                     row["direction"] = "collecting"
                     row["current"].update(yield_rate=None, interval=None)
+                if field == "ci_rollout":
+                    continue
                 raw = cache["trials"].get(row["repo"], {})
                 counts = {k: raw.get(k, 0) for k in TRIAL_FIELDS}
                 if any(
@@ -595,7 +621,7 @@ def evidence(root, config=None):
                 ):
                     return None
                 row["trial"] = counts
-            result["rollout"] = dict(start=start, through=through, repositories=rows)
+            result[field] = dict(start=start, through=through, repositories=rows)
         return result
     except ERRORS:
         return None
@@ -605,7 +631,9 @@ def refresh(root, batch):
     """Rebuild disposable grades. Bound new Git work and reuse immutable pin checks."""
     now = time.time()
     config = root / "settings.json"
-    repos = json.loads(config.read_text()).get("repos", {}) if config.exists() else {}
+    settings = json.loads(config.read_text()) if config.exists() else {}
+    repos = settings.get("repos", {})
+    late = late_coverage.load(root)
     old = load(root)
     held, events = families.held(root), j.history(root)
     decisions = j.latest(events)
@@ -618,6 +646,14 @@ def refresh(root, batch):
     fixed.end = start + 3 * DAY
     frozen = (
         rollout.get("start") == start and rollout.get("through", 0) >= start + 4 * DAY
+    )
+    ci_start = activation(root, CI_START)
+    ci_rollout = old.get("ci_rollout") or {}
+    ci_fixed = Evidence(now)
+    ci_fixed.end = ci_start + 3 * DAY
+    ci_frozen = (
+        ci_rollout.get("start") == ci_start
+        and ci_rollout.get("through", 0) >= ci_start + 4 * DAY
     )
     trials = defaultdict(Counter)
     scored = set()
@@ -655,14 +691,27 @@ def refresh(root, batch):
             if 0 <= age < 2 * WEEK:
                 bucket["passes"] += len(runs)
             try:
-                evidence_counts = trend.observe(job, runs, decisions)
+                recovered = late_coverage.recovered(job, settings, late)
+                ci_counts = None
+                if (
+                    not ci_frozen
+                    and 0 <= age
+                    and ((job["updated"] >= ci_start) == (job.get("ci_policy") == 1))
+                ):
+                    ci_counts = ci_fixed.observe(job, runs, decisions, recovered)
+                evidence_counts = trend.observe(job, runs, decisions, recovered)
                 rollout_counts = None
-                if not frozen and 0 <= age and (
-                    (job["updated"] >= start) == (job.get("review_version") == "review-adaptive-v6")
+                if (
+                    not frozen
+                    and 0 <= age
+                    and (
+                        (job["updated"] >= start)
+                        == (job.get("review_version") == "review-adaptive-v6")
+                    )
                 ):
                     rollout_counts = fixed.observe(job, runs, decisions)
             except ERRORS:
-                evidence_counts = rollout_counts = None
+                evidence_counts = rollout_counts = ci_counts = None
             positive = any(
                 repair(row, decisions, job["head"])
                 for r in runs
@@ -709,7 +758,7 @@ def refresh(root, batch):
             grades = derive(root, job, decisions, contract)
             if grades:
                 rows[binding(job, decisions)] = grades
-                for bucket_counts in (evidence_counts, rollout_counts):
+                for bucket_counts in (evidence_counts, rollout_counts, ci_counts):
                     if bucket_counts is not None:
                         bucket_counts.update(
                             x["label"].replace("-", "_") for x in grades.values()
@@ -728,12 +777,15 @@ def refresh(root, batch):
                     )
         except ERRORS:
             continue
+    if not ci_frozen:
+        ci_rollout = dict(start=ci_start, through=int(now), repositories=ci_fixed.snapshot()["repositories"])
     if not frozen:
         rollout = dict(start=start, through=int(now), repositories=fixed.snapshot()["repositories"])
     state = dict(
         version=1,
         rows=rows,
         rollout=rollout,
+        ci_rollout=ci_rollout,
         trials=trials,
         pins=pins,
         evidence=trend.snapshot(),
