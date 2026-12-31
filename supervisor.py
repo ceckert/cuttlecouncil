@@ -508,12 +508,14 @@ def handle_pr(repo, job, config, guard=None, report=None):
             prefix, targets = context_index.target_tests(
                 anchors, hits, plan, delta_anchors
             )
+            prefix += followup.repeat_focus(config, job, prior, anchors, delta_anchors)
             if not prefix:
                 continue
             # Bind the probe to every prompt digest, citation and reuse check.
             r.scan(prefix + prompt, cwd, paths=prepared[0] if prepared else ())
             parts[index - 1] = (prefix + prompt, anchors)
-            probes.append(dict(chunk=index, **targets))
+            if targets:
+                probes.append(dict(chunk=index, **targets))
             shadow = job.get("replan_shadow", {}).get("chunks", [])
             if index in shadow:
                 shadow.remove(index)
