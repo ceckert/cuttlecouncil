@@ -17,6 +17,7 @@ class Acknowledgment(unittest.TestCase):
     def setUp(self):
         ctx = contextlib.ExitStack()
         self.addCleanup(ctx.close)
+        ctx.enter_context(patch.object(s.publish, "_graphql", side_effect=s.r.Failure("offline")))
         self.root = Path(ctx.enter_context(tempfile.TemporaryDirectory()))
         (self.root / "jobs").mkdir()
         ctx.enter_context(patch.object(s, "ROOT", self.root))
@@ -224,6 +225,24 @@ class Acknowledgment(unittest.TestCase):
         self.assertIn("restored", self.waive(restore=True))
         self.assertEqual(len(self.poll()["holds"]), 1)
 
+    def test_pre_review_detection_without_line_metadata_can_be_waived(self):
+        job = self.held() | dict(security={}, passes=[], calls=dict(reviewer=0, jev=1))
+        s.save(self.path, job)
+        row = self.poll()["holds"][0]
+        self.assertTrue(row["action"]["waive"])
+        self.assertFalse(row["action"]["retry"])
+        self.api.side_effect = [dict(login="owner"), self.live, [[]], self.live]
+        self.assertIn("Waived locally", self.waive())
+        self.api.side_effect = self.fake
+        data = self.poll()
+        self.assertEqual(data["overrides"][0]["acknowledgment"], "waived")
+        self.assertFalse(data["holds"])
+        self.assertEqual(s.load(self.path), job)
+        self.assertIn("restored", self.waive(restore=True))
+        self.assertTrue(self.poll()["holds"])
+        s.save(self.path, job | dict(passes=[{"cached": True}]))
+        self.assertFalse(self.poll()["holds"][0]["action"]["waive"])
+
     def test_cannot_waive_wrong_head_receipt_or_later_attempt(self):
         job = self.held()
         receipt = dict(commit_id=self.head, user=dict(login="owner"), state="COMMENTED",
@@ -237,7 +256,10 @@ class Acknowledgment(unittest.TestCase):
             self.assertNotIn("Waived locally", self.waive())
         self.api.reset_mock()
         for change in [dict(status="inspection_required"), dict(updated=101),
-                       dict(complete=True), dict(security={}), dict(url="posted"),
+                       dict(complete=True), dict(security=None), dict(url="posted"),
+                       dict(error="gitleaks scan failed", security={}),
+                       dict(error="gitleaks unavailable", security={}),
+                       dict(security={"rule": ""}),
                        dict(review_result="clear"), dict(calls=dict(reviewer=1))]:
             s.save(self.path, job | change)
             self.assertNotIn("Waived locally", self.waive())

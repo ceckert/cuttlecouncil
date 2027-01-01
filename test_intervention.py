@@ -16,6 +16,7 @@ class Intervention(unittest.TestCase):
     def setUp(self):
         ctx = contextlib.ExitStack()
         self.addCleanup(ctx.close)
+        ctx.enter_context(patch.object(s.publish, "_graphql", side_effect=s.r.Failure("offline")))
         self.root = Path(ctx.enter_context(tempfile.TemporaryDirectory()))
         (self.root / "jobs").mkdir()
         ctx.enter_context(patch.object(s, "ROOT", self.root))
