@@ -517,10 +517,17 @@ def instruction(plan, seat):
     ci = plan["ci"]
     pct = ci["patch_percent"]
     coverage = "unknown" if pct is None else f"{pct}% reported"
+    test_hint = ""
+    if plan["test_files"] and seat["role"] == "correctness":
+        test_hint = (
+            "For changed tests, trace whether inputs reach the asserted branch and fakes "
+            "enforce the contract. Verify actual elements and clock semantics before flagging.\n"
+        )
     return (
         f"Review depth {plan['depth']}. {ROLES[seat['role']]}\n"
         f"Across this PR: {plan['files']} files, {plan['changed_lines']} lines changed, "
         f"{plan['test_files']} test files changed. Patch coverage {coverage}. "
         f"Unsuccessful checks observed: {ci['failed']}. "
         "You may see only one part. Do not infer missing tests or blame the PR from check status alone.\n"
+        f"{test_hint}"
     )
