@@ -98,6 +98,18 @@ class Evidence(unittest.TestCase):
         self.assertFalse(s.routing._running)
         return s.load(path), post
 
+    def test_local_check_is_scanned_bound_to_the_cache_and_advisory(self):
+        self.lines = {("a.spec.ts", 2): "expect(value).toBe(value)"}
+        job, _ = self.run_review([[]])
+        self.assertEqual(job["review_checks"], ["self_check"])
+        prompt = self.invoke.call_args.args[2]
+        self.assertIn("same identifier", prompt)
+        self.assertTrue(any("same identifier" in c.args[0] for c in self.scan.call_args_list))
+        self.assertEqual(job["passes"][0]["digest"],
+                         s.routing.prompt_digest("org/toy", "low", prompt))
+        self.assertEqual(job["findings"], [])
+        self.assertEqual(self.invoke.call_count, 1)
+
     def test_test_probe_is_scanned_and_bound_to_the_cached_prompt(self):
         self.lines = {("a.py", 1): "retry()"}
         job, _ = self.run_review([[]])

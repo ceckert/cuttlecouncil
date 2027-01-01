@@ -1,12 +1,21 @@
 # Grading locally
 
+## Local review checks
+
+`cuttlecouncil result REPO NUMBER` includes `review_checks` on new reviews. These tags describe questions shown to the reviewers. They do not report a finding or establish coverage. Check the actual answer, the matching revision and original tests before taking action.
+
+* For changed tests, trace fixture inputs and fake preconditions, look for assertions comparing an identifier to itself and verify Go cleanup ownership, literal elements and JSX boolean syntax. Check runtime behavior and rounding policy before claiming a regression.
+* For Go error exceptions, inspect both outcomes. A reference in another added test line can suppress the extra prompt. This heuristic cannot establish what existing tests exercise.
+* For a changed `current.json`, compare the committed source pin and object hashes with the sibling README's labelled latest refresh. The check understands the overlay link and object, generation and SHA-256 table format. Verify the documents are required to agree. The result field `release_context` reports `whole`, `section` or `unavailable` for each candidate pair. These describe how much context was read. Unsupported formats and missing context remain unknown.
+* Each fragment gets up to three additional questions on its own added lines. They are included in the scanned prompt and cache key. No extra provider call, grade, automatic request or merge requirement is introduced.
+
 ## Compare GitHub Copilot reviews
 
 Run `cuttlecouncil result REPO NUMBER` to see `second_opinion` on a matching local review. One read-only GraphQL lookup checks GitHub's bot identity, repository, PR, complete review and request lists, and commit IDs. The result separates submissions on the current commit from other commits. A head change, ambiguous response, truncated list (over 50 reviews or requests), or API failure leaves advice unknown. CC never requests a review, waits for one to merge, or changes receipts or grades. Review comments may have been resolved or dismissed.
 
 Inspect same-commit comments against the code, tests and original CC report. A comment after a clear review can reveal a coverage gap or a mistaken assumption by the commenter. For example, an array may have five entries across three lines. Verify the actual input before changing an assertion. Use the [agent checklist](../skills/cuttlecouncil/SKILL.md#use-a-second-opinion-without-requesting-another-review) to preserve evidence boundaries.
 
-The conservative `candidate` heuristic requires an open, non-draft PR by the current user, successful observed CI, no prior Copilot submission or pending request, and a complete, full, clear CC review outside the holdout. It skips an approval or requested changes. It selects high-depth code changes of at least 30 lines or changes with no production code spanning at least 10 test files and 100 lines. These starting thresholds are advisory. They do not predict cost or verify quota. Keep personal automatic, draft and push reviews off for selective use. Organization and repository rules may separately request reviews. Use existing evidence first.
+The conservative `candidate` heuristic requires an open, non-draft PR by the current user, successful observed CI, no prior Copilot submission or pending request, and a complete, full, clear CC review outside the holdout. It skips an approval or requested changes. It selects high-depth code changes of at least 30 lines or changes with no production code spanning at least 10 test files and 100 lines. It also selects a changed Go guard that excludes a named error when no same-directory Go test addition names that error. These starting thresholds are advisory. They do not predict cost or verify quota. Keep personal automatic, draft and push reviews off for selective use. Organization and repository rules may separately request reviews. Use existing evidence first.
 
 During idle outcome collection the existing batch query also checks review metadata. Only counts and a pending flag are retained for each revision. Comment bodies, replies and filenames stay out of the ledger and model prompts. The correctness reviewer gets a fixed checklist on patches with tests. No GitHub comment controls the review.
 
