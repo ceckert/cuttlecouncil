@@ -353,7 +353,9 @@ On macOS, turn off **Open at Login** in the app before removing it. If approval 
 
 ### Inspect a withheld review
 
-For a scanner match before any reviewer call, the owner can close the local alert with **Inspect → Waive review… → Waive this revision**. The supervisor verifies the current open PR, owner and exact head and checks all review pages for an existing receipt. The job remains on security hold and incomplete. No content is released, no provider is called, and no GitHub approval, grade or receipt is created. A changed job or commit needs its own decision. **Jobs → Local overrides → Undo override** restores the alert.
+For a scanner detection before any reviewer call, even when the scanner omits the rule or line details, the owner can close the local alert with **Inspect → Waive review… → Waive this revision**. The supervisor verifies the current open PR, owner and exact head and checks all review pages for an existing receipt. The job remains on security hold and incomplete. No content is released, no provider is called, and no GitHub approval, grade or receipt is created. A changed job or commit needs its own decision. **Jobs → Local overrides → Undo override** restores the alert.
+
+An unavailable or failed scanner still requires investigation. A local waiver is reversible and private. Where a repository recognizes a separate operator attestation, publishing one requires explicit authorization for the exact PR and revision. It records the operator decision independently of this local alert. Undoing a local waiver has no effect on GitHub.
 
 Use `cuttlecouncil result REPO NUMBER` to check `waived`, the job ID and update time. The equivalent commands are `cuttlecouncil waive-hold JOB_ID UPDATED confirm` and `cuttlecouncil restore-hold JOB_ID UPDATED confirm`. The private `waivers/` record contains the job and repository fingerprint and decision time. The ordinary acknowledgment command cannot waive a hold.
 

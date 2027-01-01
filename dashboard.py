@@ -242,7 +242,10 @@ def can_waive(job):
         and job.get("status") == "security_hold"
         and job.get("error") == "gitleaks detected sensitive content"
         and isinstance(job.get("security"), dict)
-        and bool(job["security"].get("rule"))
+        # Multi-line matches can omit all location metadata. Only the
+        # scanner detection status above qualifies, never a scan error.
+        and (job["security"] == {} or bool(job["security"].get("rule")))
+        and not job.get("passes")
         and job.get("complete") is False
         and job.get("calls", {}).get("reviewer") == 0
         and not any(k in job for k in ("url", "review_result", "post_attempts", "findings"))

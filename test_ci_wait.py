@@ -26,6 +26,7 @@ class WaitForCI(unittest.TestCase):
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
+        stack.enter_context(patch.object(s.publish, "_graphql", side_effect=s.r.Failure("offline")))
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (self.root / "jobs").mkdir()
         stack.enter_context(patch.object(s, "ROOT", self.root))
