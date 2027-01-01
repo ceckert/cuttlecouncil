@@ -814,6 +814,12 @@ def result(config, repo, number):
             and job.get("ci_deferred", False)
             and "review_result" not in job,
         )
+        if job.get("kind") == "review" and (
+            job.get("repo"), job.get("number"), job.get("head")
+        ) == (repo, number, sha):
+            import outcomes
+
+            data["second_opinion"] = outcomes.peer_check(ROOT, config, job)
     return data
 
 

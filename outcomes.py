@@ -15,6 +15,7 @@ import audits
 import families
 import judgments as j
 import publish
+import planner
 
 FILE = "review-outcomes.json"
 CODES = j.SIGNALS
@@ -101,6 +102,146 @@ def checks(rollup):
     return "unknown"
 
 
+def copilot(pr, head):
+    """Match the GitHub bot by type and identity. Never ingest prose."""
+    login = "copilot-pull-request-reviewer"
+
+    def page(name):
+        connection = pr[name]
+        nodes = connection["nodes"]
+        if connection["pageInfo"]["hasNextPage"] is not False or not isinstance(
+            nodes, list
+        ):
+            raise ValueError("incomplete review history")
+        return nodes
+
+    def bot(actor):
+        kind = actor["__typename"]
+        if kind in ("Team", "Mannequin"):
+            return False
+        if kind not in ("Bot", "User") or not actor["login"]:
+            raise ValueError("unknown reviewer")
+        if actor["login"].lower() != login:
+            return False
+        if kind != "Bot":
+            raise ValueError("ambiguous reviewer")
+        return True
+
+    try:
+        pending = any(bot(row["requestedReviewer"]) for row in page("reviewRequests"))
+        current = other = comments = tests = 0
+        complete = True
+        for row in page("reviews"):
+            if not bot(row["author"]):
+                continue
+            if row["state"] == "PENDING":
+                pending = True
+                continue
+            oid = row["commit"]["oid"]
+            count = row["comments"]["totalCount"]
+            if not j.SHA.fullmatch(oid) or type(count) is not int or count < 0:
+                return None
+            if row["state"] not in (
+                "COMMENTED",
+                "APPROVED",
+                "CHANGES_REQUESTED",
+                "DISMISSED",
+            ):
+                return None
+            if oid != head:
+                other += 1
+            else:
+                current += 1
+                comments += count
+                paths = row["comments"].get("nodes") or []
+                if len(paths) != count:
+                    complete = False
+                else:
+                    tests += sum(bool(planner.TEST.search(c["path"])) for c in paths)
+        return dict(
+            current=current,
+            other=other,
+            comments=comments,
+            pending=pending,
+            test_comments=tests if complete else None,
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def full_clear(job):
+    return (
+        job.get("status") == "clear"
+        and job.get("complete") is True
+        and not job.get("skipped")
+        and not job.get("findings")
+        and job.get("scope", {}).get("mode") == "full"
+    )
+
+
+def advice(job, pr, peer, ci):
+    """Read-only triage. A candidate never grants authority to spend."""
+    if peer is None or pr.get("headRefOid") != job["head"]:
+        return "unknown"
+    if peer["current"]:
+        return "inspect_comments" if peer["comments"] else "reviewed"
+    if peer["pending"]:
+        return "pending"
+    if peer["other"]:
+        return "prior_review"
+    if (
+        pr.get("state") != "OPEN"
+        or pr.get("isDraft") is not False
+        or pr.get("reviewDecision") not in (None, "REVIEW_REQUIRED")
+        or ci != "success"
+        or not full_clear(job)
+    ):
+        return "skip"
+    plan = job.get("plan", {})
+    lines = plan.get("changed_lines", 0)
+    code = plan.get("code_files", 0)
+    tests = plan.get("test_files", 0)
+    if (code and lines >= 30 and plan.get("depth") == "high") or (
+        tests >= 10 and lines >= 100 and code == 0
+    ):
+        return "candidate"
+    return "skip"
+
+
+def peer_check(root, config, job):
+    """One fresh lookup for an agent. No side effects, even on ambiguous history."""
+    result = dict(
+        number=job["number"],
+        head=job["head"],
+        advisory="unknown",
+        request_allowed=False,
+        grade=False,
+    )
+    try:
+        node = query([job], config)["r0"]
+        pr = node["pullRequest"]
+        observation = observe(node, config["slugs"][job["repo"]], job)
+        peer = observation["copilot"]
+        if observation["pr"] == "moved" or peer is None:
+            return result
+        suggestion = advice(job, pr, peer, observation["ci"])
+        if suggestion == "candidate" and (
+            pr.get("viewerDidAuthor") is not True
+            or families.family(job) in families.held(root)
+        ):
+            suggestion = "skip"
+        return dict(result, advisory=suggestion, copilot=peer, ci=observation["ci"])
+    except (
+        publish.r.Failure,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+    ):
+        return result
+
+
 def observe(node, slug, job):
     if node["nameWithOwner"] != slug or node["object"]["oid"] != job["head"]:
         raise ValueError("unexpected revision")
@@ -108,8 +249,9 @@ def observe(node, slug, job):
     pr = node["pullRequest"]
     if pr["number"] != job["number"] or pr["headRepository"]["nameWithOwner"] != slug:
         raise ValueError("unexpected pull request")
+    peer = copilot(pr, job["head"])
     if pr["headRefOid"] != job["head"]:
-        return dict(ci=ci, pr="moved", decision=None)
+        return dict(ci=ci, pr="moved", decision=None, copilot=peer)
     state = pr["state"]
     decision = pr["reviewDecision"]
     if state not in ("OPEN", "CLOSED", "MERGED") or decision not in (
@@ -119,7 +261,9 @@ def observe(node, slug, job):
         "REVIEW_REQUIRED",
     ):
         raise ValueError("unexpected pull request state")
-    return dict(ci=ci, pr=state.lower(), decision=decision and decision.lower())
+    return dict(
+        ci=ci, pr=state.lower(), decision=decision and decision.lower(), copilot=peer
+    )
 
 
 def query(batch, config):
@@ -139,7 +283,15 @@ def query(batch, config):
         )
         fields.append(f"""r{i}:repository(owner:$o{i},name:$n{i}) {{
           nameWithOwner
-          pullRequest(number:$p{i}) {{ number headRefOid headRepository {{ nameWithOwner }} state reviewDecision }}
+          pullRequest(number:$p{i}) {{ number headRefOid headRepository {{ nameWithOwner }}
+            state reviewDecision isDraft viewerDidAuthor
+            reviews(first:50) {{ pageInfo {{ hasNextPage }} nodes {{
+              author {{ __typename login }} state commit {{ oid }} comments(first:10) {{ totalCount nodes {{ path }} }}
+            }} }}
+            reviewRequests(first:50) {{ pageInfo {{ hasNextPage }} nodes {{
+              requestedReviewer {{ __typename ... on Bot {{ login }} ... on User {{ login }} }}
+            }} }}
+          }}
           object(oid:$h{i}) {{ ... on Commit {{ oid statusCheckRollup {{
             contexts(first:100) {{ pageInfo {{ hasNextPage }} nodes {{
               __typename ... on CheckRun {{name conclusion}} ... on StatusContext {{state}}
@@ -245,6 +397,20 @@ def metrics(job, row, decisions):
     c["pr_" + row.get("pr", "unknown")] += 1
     if row.get("decision"):
         c["decision_" + row["decision"]] += 1
+    peer = row.get("copilot")
+    if peer is not None and not row.get("unavailable"):
+        c["copilot_observed_heads"] += 1
+        if peer["current"]:
+            c["copilot_matched_heads"] += 1
+            c["copilot_submissions"] += peer["current"]
+            c["copilot_inline_comments"] += peer["comments"]
+            if peer["test_comments"] is not None:
+                c["copilot_classified_comments"] += peer["comments"]
+                c["copilot_test_comments"] += peer["test_comments"]
+            if full_clear(job):
+                c["copilot_full_clear_heads"] += 1
+                if peer["comments"]:
+                    c["copilot_comments_on_clear_heads"] += 1
     signals = {code for code in CODES if row.get(code)}
     refresh = job.get("ci_refresh", {}).get("result")
     if refresh in ("passed", "pending", "failed", "unavailable", "coverage_changed"):

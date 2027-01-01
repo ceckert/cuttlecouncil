@@ -1,5 +1,17 @@
 # Grading locally
 
+## Compare GitHub Copilot reviews
+
+Run `cuttlecouncil result REPO NUMBER` to see `second_opinion` on a matching local review. One read-only GraphQL lookup checks GitHub's bot identity, repository, PR, complete review and request lists, and commit IDs. The result separates submissions on the current commit from other commits. A head change, ambiguous response, truncated list (over 50 reviews or requests), or API failure leaves advice unknown. CC never requests a review, waits for one to merge, or changes receipts or grades. Review comments may have been resolved or dismissed.
+
+Inspect same-commit comments against the code, tests and original CC report. A comment after a clear review can reveal a coverage gap or a mistaken assumption by the commenter. For example, an array may have five entries across three lines. Verify the actual input before changing an assertion. Use the [agent checklist](../skills/cuttlecouncil/SKILL.md#use-a-second-opinion-without-requesting-another-review) to preserve evidence boundaries.
+
+The conservative `candidate` heuristic requires an open, non-draft PR by the current user, successful observed CI, no prior Copilot submission or pending request, and a complete, full, clear CC review outside the holdout. It skips an approval or requested changes. It selects high-depth code changes of at least 30 lines or changes with no production code spanning at least 10 test files and 100 lines. These starting thresholds are advisory. They do not predict cost or verify quota. Keep personal automatic, draft and push reviews off for selective use. Organization and repository rules may separately request reviews. Use existing evidence first.
+
+During idle outcome collection the existing batch query also checks review metadata. Only counts and a pending flag are retained for each revision. Comment bodies, replies and filenames stay out of the ledger and model prompts. The correctness reviewer gets a fixed checklist on patches with tests. No GitHub comment controls the review.
+
+In `feedback trends`, compare `copilot_matched_heads` with `copilot_observed_heads` and `copilot_comments_on_clear_heads` with `copilot_full_clear_heads`. Compare `copilot_test_comments` against `copilot_classified_comments` only. If a review has over ten comments, the revision contributes to the inline count but its path breakdown is omitted. As elsewhere, totals exclude held families and cover completed local review records, including partial deliveries in the general counts. They count comments. Verified defects and billable usage need separate evidence. Missing historical evidence stays unknown.
+
 ## Compare results by repository
 
 Open **Performance → Review evidence** and pick a repository, or run `cuttlecouncil evaluate evidence`. The local service also includes the same report in `snapshot` under `performance.evidence`. The next automatic audit refresh builds it from existing records. A missing report means the cache is unavailable. No model calls, new CI runs or grading steps are needed.
