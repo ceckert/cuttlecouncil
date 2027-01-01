@@ -201,6 +201,8 @@ def advice(job, pr, peer, ci):
     lines = plan.get("changed_lines", 0)
     code = plan.get("code_files", 0)
     tests = plan.get("test_files", 0)
+    if code and "exception" in job.get("review_checks", []):
+        return "candidate"
     if (code and lines >= 30 and plan.get("depth") == "high") or (
         tests >= 10 and lines >= 100 and code == 0
     ):

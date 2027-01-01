@@ -13,6 +13,7 @@ import planner
 import review as r
 
 MAX_FILES = 48
+SOURCE_BUDGET = 4 * r.LIMIT
 MAX_GROUPS = 16
 MAX_REPORT = 2_000_000
 MAX_ARCHIVE = 512_000
@@ -111,11 +112,7 @@ def neighbors(directory, head, files, cwd):
             path = str(PurePosixPath(parent) / name.decode())
             if language(path) == "other":
                 continue
-            if (
-                mode not in (b"100644", b"100755")
-                or kind != b"blob"
-                or int(size) > r.LIMIT
-            ):
+            if mode not in (b"100644", b"100755") or kind != b"blob":
                 partial = True
                 continue
             try:
@@ -126,11 +123,35 @@ def neighbors(directory, head, files, cwd):
                 partial = True
                 continue
             candidates[path] = (oid, int(size))
+
+    # Only expand the working set for changed files and conventional pairs
+    # (foo.go / foo_test.go, foo.ts / foo.spec.ts). When one needs substantial
+    # space, unrelated neighbors have less value than a complete pair.
+    def family(path):
+        return re.sub(r"(?:_test|[.-](?:test|spec))(?=\.[^.]+$)", "", path)
+
+    related = {family(p) for p in files}
+    focused = any(
+        r.LIMIT < size <= SOURCE_BUDGET and family(p) in related
+        for p, (_, size) in candidates.items()
+    )
     selected = {}
-    budget = 4 * r.LIMIT
-    for path in sorted(candidates, key=lambda p: (p not in files, not is_test(p), p)):
+    budget = SOURCE_BUDGET
+    for path in sorted(
+        candidates,
+        key=lambda p: (
+            p not in files,
+            not is_test(p),
+            candidates[p][1] if focused else 0,
+            p,
+        ),
+    ):
         oid, size = candidates[path]
-        if len(selected) >= MAX_FILES or size > budget:
+        if (
+            len(selected) >= MAX_FILES
+            or size > budget
+            or ((focused or size > r.LIMIT) and family(path) not in related)
+        ):
             partial = True
             continue
         selected[path] = (oid, size)
@@ -550,3 +571,241 @@ def build(directory, slug, head, prepared, cwd, trust=None, *, hits=None):
         json.dumps([slug, head, result], sort_keys=True).encode()
     ).hexdigest()
     return result
+
+
+# Only fixed questions and positions may leave this optional local analysis.
+# Do not use an inferred contract as a finding or as a citation.
+CHECKS = {
+    "fixture": "Vary the fixture input. Does it reach the assertion? Does a fake reject a stale or missing precondition?",
+    "self_check": "Both sides of this assertion reference the same identifier. Could it pass even with a broken result?",
+    "clock": "Identify the cleanup owner and virtual clock scope before claiming a real delay.",
+    "elements": "Count actual literal elements across lines, including multiple expressions per line.",
+    "jsx": "A bare JSX prop supplies boolean true. Only expressions need a variable binding.",
+    "rounding": "Compute rounding at the minimum input. Check the explicit policy before recommending a fallback that changes a limit.",
+    "abort": "Trace the abort reason through the supported runtime and response body. Require evidence before assuming it is lost.",
+    "exception": "Trace the exception and ordinary failure separately. Check the observable effect of each. No matching added test reference was seen locally. Verify scope before alleging a gap.",
+    "release_source": "Local comparison found a different overlay commit in the sibling README latest refresh. Check whether it must track this pin.",
+    "release_asset": "Local comparison found a different asset inventory or digest in the sibling README latest refresh. Verify the release contract.",
+}
+_EXCEPTION = re.compile(
+    r"^(?:if|case|else if)\s+(?:!errors\.Is\(\s*\w+\s*,\s*|err\s*!=\s*)"
+    r"(?:\w+\.)?(Err\w+|EOF)\b"
+)
+_FIXTURE = re.compile(
+    r"\b(?:fake\w*|mock\w*|fixture\w*|resourceVersion|uid|precondition\w*)\b", re.I
+)
+
+
+_SELF_CHECK = re.compile(
+    r"^(?:expect\(\s*(\w+)\s*\)\.to(?:Be|Equal)\(\s*\1\s*\)"
+    r"|(?:self\.)?assertEqual\(\s*(\w+)\s*,\s*\2\s*\))"
+)
+
+
+def release_checks(pin, doc):
+    """Compare only an unambiguous, explicitly labelled release section."""
+
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs))
+        return result
+
+    data = json.loads(pin, object_pairs_hook=unique)
+    require(isinstance(data, dict))
+    sections = re.split(r"(?m)^## Latest [^\n]{1,80} refresh[ \t]*$", doc)
+    if len(sections) != 2:
+        return {}
+    section = re.split(r"(?m)^#{1,2} ", sections[1], maxsplit=1)[0]
+    overlays = re.findall(
+        r"\[The overlay\]\([^\n)]{1,512}\)\s+at `([a-f0-9]{40})`", section
+    )
+    discrepancies = {}
+    source = data.get("sourceSha")
+    if (
+        len(overlays) == 1
+        and isinstance(source, str)
+        and re.fullmatch("[a-f0-9]{40}", source)
+        and overlays[0] != source
+    ):
+        discrepancies["sourceSha"] = "release_source"
+
+    header = "| Object | Generation | SHA-256 |"
+    if section.count(header) != 1:
+        return discrepancies
+    rows = section.split(header)[1].strip().splitlines()
+    if not rows or not re.fullmatch(r"\|(?: *-{3,} *\|){3}", rows[0]):
+        return discrepancies
+    assets = {}
+    for row in rows[1:]:
+        if not row.startswith("|"):
+            break
+        match = re.fullmatch(r"\| `([\w.+-]+)` \| `[0-9]+` \| `([a-f0-9]{64})` \|", row)
+        if not match or match[1] in assets:
+            return discrepancies
+        assets[match[1]] = match[2]
+    for key, name in data.items():
+        if not key.endswith("Object") or not isinstance(name, str) or not assets:
+            continue
+        digest = key[:-6] + "Sha256"
+        value = data.get(digest)
+        if (
+            isinstance(value, str)
+            and re.fullmatch("[a-f0-9]{64}", value)
+            and assets.get(name) != value
+        ):
+            discrepancies[key if name not in assets else digest] = "release_asset"
+    return discrepancies
+
+
+def refresh_section(directory, oid, budget):
+    """Stream the entire history for duplicate headings. Retain one section."""
+    section = bytearray()
+    active = False
+
+    def line(row):
+        nonlocal active
+        require(b"\0" not in row)
+        if re.match(rb"^#{1,2} ", row):
+            active = bool(re.fullmatch(rb"## Latest [^\n]{1,80} refresh[ \t\r]*", row))
+            require(not active or not section)
+        if active:
+            require(len(section) + len(row) + 1 <= budget)
+            section.extend(row + b"\n")
+
+    status = r.stream(
+        ["git", "--no-replace-objects", "cat-file", "blob", oid],
+        line,
+        cwd=directory,
+        timeout=3,
+        line_budget=SOURCE_BUDGET,
+        env=dict(r.environment(), GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0"),
+    )
+    require(status == 0 and section)
+    return bytes(section)
+
+
+def release_pair(directory, head, path, cwd):
+    """Use metadata to choose whole files or a focused committed section."""
+    require(re.fullmatch("[0-9a-f]{40}", head))
+    paths = [path, str(PurePosixPath(path).with_name("README.md"))]
+    require(not r.source_paths(paths))
+    blobs = []
+    budget = SOURCE_BUDGET
+    focused = False
+    for name in paths:
+        entry = git(directory, "ls-tree", "-lz", head, "--", ":(literal)" + name)
+        meta, _, actual = entry.partition(b"\t")
+        require(actual == name.encode() + b"\0")
+        mode, kind, oid, size = meta.split()
+        require(mode in (b"100644", b"100755") and kind == b"blob")
+        if int(size) <= budget:
+            blob = git(directory, "cat-file", "blob", oid.decode())
+            require(len(blob) == int(size) and b"\0" not in blob)
+        else:
+            # The manifest needs complete JSON. History outside the labelled
+            # section cannot establish a current pin, so leave it out.
+            require(name != path)
+            blob = refresh_section(directory, oid.decode(), budget)
+            focused = True
+        budget -= len(blob)
+        blobs.append(blob.decode().replace("\r\n", "\n"))
+    r.scan("\n\n".join(blobs), cwd)
+    require(
+        len(re.findall(r"(?m)^## Latest [^\n]{1,80} refresh[ \t]*$", blobs[1])) == 1
+    )
+    return release_checks(*blobs), "section" if focused else "whole"
+
+
+def review_checks(directory, head, parts, cwd, *, coverage=None):
+    """Collect transient positions from added lines across selected fragments."""
+    matches = {}
+    references = set()
+    exceptions = {}
+    pins = {}
+    for _, lines in parts:
+        if not isinstance(lines, dict):
+            continue
+        for key, line in lines.items():
+            path, _ = key
+            text = line.strip()
+            if not text or text.startswith(("//", "#", "/*", "*")):
+                continue
+            if path == "current.json" or path.endswith("/current.json"):
+                if re.match(r'"(?:sourceSha|\w+Object|\w+Sha256)"\s*:', text):
+                    pins.setdefault(path, {})[key] = text
+                continue
+            if is_test(path):
+                if _SELF_CHECK.match(text):
+                    matches[key] = "self_check"
+                    continue
+                if path.endswith("_test.go"):
+                    references.update(
+                        (path.rpartition("/")[0], name)
+                        for name in re.findall(r"\b(?:Err\w+|EOF)\b", text)
+                    )
+                    if "synctest.Test(" in text or "time.Sleep(" in text:
+                        matches[key] = "clock"
+                        continue
+                    if re.search(r"\[\](?:string|int|\[\]byte)\s*\{", text):
+                        matches[key] = "elements"
+                        continue
+                if path.endswith((".jsx", ".tsx")) and re.search(
+                    r"<[A-Za-z][\w.]*\s+[a-zA-Z]\w*\s*/?>", text
+                ):
+                    matches[key] = "jsx"
+                elif _FIXTURE.search(text):
+                    matches[key] = "fixture"
+            elif path.endswith(".go") and (match := _EXCEPTION.match(text)):
+                exceptions[key] = (path.rpartition("/")[0], match[1])
+            elif path.endswith((".go", ".js", ".ts", ".mjs")):
+                if re.search(
+                    r"\b(?:math\.Round|Math\.round|strconv\.ParseFloat)\b", text
+                ):
+                    matches[key] = "rounding"
+                elif re.search(
+                    r"\b(?:AbortController|AbortSignal|DOMException|json\(\)\.catch)\b",
+                    text,
+                ):
+                    matches[key] = "abort"
+    for key, ref in exceptions.items():
+        if ref not in references:
+            matches[key] = "exception"
+    for index, (path, rows) in enumerate(pins.items()):
+        try:
+            require(index < 2)
+            fields, mode = release_pair(directory, head, path, cwd)
+        except (r.Failure, OSError, ValueError, RecursionError):
+            # Optional context is unavailable. The original patch scans still apply.
+            if coverage is not None:
+                coverage.append("unavailable")
+            continue
+        if coverage is not None:
+            coverage.append(mode)
+        for key, row in rows.items():
+            match = re.match(r'"(\w+)"\s*:', row)
+            if match and match[1] in fields:
+                matches[key] = fields[match[1]]
+    return matches
+
+
+def check_prompt(lines, matches):
+    """At most three distinct checks. Do not add anchors or copy repository data."""
+    if not matches or not isinstance(lines, dict):
+        return "", []
+    positions = {}
+    anchors = {}
+    for key in lines:
+        path, n = key
+        position = positions.setdefault(path, len(positions) + 1)
+        if key in matches:
+            anchors.setdefault(matches[key], f"file with additions #{position}, +{n}")
+    if not anchors:
+        return "", []
+    priority = ("release_source", "release_asset", "exception", "self_check")
+    tags = sorted(
+        anchors, key=lambda t: priority.index(t) if t in priority else len(priority)
+    )[:3]
+    text = "Local checks (verify before reporting):\n"
+    for tag in tags:
+        text += f"{anchors[tag]}: {CHECKS[tag]}\n"
+    return text, tags

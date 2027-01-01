@@ -125,6 +125,18 @@ class Context(unittest.TestCase):
         self.assertNotIn("worker", json.dumps(result))
         self.assertNotIn("orders", json.dumps(result))
 
+    def test_changed_file_can_use_spare_neighborhood_budget(self):
+        (self.repo / "worker.go").write_text("// note\n" * 15000 + self.files["worker.go"])
+        head = self.commit()
+        with patch.object(s.r, "scan") as scan:
+            sources, partial = ctx.neighbors(self.repo, head, {"worker.go"}, self.repo)
+            self.assertTrue(partial)
+            self.assertIn("worker_test.go", sources)
+            self.assertNotIn("caller.go", sources)
+            self.assertIn("worker.go", sources)
+            self.assertGreater(len(sources["worker.go"]), s.r.LIMIT)
+            self.assertIn(sources["worker.go"], scan.call_args.args[0])
+
     def test_unapproved_neighbors_are_never_scanned_or_exposed(self):
         (self.repo / "credentials.go").write_text("FORBIDDEN Update()")
         (self.repo / "outside.go").symlink_to(self.repo / "credentials.go")

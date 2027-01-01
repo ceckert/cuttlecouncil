@@ -155,7 +155,17 @@ def run(
         return out, err
 
 
-def stream(args, on_line, *, cwd=None, env=None, data=b"", timeout=240, idle=None):
+def stream(
+    args,
+    on_line,
+    *,
+    cwd=None,
+    env=None,
+    data=b"",
+    timeout=240,
+    idle=None,
+    line_budget=None,
+):
     # Hand over each stdout line as it arrives, so that what the CLI reported
     # before a timeout is not lost with the killed process.
     with subprocess.Popen(
@@ -197,10 +207,14 @@ def stream(args, on_line, *, cwd=None, env=None, data=b"", timeout=240, idle=Non
                 if not chunk:
                     break
                 last = time.monotonic()
-                pending += chunk
-                while b"\n" in pending:
-                    line, pending = pending.split(b"\n", 1)
-                    if line.strip():
+                rows = (pending + chunk).split(b"\n")
+                pending = rows.pop()
+                if line_budget is not None and len(pending) > line_budget:
+                    raise Failure("context line exceeds working budget")
+                for line in rows:
+                    if line_budget is not None and len(line) > line_budget:
+                        raise Failure("context line exceeds working budget")
+                    if line_budget is not None or line.strip():
                         on_line(line)
             if pending.strip():
                 on_line(pending)

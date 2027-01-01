@@ -8,7 +8,7 @@ The index counts changed lines, hunks and branch-like edits for each directory a
 
 Only committed regular blobs at the head are considered. The optional index skips sensitive filenames and symlinks even when the patch passes its own scans. Full text for eligible files is scanned together before analysis. A scanner failure drops the optional source index. The result stores counts and a fingerprint, never source, test names or paths. The `indexed` state describes the bounded scan. `partial` means omissions and `unknown` means insufficient evidence. Treat missing counts as unknown. Older jobs have no context.
 
-Limits include 256 changed paths, eight directories, 16 groups, 48 candidate files, 96,000 bytes per source file and 384,000 source bytes overall. Beyond 16 groups the index preserves change totals in one unclassified group. Unsupported or ambiguous patches stay on the regular review path. No local evidence reduces normal review scope.
+Limits include 256 changed paths, eight directories, 16 groups, 48 candidate files, and 384,000 source bytes overall. The index uses committed blob sizes to identify changed files and matching test or source siblings that exceed the normal 96,000-byte fragment size. If a larger related file fits the working budget, the index concentrates on changed files and matching siblings, skipping unrelated neighbors. Otherwise it preserves the usual order of nearby tests and source files. A partial index names no unscanned files. Beyond 16 groups the index preserves change totals in one unclassified group. Unsupported or ambiguous patches stay on the regular review path. No local evidence reduces normal review scope.
 
 ## Opt in to line coverage
 

@@ -504,10 +504,18 @@ def handle_pr(repo, job, config, guard=None, report=None):
             ROOT, config, job, parts, prepared, verified_panel, delta_anchors
         )
         probes = []
+        job["release_context"] = []
+        checks = context_index.review_checks(
+            directory, head, parts, cwd, coverage=job["release_context"]
+        )
+        job["review_checks"] = []
         for index, (prompt, anchors) in enumerate(parts, 1):
             prefix, targets = context_index.target_tests(
                 anchors, hits, plan, delta_anchors
             )
+            extra, tags = context_index.check_prompt(anchors, checks)
+            prefix += extra
+            job["review_checks"] = sorted(set(job["review_checks"]).union(tags))
             prefix += followup.repeat_focus(config, job, prior, anchors, delta_anchors)
             if not prefix:
                 continue
@@ -819,6 +827,8 @@ def result(config, repo, number):
         ) == (repo, number, sha):
             import outcomes
 
+            data["review_checks"] = job.get("review_checks", [])
+            data["release_context"] = job.get("release_context", [])
             data["second_opinion"] = outcomes.peer_check(ROOT, config, job)
     return data
 
